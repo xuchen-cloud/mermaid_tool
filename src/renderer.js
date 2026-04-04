@@ -61,6 +61,11 @@ function handleGlobalKeydown(event) {
     return;
   }
 
+  if (!app.dom.mindmapAiModal.hidden) {
+    app.modules.ai?.closeMindmapAiModal?.();
+    return;
+  }
+
   if (!app.dom.workspaceContextMenu.hidden) {
     app.modules.workspace?.closeWorkspaceContextMenu?.();
     return;
@@ -69,6 +74,12 @@ function handleGlobalKeydown(event) {
   if (!app.dom.exportMenu.hidden) {
     app.modules.export?.setExportMenuOpen?.(false);
     app.dom.exportButton.focus({ preventScroll: true });
+    return;
+  }
+
+  if (!app.dom.mindmapExportMenu.hidden) {
+    app.modules.export?.setMindmapExportMenuOpen?.(false);
+    app.dom.mindmapExportButton.focus({ preventScroll: true });
     return;
   }
 

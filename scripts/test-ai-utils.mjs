@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 import {
   buildAiDrawioRequestPayload,
+  buildAiMindmapRequestPayload,
   buildAiRequestPayload,
   buildLineDiffSummary,
   buildUnifiedDiffModel,
@@ -11,6 +12,7 @@ import {
   normalizeAiBaseUrl,
   resolveAiActionMode,
   sanitizeAiDrawioXml,
+  sanitizeAiMindmapMarkdown,
   sanitizeAiMermaidText,
   validateAiSettingsDraft
 } from "../src/ai-utils.js";
@@ -41,6 +43,14 @@ runTest("sanitizeAiDrawioXml extracts mxfile from fenced XML", () => {
   );
 
   assert.equal(text, '<mxfile><diagram id="1"></diagram></mxfile>');
+});
+
+runTest("sanitizeAiMindmapMarkdown extracts fenced markdown outline", () => {
+  const text = sanitizeAiMindmapMarkdown(
+    "Here is the outline\n```markdown\n# Launch Plan\n- Scope\n```"
+  );
+
+  assert.equal(text, "# Launch Plan\n- Scope");
 });
 
 runTest("normalizeAiMermaidCompatibility only rewrites flowchart labels", () => {
@@ -104,6 +114,21 @@ runTest("buildAiDrawioRequestPayload preserves merge context for repair pass", (
   assert.equal(payload.currentXml, '<mxfile><diagram id="1"></diagram></mxfile>');
   assert.equal(payload.previousXml, '<mxfile><diagram id="2"></diagram></mxfile>');
   assert.equal(payload.validationError, "Invalid mxfile");
+});
+
+runTest("buildAiMindmapRequestPayload preserves merge context for repair pass", () => {
+  const payload = buildAiMindmapRequestPayload({
+    prompt: "Add a launch timeline branch",
+    mode: "merge",
+    currentMarkdown: "# Launch\n- Planning",
+    previousMarkdown: "```markdown\n# Launch\n- Planning\n-\n```",
+    validationError: "Mindmap Markdown is empty."
+  });
+
+  assert.equal(payload.mergeMode, true);
+  assert.equal(payload.currentMarkdown, "# Launch\n- Planning");
+  assert.equal(payload.previousMarkdown, "# Launch\n- Planning\n-");
+  assert.equal(payload.validationError, "Mindmap Markdown is empty.");
 });
 
 runTest("buildLineDiffSummary isolates changed lines", () => {

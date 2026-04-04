@@ -15,6 +15,7 @@
     "test:er-parse": "node scripts/test-er-parse.mjs",
     "test:flowchart-parse": "node scripts/test-flowchart-parse.mjs",
     "test:journey-parse": "node scripts/test-journey-parse.mjs",
+    "test:mindmap": "node scripts/test-mindmap-conversion.mjs",
     "test:pie-parse": "node scripts/test-pie-parse.mjs",
     "test:state-parse": "node scripts/test-state-parse.mjs",
     "test:highlight": "node scripts/test-mermaid-highlight.mjs",
@@ -31,7 +32,8 @@
     "dagre": "^0.8.5",
     "mermaid": "^11.12.0",
     "pptxgenjs": "^4.0.1",
-    "sharp": "^0.34.5"
+    "sharp": "^0.34.5",
+    "simple-mind-map": "^0.14.0-fix.1"
   },
   "devDependencies": {
     "@tauri-apps/api": "^2.10.1",

@@ -19,6 +19,10 @@ export function isMermaidDocumentKind(kind) {
   return kind === "draft" || kind === "mermaid-file";
 }
 
+export function isMindmapDocumentKind(kind) {
+  return kind === "mindmap-file";
+}
+
 export function isDrawioDocumentKind(kind) {
   return kind === "drawio-file";
 }

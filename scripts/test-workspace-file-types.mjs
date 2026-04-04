@@ -19,13 +19,20 @@ globalThis.window = {
 
 assert.equal(resolveWorkspaceFileTypeFromName("diagram.mmd"), "mermaid");
 assert.equal(resolveWorkspaceFileTypeFromName("diagram.DRAWIO"), "drawio");
+assert.equal(resolveWorkspaceFileTypeFromName("notes.MINDMAP"), "mindmap");
 assert.equal(resolveWorkspaceFileTypeFromPath("/tmp/diagram.drawio"), "drawio");
+assert.equal(resolveWorkspaceFileTypeFromPath("/tmp/notes.mindmap"), "mindmap");
 assert.equal(resolveDocumentKindFromPath("/tmp/diagram.drawio"), "drawio-file");
+assert.equal(resolveDocumentKindFromPath("/tmp/notes.mindmap"), "mindmap-file");
 assert.equal(getDocumentKindForWorkspaceFileType("mermaid"), "mermaid-file");
+assert.equal(getDocumentKindForWorkspaceFileType("mindmap"), "mindmap-file");
 assert.equal(getWorkspaceFileExtension("drawio"), ".drawio");
+assert.equal(getWorkspaceFileExtension("mindmap"), ".mindmap");
 assert.equal(stripSupportedWorkspaceExtension("board.drawio"), "board");
+assert.equal(stripSupportedWorkspaceExtension("notes.mindmap"), "notes");
 assert.equal(stripSupportedWorkspaceExtension("flow.mmd"), "flow");
 assert.equal(ensureWorkspaceFileName("board", "drawio"), "board.drawio");
+assert.equal(ensureWorkspaceFileName("notes", "mindmap"), "notes.mindmap");
 assert.equal(ensureWorkspaceFileName("flow.mmd", "mermaid"), "flow.mmd");
 
 const drawioUrl = new URL(

@@ -273,14 +273,16 @@ select:focus-visible,
     minmax(0, 1fr);
 }
 
-.workspace-main.workspace-main-drawio {
+.workspace-main.workspace-main-drawio,
+.workspace-main.workspace-main-single-pane {
   grid-template-columns:
     var(--workspace-sidebar-width)
     14px
     minmax(0, 1fr);
 }
 
-.workspace-main.workspace-main-drawio.workspace-sidebar-collapsed {
+.workspace-main.workspace-main-drawio.workspace-sidebar-collapsed,
+.workspace-main.workspace-main-single-pane.workspace-sidebar-collapsed {
   grid-template-columns:
     14px
     minmax(0, 1fr);
@@ -764,12 +766,15 @@ select:focus-visible,
   min-height: 0;
 }
 
-.workspace-main.workspace-main-drawio .editor-pane {
+.workspace-main.workspace-main-drawio .editor-pane,
+.workspace-main.workspace-main-single-pane .editor-pane {
   border-right: 0;
 }
 
 .workspace-main.workspace-main-drawio .pane-divider,
-.workspace-main.workspace-main-drawio .preview-pane {
+.workspace-main.workspace-main-drawio .preview-pane,
+.workspace-main.workspace-main-single-pane .pane-divider,
+.workspace-main.workspace-main-single-pane .preview-pane {
   display: none;
 }
 
@@ -890,7 +895,8 @@ html[data-ui-language="zh-CN"] .eyebrow {
   gap: 8px;
 }
 
-.preview-actions {
+.preview-actions,
+.pane-actions {
   position: relative;
 }
 
@@ -1048,11 +1054,51 @@ html[data-ui-language="zh-CN"] .eyebrow {
   display: none !important;
 }
 
+.mindmap-shell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background:
+    radial-gradient(circle at top, rgba(63, 91, 216, 0.06), transparent 34%),
+    linear-gradient(180deg, #fbfdff 0%, #f4f8fe 100%);
+  overflow: hidden;
+}
+
+.mindmap-shell[hidden] {
+  display: none !important;
+}
+
 .drawio-host {
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+.mindmap-host,
+.mindmap-canvas-host {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mindmap-canvas-host {
+  position: relative;
+}
+
+.mindmap-canvas-host .smm-mind-map-container {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mindmap-context-menu {
+  position: absolute;
+  z-index: 7;
+  min-width: 196px;
 }
 
 .drawio-ai-panel {

@@ -1,0 +1,10 @@
+{
+  "layout": "mindMap",
+  "root": {
+    "data": {
+      "text": "Central Topic",
+      "expand": true
+    },
+    "children": []
+  }
+}

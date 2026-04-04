@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_MERMAID_FILE_CONTENT: &str = "flowchart TD\n";
 const DEFAULT_DRAWIO_FILE_CONTENT: &str = include_str!("../../assets/blank.drawio");
+const DEFAULT_MINDMAP_FILE_CONTENT: &str = include_str!("../../assets/blank.mindmap");
 const SKIPPED_WORKSPACE_DIRECTORY_NAMES: &[&str] = &[
     "node_modules",
     "vendor",
@@ -723,6 +724,7 @@ fn should_skip_workspace_directory(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkspaceFileType {
     Mermaid,
+    Mindmap,
     Drawio,
 }
 
@@ -730,6 +732,7 @@ impl WorkspaceFileType {
     fn as_str(self) -> &'static str {
         match self {
             WorkspaceFileType::Mermaid => "mermaid",
+            WorkspaceFileType::Mindmap => "mindmap",
             WorkspaceFileType::Drawio => "drawio",
         }
     }
@@ -737,6 +740,7 @@ impl WorkspaceFileType {
 
 fn normalize_workspace_file_type(file_type: Option<&str>) -> WorkspaceFileType {
     match file_type {
+        Some("mindmap") => WorkspaceFileType::Mindmap,
         Some("drawio") => WorkspaceFileType::Drawio,
         _ => WorkspaceFileType::Mermaid,
     }
@@ -745,6 +749,7 @@ fn normalize_workspace_file_type(file_type: Option<&str>) -> WorkspaceFileType {
 fn workspace_file_extension(file_type: WorkspaceFileType) -> &'static str {
     match file_type {
         WorkspaceFileType::Mermaid => ".mmd",
+        WorkspaceFileType::Mindmap => ".mindmap",
         WorkspaceFileType::Drawio => ".drawio",
     }
 }
@@ -752,6 +757,7 @@ fn workspace_file_extension(file_type: WorkspaceFileType) -> &'static str {
 fn default_workspace_file_contents(file_type: WorkspaceFileType) -> &'static str {
     match file_type {
         WorkspaceFileType::Mermaid => DEFAULT_MERMAID_FILE_CONTENT,
+        WorkspaceFileType::Mindmap => DEFAULT_MINDMAP_FILE_CONTENT,
         WorkspaceFileType::Drawio => DEFAULT_DRAWIO_FILE_CONTENT,
     }
 }
@@ -767,6 +773,10 @@ fn resolve_workspace_file_type_from_name(name: &str) -> Option<WorkspaceFileType
 
     if lowered.ends_with(".drawio") {
         return Some(WorkspaceFileType::Drawio);
+    }
+
+    if lowered.ends_with(".mindmap") {
+        return Some(WorkspaceFileType::Mindmap);
     }
 
     if lowered.ends_with(".mmd") {
@@ -1004,6 +1014,26 @@ mod tests {
     }
 
     #[test]
+    fn create_workspace_entry_creates_default_mindmap_file() {
+        let root = temp_workspace("create-mindmap");
+        let result = create_workspace_entry(CreateWorkspaceEntryOptions {
+            parent_path: path_to_string(&root),
+            kind: "file".into(),
+            name: Some("brainstorm".into()),
+            file_type: Some("mindmap".into()),
+        })
+        .unwrap();
+
+        assert_eq!(result.kind, "file");
+        assert!(result.path.ends_with("brainstorm.mindmap"));
+        assert_eq!(result.file_type.as_deref(), Some("mindmap"));
+        let text = fs::read_to_string(&result.path).unwrap();
+        assert_eq!(text, DEFAULT_MINDMAP_FILE_CONTENT);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rename_workspace_entry_preserves_mmd_suffix() {
         let root = temp_workspace("rename-file");
         let file_path = root.join("draft.mmd");
@@ -1035,6 +1065,25 @@ mod tests {
         .unwrap();
 
         assert!(result.path.ends_with("renamed.drawio"));
+        assert!(PathBuf::from(&result.path).exists());
+        assert!(!file_path.exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_workspace_entry_preserves_mindmap_suffix() {
+        let root = temp_workspace("rename-mindmap");
+        let file_path = root.join("draft.mindmap");
+        fs::write(&file_path, DEFAULT_MINDMAP_FILE_CONTENT).unwrap();
+
+        let result = rename_workspace_entry(RenameWorkspaceEntryOptions {
+            path: path_to_string(&file_path),
+            next_name: "renamed".into(),
+        })
+        .unwrap();
+
+        assert!(result.path.ends_with("renamed.mindmap"));
         assert!(PathBuf::from(&result.path).exists());
         assert!(!file_path.exists());
 

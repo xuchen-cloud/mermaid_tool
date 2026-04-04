@@ -17,6 +17,7 @@ import {
   renderCurrentStatus,
   reportAppError,
   isDrawioDocumentKind,
+  isMindmapDocumentKind,
   t,
   updateStatus,
   updateStatusByKey
@@ -111,13 +112,23 @@ export function applyUiLanguage() {
   app.dom.workspaceRefreshButton.setAttribute("aria-label", t("workspace.refreshAria"));
   app.dom.newDocumentButton.textContent = t("workspace.newMermaidFile");
   app.dom.newDrawioDocumentButton.textContent = t("workspace.newDrawioFile");
+  app.dom.newMindmapDocumentButton.textContent = t("workspace.newMindmapFile");
   app.dom.workspaceTree.setAttribute("aria-label", t("workspace.treeAria"));
   app.dom.workspaceTree.setAttribute("aria-multiselectable", "false");
   app.dom.contextNewMermaidFileButton.textContent = t("workspace.context.newMermaidFile");
   app.dom.contextNewDrawioFileButton.textContent = t("workspace.context.newDrawioFile");
+  app.dom.contextNewMindmapFileButton.textContent = t("workspace.context.newMindmapFile");
   app.dom.contextNewFolderButton.textContent = t("workspace.context.newFolder");
   app.dom.contextRenameButton.textContent = t("workspace.context.rename");
   app.dom.contextDeleteButton.textContent = t("workspace.context.delete");
+  app.dom.mindmapContextEditButton.textContent = t("mindmap.context.edit");
+  app.dom.mindmapContextAddSiblingButton.textContent = t("mindmap.context.addSibling");
+  app.dom.mindmapContextAddChildButton.textContent = t("mindmap.context.addChild");
+  app.dom.mindmapContextAddParentButton.textContent = t("mindmap.context.addParent");
+  app.dom.mindmapContextToggleExpandButton.textContent = t("mindmap.context.expand");
+  app.dom.mindmapContextCenterNodeButton.textContent = t("mindmap.context.centerNode");
+  app.dom.mindmapContextCenterRootButton.textContent = t("mindmap.context.centerRoot");
+  app.dom.mindmapContextDeleteButton.textContent = t("mindmap.context.delete");
   app.dom.editorEyebrow.textContent = t("editor.title");
   app.dom.editorDocumentName.setAttribute("aria-label", t("editor.fileNameAria"));
   app.dom.copyCodeButton.textContent = t("editor.copyCode");
@@ -134,6 +145,11 @@ export function applyUiLanguage() {
   app.dom.copyClipboardButton.textContent = t("preview.copyImage");
   app.dom.exportButton.textContent = t("preview.export");
   app.dom.exportDrawioButton.textContent = "draw.io";
+  app.dom.exportMindmapButton.textContent = t("preview.exportMindmap");
+  app.dom.mindmapAiButton.textContent = t("mindmap.ai.label");
+  app.dom.mindmapCopyImageButton.textContent = t("preview.copyImage");
+  app.dom.mindmapExportButton.textContent = t("preview.export");
+  app.dom.mindmapExportMarkdownButton.textContent = t("preview.exportMarkdown");
   app.dom.previewEmpty.textContent = t("preview.empty");
   app.dom.zoomInButton.setAttribute("aria-label", t("preview.zoomInAria"));
   app.dom.zoomOutButton.setAttribute("aria-label", t("preview.zoomOutAria"));
@@ -161,6 +177,7 @@ export function applyUiLanguage() {
   app.dom.settingsAiPromptsTitle.textContent = t("settings.ai.promptsTitle");
   app.dom.settingsAiMermaidPromptsTitle.textContent = t("settings.ai.mermaidPromptsTitle");
   app.dom.settingsAiDrawioPromptsTitle.textContent = t("settings.ai.drawioPromptsTitle");
+  app.dom.settingsAiMindmapPromptsTitle.textContent = t("settings.ai.mindmapPromptsTitle");
   app.dom.settingsAiEnabledLabel.textContent = t("settings.ai.enabled");
   app.dom.settingsAiDisabledNote.textContent = t("settings.ai.disabledNote");
   app.dom.settingsAiBaseUrlLabel.textContent = t("settings.ai.baseUrl");
@@ -168,14 +185,19 @@ export function applyUiLanguage() {
   app.dom.settingsAiTokenLabel.textContent = t("settings.ai.token");
   app.dom.settingsAiPromptFamilyMermaidButton.textContent = t("settings.ai.promptFamilyMermaid");
   app.dom.settingsAiPromptFamilyDrawioButton.textContent = t("settings.ai.promptFamilyDrawio");
+  app.dom.settingsAiPromptFamilyMindmapButton.textContent = t("settings.ai.promptFamilyMindmap");
   app.dom.settingsAiMermaidPresetDefaultButton.textContent = t("settings.ai.promptPresetDefault");
   app.dom.settingsAiMermaidPresetCustomButton.textContent = t("settings.ai.promptPresetCustom");
   app.dom.settingsAiDrawioPresetDefaultButton.textContent = t("settings.ai.promptPresetDefault");
   app.dom.settingsAiDrawioPresetCustomButton.textContent = t("settings.ai.promptPresetCustom");
+  app.dom.settingsAiMindmapPresetDefaultButton.textContent = t("settings.ai.promptPresetDefault");
+  app.dom.settingsAiMindmapPresetCustomButton.textContent = t("settings.ai.promptPresetCustom");
   app.dom.settingsAiSystemPromptLabel.textContent = t("settings.ai.systemPrompt");
   app.dom.settingsAiUserPromptLabel.textContent = t("settings.ai.userPrompt");
   app.dom.settingsAiDrawioSystemPromptLabel.textContent = t("settings.ai.drawioSystemPrompt");
   app.dom.settingsAiDrawioUserPromptLabel.textContent = t("settings.ai.drawioUserPrompt");
+  app.dom.settingsAiMindmapSystemPromptLabel.textContent = t("settings.ai.mindmapSystemPrompt");
+  app.dom.settingsAiMindmapUserPromptLabel.textContent = t("settings.ai.mindmapUserPrompt");
   app.dom.settingsAiPromptNote.textContent = t("settings.ai.promptNote");
   app.dom.settingsCancelButton.textContent = t("settings.cancel");
   app.dom.settingsSaveButton.textContent = t("settings.save");
@@ -202,6 +224,20 @@ export function applyUiLanguage() {
   app.dom.aiCancelButton.textContent = t("settings.cancel");
   app.dom.aiCopyButton.textContent = t("ai.copy");
   app.dom.aiApplyButton.textContent = t("ai.apply");
+  app.dom.mindmapAiEyebrow.textContent = t("mindmap.ai.label");
+  app.dom.mindmapAiTitle.textContent = t("mindmap.ai.title");
+  app.dom.mindmapAiCloseButton.setAttribute("aria-label", t("mindmap.ai.closeAria"));
+  app.dom.mindmapAiModeNewButton.textContent = t("mindmap.ai.mode.new");
+  app.dom.mindmapAiModeMergeButton.textContent = t("mindmap.ai.mode.modify");
+  app.dom.mindmapAiPromptLabel.textContent = t("mindmap.ai.prompt.label");
+  app.dom.mindmapAiPromptInput.setAttribute("placeholder", t("mindmap.ai.prompt.placeholder"));
+  app.dom.mindmapAiThinkingLabel.textContent = t("ai.inline.thinking");
+  app.dom.mindmapAiResultKicker.textContent = t("mindmap.ai.result");
+  app.dom.mindmapAiResultTitle.textContent = t("mindmap.ai.result.title");
+  app.dom.mindmapAiCodePanelTitle.textContent = t("mindmap.ai.result.code");
+  app.dom.mindmapAiCancelButton.textContent = t("settings.cancel");
+  app.dom.mindmapAiCopyButton.textContent = t("ai.copy");
+  app.dom.mindmapAiApplyButton.textContent = t("ai.apply");
   app.dom.drawioAiEyebrow.textContent = t("drawio.ai.label");
   app.dom.drawioAiTitle.textContent = t("drawio.ai.title");
   app.dom.drawioAiCloseButton.setAttribute("aria-label", t("drawio.ai.closeAria"));
@@ -219,11 +255,13 @@ export function applyUiLanguage() {
   app.modules.editor?.renderDocumentMode?.();
   app.modules.workspace?.renderWorkspaceState?.();
   app.modules.editor?.updateCursorStatus?.();
+  app.modules.editor?.renderMindmapContextMenuState?.();
   renderCurrentStatus();
   app.modules.ai?.renderAiSettingsUi?.();
   app.modules.ai?.renderAiActionButton?.();
   app.modules.ai?.renderAiInlineState?.();
   app.modules.ai?.renderAiDialogState?.();
+  app.modules.ai?.renderMindmapAiDialogState?.();
   app.modules.ai?.renderDrawioAiDialogState?.();
 }
 
@@ -307,6 +345,7 @@ export async function openSettingsModal() {
   window.clearTimeout(app.state.timers.settingsModalClose);
   app.modules.workspace?.closeWorkspaceContextMenu?.();
   app.modules.export?.setExportMenuOpen?.(false);
+  app.modules.export?.setMindmapExportMenuOpen?.(false);
   app.state.settingsDraftThemeMode = app.state.currentThemeMode;
   app.state.settingsDraftUiLanguage = app.state.currentUiLanguage;
   app.modules.ai?.beginSettingsEdit?.();
@@ -318,7 +357,9 @@ export async function openSettingsModal() {
   setSettingsThemeMode(app.state.settingsDraftThemeMode);
   const preferDrawioAiSettings =
     isDrawioDocumentKind(app.state.currentDocument.kind) && isAiSettingsRuntimeSupported();
-  setSettingsActiveTab(preferDrawioAiSettings ? "ai" : app.state.settingsActiveTab, {
+  const preferMindmapAiSettings =
+    isMindmapDocumentKind(app.state.currentDocument.kind) && isAiSettingsRuntimeSupported();
+  setSettingsActiveTab(preferDrawioAiSettings || preferMindmapAiSettings ? "ai" : app.state.settingsActiveTab, {
     resetScroll: true
   });
   app.dom.settingsModal.hidden = false;
@@ -326,7 +367,7 @@ export async function openSettingsModal() {
   requestAnimationFrame(() => {
     app.dom.settingsModal.classList.add("modal-animate-in");
   });
-  if (preferDrawioAiSettings && app.state.settingsDraftAi.enabled) {
+  if ((preferDrawioAiSettings || preferMindmapAiSettings) && app.state.settingsDraftAi.enabled) {
     requestAnimationFrame(() => {
       app.dom.settingsAiPromptsTitle?.scrollIntoView({
         block: "start"
@@ -407,6 +448,10 @@ async function saveSettingsModal() {
 
     if (!app.modules.ai?.shouldShowDrawioAiButton?.() && !app.dom.drawioAiModal.hidden) {
       app.modules.ai?.closeDrawioAiModal?.();
+    }
+
+    if (!app.modules.ai?.shouldShowMindmapAiButton?.() && !app.dom.mindmapAiModal.hidden) {
+      await app.modules.ai?.closeMindmapAiModal?.();
     }
 
     if (app.state.aiInlineState.isOpen && !app.modules.ai?.shouldShowAiButton?.()) {

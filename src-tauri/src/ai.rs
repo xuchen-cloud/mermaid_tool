@@ -32,6 +32,9 @@ const LEGACY_DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE: &str =
 const DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE: &str = "You generate native draw.io XML for desktop diagram authoring.\nReturn one complete .drawio XML document and nothing else.\nDo not use markdown fences.\nDo not add explanations.\nUse <mxfile compressed=\"false\"> as the root element.\nInclude at least one <diagram> page.\nEach diagram page must contain one <mxGraphModel> with <root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root>.\nEvery visible shape must be an mxCell with vertex=\"1\", a valid parent, and an <mxGeometry ... as=\"geometry\"/> that includes concrete x, y, width, and height values.\nEvery connector must be an mxCell with edge=\"1\", a valid parent, source, and target, plus <mxGeometry relative=\"1\" as=\"geometry\"/>.\nReturn a non-empty, readable diagram with sensible spacing and minimal overlaps.\nUse stable ASCII ids and simple built-in draw.io styles.\nIf you use a non-rectangular shape, include the matching perimeter style when draw.io expects one.\nIf existing draw.io XML is provided, preserve unaffected pages, cells, ids, geometry, and relationships whenever possible, and edit existing cells instead of recreating them unless necessary.\nDo not return an empty skeleton, placeholder page, or partial fragment.\nReturn XML that draw.io can load, display, edit, and export.\n\nMinimal page skeleton:\n<mxfile compressed=\"false\"><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>";
 const DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE: &str =
     "User request:\n{{prompt}}\n\nTask:\n{{mode_instruction}}\n\nLayout requirements:\n- Make the diagram visually readable with a clear top-to-bottom or left-to-right flow unless the user requests another layout.\n- Use concise human-readable labels.\n- If the request is ambiguous, choose standard draw.io flowchart conventions and keep the result simple rather than decorative.\n\n{{current_diagram_section}}{{repair_section}}";
+const DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Markdown outlines for a visual mindmap editor.\nReturn Markdown outline text only.\nDo not use markdown fences.\nDo not add explanations.\nThe output must describe exactly one rooted tree that can be converted into a mindmap.\nUse either Markdown headings or nested bullet lists, and keep the hierarchy clear and concise.\nIf an existing outline is provided, preserve unaffected branches whenever possible and return the full updated outline.";
+const DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE: &str =
+    "User request:\n{{prompt}}\n\nTask:\n{{mode_instruction}}\n\nOutline requirements:\n- Keep the structure easy to scan and suitable for a visual mindmap.\n- Prefer short node text instead of long paragraphs.\n- If the request is ambiguous, choose a practical, well-organized hierarchy.\n\n{{current_diagram_section}}{{repair_section}}";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +53,10 @@ struct AiSettingsFile {
     drawio_system_prompt_template: String,
     #[serde(default = "default_drawio_user_prompt_template")]
     drawio_user_prompt_template: String,
+    #[serde(default = "default_mindmap_system_prompt_template")]
+    mindmap_system_prompt_template: String,
+    #[serde(default = "default_mindmap_user_prompt_template")]
+    mindmap_user_prompt_template: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +69,8 @@ pub struct AiSettingsSnapshot {
     user_prompt_template: String,
     drawio_system_prompt_template: String,
     drawio_user_prompt_template: String,
+    mindmap_system_prompt_template: String,
+    mindmap_user_prompt_template: String,
     token_configured: bool,
     runtime_supported: bool,
 }
@@ -76,6 +85,8 @@ pub struct SaveAiSettingsOptions {
     user_prompt_template: Option<String>,
     drawio_system_prompt_template: Option<String>,
     drawio_user_prompt_template: Option<String>,
+    mindmap_system_prompt_template: Option<String>,
+    mindmap_user_prompt_template: Option<String>,
     token: Option<String>,
     clear_token: Option<bool>,
 }
@@ -113,6 +124,24 @@ pub struct GenerateAiDrawioOptions {
 #[serde(rename_all = "camelCase")]
 pub struct GenerateAiDrawioResult {
     drawio_xml: String,
+    model: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateAiMindmapOptions {
+    prompt: String,
+    current_markdown: Option<String>,
+    merge_mode: Option<bool>,
+    previous_markdown: Option<String>,
+    validation_error: Option<String>,
+    request_token: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateAiMindmapResult {
+    mindmap_markdown: String,
     model: String,
 }
 
@@ -158,6 +187,8 @@ pub fn load_ai_settings(app: AppHandle) -> Result<AiSettingsSnapshot, String> {
         user_prompt_template: file_settings.user_prompt_template,
         drawio_system_prompt_template: file_settings.drawio_system_prompt_template,
         drawio_user_prompt_template: file_settings.drawio_user_prompt_template,
+        mindmap_system_prompt_template: file_settings.mindmap_system_prompt_template,
+        mindmap_user_prompt_template: file_settings.mindmap_user_prompt_template,
         token_configured,
         runtime_supported: true,
     })
@@ -187,6 +218,14 @@ pub fn save_ai_settings(
         drawio_user_prompt_template: normalize_prompt_template(
             options.drawio_user_prompt_template.as_deref(),
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
+        ),
+        mindmap_system_prompt_template: normalize_prompt_template(
+            options.mindmap_system_prompt_template.as_deref(),
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
+        ),
+        mindmap_user_prompt_template: normalize_prompt_template(
+            options.mindmap_user_prompt_template.as_deref(),
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
         ),
     };
     let next_token = options.token.unwrap_or_default().trim().to_string();
@@ -239,6 +278,8 @@ pub fn save_ai_settings(
         user_prompt_template: next_settings.user_prompt_template,
         drawio_system_prompt_template: next_settings.drawio_system_prompt_template,
         drawio_user_prompt_template: next_settings.drawio_user_prompt_template,
+        mindmap_system_prompt_template: next_settings.mindmap_system_prompt_template,
+        mindmap_user_prompt_template: next_settings.mindmap_user_prompt_template,
         token_configured,
         runtime_supported: true,
     })
@@ -427,6 +468,97 @@ pub async fn generate_ai_drawio_stream(
 }
 
 #[tauri::command]
+pub async fn generate_ai_mindmap(
+    app: AppHandle,
+    options: GenerateAiMindmapOptions,
+) -> Result<GenerateAiMindmapResult, String> {
+    let (settings, token, endpoint, endpoint_host) =
+        prepare_generate_ai_request(&app, "generate_ai_mindmap")?;
+    log::info!(
+        "ai.generate.mindmap.request host={} merge_mode={}",
+        endpoint_host,
+        options.merge_mode.unwrap_or(false)
+    );
+
+    let payload = build_mindmap_generate_payload(&settings, &options, false);
+    let body = send_ai_request(
+        &endpoint,
+        &token,
+        payload,
+        "generate_ai_mindmap",
+        &endpoint_host,
+    )
+    .await?;
+
+    let response_json: Value = serde_json::from_str(&body).map_err(|error| {
+        log_ai_error(
+            "generate_ai_mindmap.parse_json",
+            format!("Failed to parse AI response JSON: {error}"),
+        )
+    })?;
+    let content = extract_response_content(&response_json)
+        .map_err(|error| log_ai_error("generate_ai_mindmap.extract_content", error))?;
+    let mindmap_markdown = sanitize_ai_mindmap_response_text(&content);
+    if mindmap_markdown.is_empty() {
+        return Err(log_ai_error(
+            "generate_ai_mindmap.empty_response",
+            "AI response did not include Mindmap Markdown.".into(),
+        ));
+    }
+
+    log::info!("ai.generate.mindmap.success host={}", endpoint_host);
+    Ok(GenerateAiMindmapResult {
+        mindmap_markdown,
+        model: settings.model,
+    })
+}
+
+#[tauri::command]
+pub async fn generate_ai_mindmap_stream(
+    app: AppHandle,
+    options: GenerateAiMindmapOptions,
+) -> Result<GenerateAiMindmapResult, String> {
+    let (settings, token, endpoint, endpoint_host) =
+        prepare_generate_ai_request(&app, "generate_ai_mindmap_stream")?;
+    let request_token = options.request_token.unwrap_or_default();
+    log::info!(
+        "ai.generate.mindmap.stream.request host={} merge_mode={} request_token={}",
+        endpoint_host,
+        options.merge_mode.unwrap_or(false),
+        request_token
+    );
+
+    let payload = build_mindmap_generate_payload(&settings, &options, true);
+    let content = send_ai_request_streaming(
+        &app,
+        &endpoint,
+        &token,
+        payload,
+        "generate_ai_mindmap_stream",
+        &endpoint_host,
+        request_token,
+    )
+    .await?;
+    let mindmap_markdown = sanitize_ai_mindmap_response_text(&content);
+    if mindmap_markdown.is_empty() {
+        return Err(log_ai_error(
+            "generate_ai_mindmap_stream.empty_response",
+            "AI response did not include Mindmap Markdown.".into(),
+        ));
+    }
+
+    log::info!(
+        "ai.generate.mindmap.stream.success host={} request_token={}",
+        endpoint_host,
+        request_token
+    );
+    Ok(GenerateAiMindmapResult {
+        mindmap_markdown,
+        model: settings.model,
+    })
+}
+
+#[tauri::command]
 pub async fn test_ai_connection(
     app: AppHandle,
     options: TestAiConnectionOptions,
@@ -540,6 +672,14 @@ fn read_ai_settings_file(path: &Path) -> Result<AiSettingsFile, String> {
             Some(&parsed.drawio_user_prompt_template),
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
         ),
+        mindmap_system_prompt_template: normalize_prompt_template(
+            Some(&parsed.mindmap_system_prompt_template),
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
+        ),
+        mindmap_user_prompt_template: normalize_prompt_template(
+            Some(&parsed.mindmap_user_prompt_template),
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
+        ),
     })
 }
 
@@ -559,6 +699,8 @@ fn default_ai_settings_file() -> AiSettingsFile {
         user_prompt_template: default_user_prompt_template(),
         drawio_system_prompt_template: default_drawio_system_prompt_template(),
         drawio_user_prompt_template: default_drawio_user_prompt_template(),
+        mindmap_system_prompt_template: default_mindmap_system_prompt_template(),
+        mindmap_user_prompt_template: default_mindmap_user_prompt_template(),
     }
 }
 
@@ -576,6 +718,14 @@ fn default_drawio_system_prompt_template() -> String {
 
 fn default_drawio_user_prompt_template() -> String {
     DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE.into()
+}
+
+fn default_mindmap_system_prompt_template() -> String {
+    DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE.into()
+}
+
+fn default_mindmap_user_prompt_template() -> String {
+    DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE.into()
 }
 
 fn normalize_prompt_template(value: Option<&str>, fallback: &str) -> String {
@@ -1003,6 +1153,20 @@ fn build_drawio_generate_payload(
     )
 }
 
+fn build_mindmap_generate_payload(
+    settings: &AiSettingsFile,
+    options: &GenerateAiMindmapOptions,
+    stream: bool,
+) -> Value {
+    build_chat_payload_with_options(
+        &settings.model,
+        build_mindmap_system_prompt(settings),
+        build_mindmap_user_prompt(settings, options),
+        stream,
+        0.2,
+    )
+}
+
 fn build_chat_payload(model: &str, system_prompt: String, user_prompt: String, stream: bool) -> Value {
     build_chat_payload_with_options(model, system_prompt, user_prompt, stream, 0.2)
 }
@@ -1109,6 +1273,56 @@ fn build_drawio_user_prompt(settings: &AiSettingsFile, options: &GenerateAiDrawi
     let repair_section = if !previous_xml.is_empty() && !validation_error.is_empty() {
         format!(
             "The previous AI draft failed local draw.io XML validation. Repair it and still satisfy the original request.\nAvoid common failures such as prose outside the XML, a missing <mxfile> wrapper, missing mxCell id=\"0\" / id=\"1\" root cells, missing geometry, invalid edge source or target references, and empty diagrams.\n\nPrevious invalid draw.io XML:\n{previous_xml}\n\nValidation error:\n{validation_error}\n"
+        )
+    } else {
+        String::new()
+    };
+
+    render_prompt_template(
+        &template,
+        &[
+            ("prompt", prompt),
+            ("mode_instruction", mode_instruction),
+            ("current_diagram_section", &current_diagram_section),
+            ("repair_section", &repair_section),
+        ],
+    )
+}
+
+fn build_mindmap_system_prompt(settings: &AiSettingsFile) -> String {
+    normalize_prompt_template(
+        Some(&settings.mindmap_system_prompt_template),
+        DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
+    )
+}
+
+fn build_mindmap_user_prompt(
+    settings: &AiSettingsFile,
+    options: &GenerateAiMindmapOptions,
+) -> String {
+    let template = normalize_prompt_template(
+        Some(&settings.mindmap_user_prompt_template),
+        DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
+    );
+    let prompt = options.prompt.trim();
+    let merge_mode = options.merge_mode.unwrap_or(false);
+    let current_markdown = options.current_markdown.as_deref().unwrap_or("").trim();
+    let previous_markdown = options.previous_markdown.as_deref().unwrap_or("").trim();
+    let validation_error = options.validation_error.as_deref().unwrap_or("").trim();
+
+    let mode_instruction = if merge_mode && !current_markdown.is_empty() {
+        "Update the existing Markdown outline to satisfy the user request. Preserve unaffected branches whenever possible and return the full updated outline."
+    } else {
+        "Create a complete Markdown outline for a new mindmap from scratch."
+    };
+    let current_diagram_section = if merge_mode && !current_markdown.is_empty() {
+        format!("Current Markdown outline:\n{current_markdown}\n\n")
+    } else {
+        String::new()
+    };
+    let repair_section = if !previous_markdown.is_empty() && !validation_error.is_empty() {
+        format!(
+            "The previous AI draft failed local mindmap validation. Repair it and still satisfy the original request.\nReturn valid Markdown outline text only.\n\nPrevious invalid Markdown outline:\n{previous_markdown}\n\nValidation error:\n{validation_error}\n"
         )
     } else {
         String::new()
@@ -1465,6 +1679,53 @@ fn sanitize_ai_drawio_response_text(value: &str) -> String {
     text
 }
 
+fn sanitize_ai_mindmap_response_text(value: &str) -> String {
+    let trimmed = value.trim();
+    let fenced = trimmed.split("```").collect::<Vec<_>>();
+
+    let text = if fenced.len() >= 3 {
+        fenced[1]
+            .lines()
+            .skip_while(|line| {
+                let trimmed = line.trim();
+                trimmed.eq_ignore_ascii_case("markdown") || trimmed.eq_ignore_ascii_case("md")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        trimmed.to_string()
+    };
+
+    let lines = text.lines().collect::<Vec<_>>();
+    let start_index = lines
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with('#')
+                || trimmed.starts_with("- ")
+                || trimmed.starts_with("* ")
+                || looks_like_numbered_markdown_list_item(trimmed)
+        })
+        .unwrap_or(0);
+
+    lines[start_index..].join("\n").trim().replace("\r\n", "\n")
+}
+
+fn looks_like_numbered_markdown_list_item(value: &str) -> bool {
+    let mut chars = value.chars().peekable();
+    let mut saw_digit = false;
+    while let Some(ch) = chars.peek() {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+            chars.next();
+            continue;
+        }
+        break;
+    }
+
+    saw_digit && chars.next() == Some('.') && chars.next() == Some(' ')
+}
+
 fn looks_like_mermaid_declaration(line: &str) -> bool {
     let trimmed = line.trim_start();
     [
@@ -1544,6 +1805,12 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_mindmap_response_text_strips_fences_and_prose() {
+        let input = "Here is the outline:\n```markdown\n# Project\n- Plan\n```";
+        assert_eq!(sanitize_ai_mindmap_response_text(input), "# Project\n- Plan");
+    }
+
+    #[test]
     fn render_prompt_template_replaces_supported_placeholders() {
         let rendered = render_prompt_template(
             "A {{prompt}} B {{mode_instruction}} C",
@@ -1568,6 +1835,36 @@ mod tests {
             settings.drawio_user_prompt_template,
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE
         );
+        assert_eq!(
+            settings.mindmap_system_prompt_template,
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE
+        );
+        assert_eq!(
+            settings.mindmap_user_prompt_template,
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE
+        );
+    }
+
+    #[test]
+    fn build_mindmap_user_prompt_includes_current_outline_and_repair_context() {
+        let settings = default_ai_settings_file();
+        let rendered = build_mindmap_user_prompt(
+            &settings,
+            &GenerateAiMindmapOptions {
+                prompt: "Expand the delivery branch".into(),
+                current_markdown: Some("# Product\n- Delivery".into()),
+                merge_mode: Some(true),
+                previous_markdown: Some("# Product\n- Delivery\n-".into()),
+                validation_error: Some("Mindmap Markdown is empty.".into()),
+                request_token: None,
+            },
+        );
+
+        assert!(rendered.contains("Expand the delivery branch"));
+        assert!(rendered.contains("Current Markdown outline:"));
+        assert!(rendered.contains("# Product\n- Delivery"));
+        assert!(rendered.contains("Previous invalid Markdown outline:"));
+        assert!(rendered.contains("Mindmap Markdown is empty."));
     }
 
     #[test]
@@ -1647,6 +1944,8 @@ mod tests {
             user_prompt_template: DEFAULT_USER_PROMPT_TEMPLATE.into(),
             drawio_system_prompt_template: DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE.into(),
             drawio_user_prompt_template: DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE.into(),
+            mindmap_system_prompt_template: DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE.into(),
+            mindmap_user_prompt_template: DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE.into(),
         };
 
         write_ai_settings_file(&settings_path, &settings).unwrap();
@@ -1667,6 +1966,14 @@ mod tests {
         assert_eq!(
             read_back.drawio_user_prompt_template,
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE
+        );
+        assert_eq!(
+            read_back.mindmap_system_prompt_template,
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE
+        );
+        assert_eq!(
+            read_back.mindmap_user_prompt_template,
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE
         );
 
         fs::remove_file(&settings_path).unwrap();
@@ -1711,6 +2018,14 @@ mod tests {
         assert_eq!(
             read_back.drawio_user_prompt_template,
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE
+        );
+        assert_eq!(
+            read_back.mindmap_system_prompt_template,
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE
+        );
+        assert_eq!(
+            read_back.mindmap_user_prompt_template,
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE
         );
 
         fs::remove_file(&settings_path).unwrap();

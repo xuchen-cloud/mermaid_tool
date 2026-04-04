@@ -1,6 +1,8 @@
 import {
   defaultAiDrawioSystemPromptTemplate,
   defaultAiDrawioUserPromptTemplate,
+  defaultAiMindmapSystemPromptTemplate,
+  defaultAiMindmapUserPromptTemplate,
   defaultAiSystemPromptTemplate,
   defaultAiUserPromptTemplate,
   defaultPreviewDimensions
@@ -44,6 +46,8 @@ export function createDefaultAiSettingsState() {
     userPromptTemplate: defaultAiUserPromptTemplate,
     drawioSystemPromptTemplate: defaultAiDrawioSystemPromptTemplate,
     drawioUserPromptTemplate: defaultAiDrawioUserPromptTemplate,
+    mindmapSystemPromptTemplate: defaultAiMindmapSystemPromptTemplate,
+    mindmapUserPromptTemplate: defaultAiMindmapUserPromptTemplate,
     token: "",
     tokenConfigured: false,
     clearToken: false,
@@ -88,6 +92,29 @@ export function createDefaultDrawioAiDialogState() {
     error: "",
     statusKey: "drawio.ai.status.idle",
     statusMessageKey: "drawio.ai.status.idleMessage",
+    requestToken: 0
+  };
+}
+
+export function createDefaultMindmapAiDialogState() {
+  return {
+    isOpen: false,
+    mode: "new",
+    isGenerating: false,
+    isValid: false,
+    repaired: false,
+    hasResult: false,
+    hasPreviewApplied: false,
+    originalDocument: null,
+    streamText: "",
+    thinkingText: "",
+    hasStreamedContent: false,
+    resultMarkdown: "",
+    resultDocument: null,
+    model: "",
+    error: "",
+    statusKey: "mindmap.ai.status.idle",
+    statusMessageKey: "mindmap.ai.status.idleMessage",
     requestToken: 0
   };
 }
@@ -178,6 +205,8 @@ export function createAppState({ uiLanguage, workspaceSortMode, editorFontSize, 
     previewPrimaryHighlightedLine: null,
     previewCompareState: createDefaultPreviewCompareState(),
     drawioEditor: null,
+    mindmapEditor: null,
+    mindmapContextMenuState: null,
     contextMenuTarget: null,
     workspaceDropTarget: null,
     workspaceDragState: null,
@@ -200,6 +229,7 @@ export function createAppState({ uiLanguage, workspaceSortMode, editorFontSize, 
     settingsAiPromptFamily: "mermaid",
     settingsAiMermaidPromptMode: "default",
     settingsAiDrawioPromptMode: "default",
+    settingsAiMindmapPromptMode: "default",
     settingsAiTestState: {
       running: false,
       tone: "idle",
@@ -210,6 +240,7 @@ export function createAppState({ uiLanguage, workspaceSortMode, editorFontSize, 
     aiRequestSequence: 0,
     aiDialogState: createDefaultAiDialogState(),
     drawioAiDialogState: createDefaultDrawioAiDialogState(),
+    mindmapAiDialogState: createDefaultMindmapAiDialogState(),
     aiInlineState: createDefaultAiInlineState(),
     aiInlineValidationSequence: 0,
     aiStreamListenerPromise: null

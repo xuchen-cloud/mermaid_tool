@@ -6,3 +6,9 @@ artifacts
 src-tauri/target
 dist-tauri
 .codex
+
+# Local AI configuration / secrets
+ai-settings.json
+ai-token.bin
+**/ai-settings.json
+**/ai-token.bin

@@ -1,22 +1,30 @@
 import mermaid from "../../node_modules/mermaid/dist/mermaid.esm.min.mjs";
 import {
   buildAiDrawioRequestPayload,
+  buildAiMindmapRequestPayload,
   buildAiRequestPayload,
   buildLineDiffSummary,
   hasMeaningfulDiagram,
   normalizeAiBaseUrl,
   resolveAiActionMode,
   sanitizeAiDrawioXml,
+  sanitizeAiMindmapMarkdown,
   sanitizeAiMermaidText,
   validateAiSettingsDraft
 } from "../ai-utils.js";
 import { isTauriEnvironment, listenToTauriEvent } from "../platform/desktop-api.js";
 import { validateDrawioXml } from "../drawio/drawio-host.js";
+import {
+  isMeaningfulMindmapDocument,
+  parseMindmapMarkdownText
+} from "../mindmap/mindmap-document.js";
 import { app } from "./context.js";
 import {
   aiStreamEventName,
   defaultAiDrawioSystemPromptTemplate,
   defaultAiDrawioUserPromptTemplate,
+  defaultAiMindmapSystemPromptTemplate,
+  defaultAiMindmapUserPromptTemplate,
   defaultAiSystemPromptTemplate,
   defaultAiUserPromptTemplate,
   maskedSavedTokenValue,
@@ -27,14 +35,17 @@ import {
   createDefaultAiDialogState,
   createDefaultDrawioAiDialogState,
   createDefaultAiInlineState,
+  createDefaultMindmapAiDialogState,
   createDefaultAiSettingsState
 } from "./state.js";
 import {
   getCurrentDocumentTitle,
   isDrawioDocumentKind,
+  isMindmapDocumentKind,
   isMermaidDocumentKind,
   normalizeError,
   reportAppError,
+  setCurrentDocument,
   t,
   updateStatus,
   updateStatusByKey
@@ -48,6 +59,8 @@ export function initializeAiModule() {
   app.dom.settingsAiUserPrompt.addEventListener("input", (event) => handleSettingsAiDraftInput(event));
   app.dom.settingsAiDrawioSystemPrompt.addEventListener("input", (event) => handleSettingsAiDraftInput(event));
   app.dom.settingsAiDrawioUserPrompt.addEventListener("input", (event) => handleSettingsAiDraftInput(event));
+  app.dom.settingsAiMindmapSystemPrompt.addEventListener("input", (event) => handleSettingsAiDraftInput(event));
+  app.dom.settingsAiMindmapUserPrompt.addEventListener("input", (event) => handleSettingsAiDraftInput(event));
   app.dom.settingsAiClearToken.addEventListener("click", () => toggleSettingsAiClearToken());
   app.dom.settingsAiToken.addEventListener("input", () => handleSettingsAiTokenInput());
   app.dom.settingsAiToken.addEventListener("focus", () => handleSettingsAiTokenFocus());
@@ -58,6 +71,9 @@ export function initializeAiModule() {
   );
   app.dom.settingsAiPromptFamilyDrawioButton.addEventListener("click", () =>
     setAiSettingsPromptFamily("drawio")
+  );
+  app.dom.settingsAiPromptFamilyMindmapButton.addEventListener("click", () =>
+    setAiSettingsPromptFamily("mindmap")
   );
   app.dom.settingsAiMermaidPresetDefaultButton.addEventListener("click", () =>
     setAiSettingsPromptMode("mermaid", "default")
@@ -71,8 +87,15 @@ export function initializeAiModule() {
   app.dom.settingsAiDrawioPresetCustomButton.addEventListener("click", () =>
     setAiSettingsPromptMode("drawio", "custom")
   );
+  app.dom.settingsAiMindmapPresetDefaultButton.addEventListener("click", () =>
+    setAiSettingsPromptMode("mindmap", "default")
+  );
+  app.dom.settingsAiMindmapPresetCustomButton.addEventListener("click", () =>
+    setAiSettingsPromptMode("mindmap", "custom")
+  );
   app.dom.aiButton.addEventListener("click", () => openAiInlineWorkbench());
   app.dom.drawioAiButton.addEventListener("click", () => void openDrawioAiModal());
+  app.dom.mindmapAiButton.addEventListener("click", () => void openMindmapAiModal());
   app.dom.aiInlineAdjustButton.addEventListener("click", () => reopenAiInlinePrompt());
   app.dom.aiInlineRejectButton.addEventListener("click", () => void rejectAiInlineWorkbench());
   app.dom.aiInlineAcceptButton.addEventListener("click", () => void acceptAiInlineWorkbench());
@@ -91,6 +114,14 @@ export function initializeAiModule() {
   app.dom.drawioAiCancelButton.addEventListener("click", () => closeDrawioAiModal());
   app.dom.drawioAiGenerateButton.addEventListener("click", () => void generateAiDrawioXml());
   app.dom.drawioAiApplyButton.addEventListener("click", () => void applyDrawioAiResult());
+  app.dom.mindmapAiBackdrop?.addEventListener("click", () => closeMindmapAiModal());
+  app.dom.mindmapAiCloseButton.addEventListener("click", () => closeMindmapAiModal());
+  app.dom.mindmapAiCancelButton.addEventListener("click", () => closeMindmapAiModal());
+  app.dom.mindmapAiModeNewButton.addEventListener("click", () => setMindmapAiDialogMode("new"));
+  app.dom.mindmapAiModeMergeButton.addEventListener("click", () => setMindmapAiDialogMode("modify"));
+  app.dom.mindmapAiGenerateButton.addEventListener("click", () => void generateAiMindmap());
+  app.dom.mindmapAiCopyButton.addEventListener("click", () => void copyMindmapAiResultToClipboard());
+  app.dom.mindmapAiApplyButton.addEventListener("click", () => void applyMindmapAiResult());
 
   app.modules.ai = {
     initializeAiSettingsState,
@@ -101,19 +132,24 @@ export function initializeAiModule() {
     renderAiActionButton,
     shouldShowAiButton,
     shouldShowDrawioAiButton,
+    shouldShowMindmapAiButton,
     rejectAiInlineWorkbench,
     handleAiInlineEditorInput,
     renderAiInlineState,
     renderAiDialogState,
+    renderMindmapAiDialogState,
     renderDrawioAiDialogState,
     openAiModal,
     closeAiModal,
     openDrawioAiModal,
-    closeDrawioAiModal
+    closeDrawioAiModal,
+    openMindmapAiModal,
+    closeMindmapAiModal
   };
 
   renderAiSettingsUi();
   renderAiDialogState();
+  renderMindmapAiDialogState();
   renderDrawioAiDialogState();
   renderAiInlineState();
   void initializeAiSettingsState();
@@ -158,7 +194,15 @@ export async function initializeAiSettingsState() {
 }
 
 function getPreferredAiSettingsPromptFamily() {
-  return isDrawioDocumentKind(app.state.currentDocument.kind) ? "drawio" : "mermaid";
+  if (isDrawioDocumentKind(app.state.currentDocument.kind)) {
+    return "drawio";
+  }
+
+  if (isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return "mindmap";
+  }
+
+  return "mermaid";
 }
 
 function resolvePromptMode(systemPrompt, userPrompt, defaultSystemPrompt, defaultUserPrompt) {
@@ -170,7 +214,7 @@ function resolvePromptMode(systemPrompt, userPrompt, defaultSystemPrompt, defaul
 function syncAiSettingsUiStateFromDraft(options = {}) {
   const preferredFamily =
     options.preserveFamily &&
-    (app.state.settingsAiPromptFamily === "drawio" || app.state.settingsAiPromptFamily === "mermaid")
+    ["drawio", "mermaid", "mindmap"].includes(app.state.settingsAiPromptFamily)
       ? app.state.settingsAiPromptFamily
       : getPreferredAiSettingsPromptFamily();
 
@@ -186,6 +230,12 @@ function syncAiSettingsUiStateFromDraft(options = {}) {
     app.state.settingsDraftAi.drawioUserPromptTemplate,
     defaultAiDrawioSystemPromptTemplate,
     defaultAiDrawioUserPromptTemplate
+  );
+  app.state.settingsAiMindmapPromptMode = resolvePromptMode(
+    app.state.settingsDraftAi.mindmapSystemPromptTemplate,
+    app.state.settingsDraftAi.mindmapUserPromptTemplate,
+    defaultAiMindmapSystemPromptTemplate,
+    defaultAiMindmapUserPromptTemplate
   );
 }
 
@@ -204,6 +254,12 @@ function normalizeAiSettingsSnapshot(snapshot) {
       defaultAiDrawioSystemPromptTemplate,
     drawioUserPromptTemplate:
       String(snapshot?.drawioUserPromptTemplate ?? "").trim() || defaultAiDrawioUserPromptTemplate,
+    mindmapSystemPromptTemplate:
+      String(snapshot?.mindmapSystemPromptTemplate ?? "").trim() ||
+      defaultAiMindmapSystemPromptTemplate,
+    mindmapUserPromptTemplate:
+      String(snapshot?.mindmapUserPromptTemplate ?? "").trim() ||
+      defaultAiMindmapUserPromptTemplate,
     tokenConfigured: Boolean(snapshot?.tokenConfigured),
     runtimeSupported: snapshot?.runtimeSupported !== false,
     loaded: true,
@@ -279,6 +335,27 @@ function handleAiStreamChunkEvent(payload) {
     appendDrawioAiContentChunk(chunk);
     return;
   }
+
+  if (
+    app.state.mindmapAiDialogState.isOpen &&
+    app.state.mindmapAiDialogState.isGenerating &&
+    requestToken === app.state.mindmapAiDialogState.requestToken
+  ) {
+    if (kind === "thinking" && !app.state.mindmapAiDialogState.hasStreamedContent) {
+      app.state.mindmapAiDialogState = {
+        ...app.state.mindmapAiDialogState,
+        thinkingText: `${app.state.mindmapAiDialogState.thinkingText}${chunk}`
+      };
+      renderMindmapAiDialogState();
+      return;
+    }
+
+    if (kind !== "content") {
+      return;
+    }
+
+    appendMindmapAiContentChunk(chunk);
+  }
 }
 
 function appendAiInlineContentChunk(chunk) {
@@ -328,6 +405,17 @@ function appendDrawioAiContentChunk(chunk) {
     hasStreamedContent: true
   };
   renderDrawioAiDialogState();
+}
+
+function appendMindmapAiContentChunk(chunk) {
+  const nextStreamText = `${app.state.mindmapAiDialogState.streamText}${chunk}`;
+  app.state.mindmapAiDialogState = {
+    ...app.state.mindmapAiDialogState,
+    streamText: nextStreamText,
+    thinkingText: "",
+    hasStreamedContent: true
+  };
+  renderMindmapAiDialogState();
 }
 
 function findMermaidSourceStartIndex(value) {
@@ -380,6 +468,8 @@ export async function saveSettingsDraft() {
       userPromptTemplate: validatedAiSettings.userPromptTemplate,
       drawioSystemPromptTemplate: validatedAiSettings.drawioSystemPromptTemplate,
       drawioUserPromptTemplate: validatedAiSettings.drawioUserPromptTemplate,
+      mindmapSystemPromptTemplate: validatedAiSettings.mindmapSystemPromptTemplate,
+      mindmapUserPromptTemplate: validatedAiSettings.mindmapUserPromptTemplate,
       token: validatedAiSettings.token || null,
       clearToken: validatedAiSettings.clearToken
     })
@@ -403,6 +493,7 @@ export function renderAiSettingsUi() {
   if (!runtimeSupported) {
     app.dom.aiButton.hidden = true;
     app.dom.drawioAiButton.hidden = true;
+    app.dom.mindmapAiButton.hidden = true;
     return;
   }
 
@@ -414,14 +505,20 @@ export function renderAiSettingsUi() {
   app.dom.settingsAiUserPrompt.value = app.state.settingsDraftAi.userPromptTemplate;
   app.dom.settingsAiDrawioSystemPrompt.value = app.state.settingsDraftAi.drawioSystemPromptTemplate;
   app.dom.settingsAiDrawioUserPrompt.value = app.state.settingsDraftAi.drawioUserPromptTemplate;
+  app.dom.settingsAiMindmapSystemPrompt.value = app.state.settingsDraftAi.mindmapSystemPromptTemplate;
+  app.dom.settingsAiMindmapUserPrompt.value = app.state.settingsDraftAi.mindmapUserPromptTemplate;
   app.dom.settingsAiDisabledNote.hidden = app.state.settingsDraftAi.enabled;
   app.dom.settingsAiConfig.hidden = !app.state.settingsDraftAi.enabled;
   app.dom.settingsAiPromptsSection.hidden = !app.state.settingsDraftAi.enabled;
-  const promptFamily = app.state.settingsAiPromptFamily === "drawio" ? "drawio" : "mermaid";
+  const promptFamily = ["drawio", "mermaid", "mindmap"].includes(app.state.settingsAiPromptFamily)
+    ? app.state.settingsAiPromptFamily
+    : "mermaid";
   const mermaidPromptMode =
     app.state.settingsAiMermaidPromptMode === "custom" ? "custom" : "default";
   const drawioPromptMode =
     app.state.settingsAiDrawioPromptMode === "custom" ? "custom" : "default";
+  const mindmapPromptMode =
+    app.state.settingsAiMindmapPromptMode === "custom" ? "custom" : "default";
   app.dom.settingsAiPromptFamilyMermaidButton.classList.toggle(
     "settings-mode-button-active",
     promptFamily === "mermaid"
@@ -430,8 +527,13 @@ export function renderAiSettingsUi() {
     "settings-mode-button-active",
     promptFamily === "drawio"
   );
+  app.dom.settingsAiPromptFamilyMindmapButton.classList.toggle(
+    "settings-mode-button-active",
+    promptFamily === "mindmap"
+  );
   app.dom.settingsAiPromptMermaidPanel.hidden = promptFamily !== "mermaid";
   app.dom.settingsAiPromptDrawioPanel.hidden = promptFamily !== "drawio";
+  app.dom.settingsAiPromptMindmapPanel.hidden = promptFamily !== "mindmap";
   app.dom.settingsAiMermaidPresetDefaultButton.classList.toggle(
     "settings-mode-button-active",
     mermaidPromptMode === "default"
@@ -450,6 +552,15 @@ export function renderAiSettingsUi() {
     drawioPromptMode === "custom"
   );
   app.dom.settingsAiDrawioCustomFields.hidden = drawioPromptMode !== "custom";
+  app.dom.settingsAiMindmapPresetDefaultButton.classList.toggle(
+    "settings-mode-button-active",
+    mindmapPromptMode === "default"
+  );
+  app.dom.settingsAiMindmapPresetCustomButton.classList.toggle(
+    "settings-mode-button-active",
+    mindmapPromptMode === "custom"
+  );
+  app.dom.settingsAiMindmapCustomFields.hidden = mindmapPromptMode !== "custom";
   app.dom.settingsAiTokenStatus.textContent = getSettingsAiTokenStatusText();
   app.dom.settingsAiClearToken.textContent = app.state.settingsDraftAi.clearToken
     ? t("settings.ai.clearTokenUndo")
@@ -542,6 +653,18 @@ export function shouldShowDrawioAiButton() {
   );
 }
 
+export function shouldShowMindmapAiButton() {
+  return Boolean(
+    isMindmapDocumentKind(app.state.currentDocument.kind) &&
+      isTauriEnvironment() &&
+      app.state.aiSettingsState.runtimeSupported &&
+      app.state.aiSettingsState.enabled &&
+      app.state.aiSettingsState.baseUrl &&
+      app.state.aiSettingsState.model &&
+      app.state.aiSettingsState.tokenConfigured
+  );
+}
+
 function getAiActionMode() {
   return resolveAiActionMode(app.modules.editor?.getVisibleMermaidSource?.() ?? "");
 }
@@ -552,6 +675,9 @@ export function renderAiActionButton() {
   app.dom.drawioAiButton.hidden = !shouldShowDrawioAiButton();
   app.dom.drawioAiButton.textContent = t("drawio.ai.label");
   app.dom.drawioAiButton.disabled = !app.dom.drawioAiModal.hidden;
+  app.dom.mindmapAiButton.hidden = !shouldShowMindmapAiButton();
+  app.dom.mindmapAiButton.textContent = t("mindmap.ai.label");
+  app.dom.mindmapAiButton.disabled = !app.dom.mindmapAiModal.hidden;
 }
 
 function isAiSettingsRuntimeSupported() {
@@ -564,6 +690,7 @@ function readSettingsAiDraftFromDom() {
     : String(app.dom.settingsAiToken.value ?? "");
   const mermaidUsesCustomPrompt = app.state.settingsAiMermaidPromptMode === "custom";
   const drawioUsesCustomPrompt = app.state.settingsAiDrawioPromptMode === "custom";
+  const mindmapUsesCustomPrompt = app.state.settingsAiMindmapPromptMode === "custom";
 
   return {
     ...app.state.settingsDraftAi,
@@ -584,13 +711,22 @@ function readSettingsAiDraftFromDom() {
       ? String(app.dom.settingsAiDrawioUserPrompt.value ?? "").trim() ||
         defaultAiDrawioUserPromptTemplate
       : defaultAiDrawioUserPromptTemplate,
+    mindmapSystemPromptTemplate: mindmapUsesCustomPrompt
+      ? String(app.dom.settingsAiMindmapSystemPrompt.value ?? "").trim() ||
+        defaultAiMindmapSystemPromptTemplate
+      : defaultAiMindmapSystemPromptTemplate,
+    mindmapUserPromptTemplate: mindmapUsesCustomPrompt
+      ? String(app.dom.settingsAiMindmapUserPrompt.value ?? "").trim() ||
+        defaultAiMindmapUserPromptTemplate
+      : defaultAiMindmapUserPromptTemplate,
     token: tokenValue,
     runtimeSupported: app.state.aiSettingsState.runtimeSupported
   };
 }
 
 function setAiSettingsPromptFamily(family) {
-  app.state.settingsAiPromptFamily = family === "drawio" ? "drawio" : "mermaid";
+  app.state.settingsAiPromptFamily =
+    family === "drawio" || family === "mindmap" ? family : "mermaid";
   renderAiSettingsUi();
 }
 
@@ -611,6 +747,20 @@ function setAiSettingsPromptMode(family, mode) {
         nextMode === "custom"
           ? nextDraft.drawioUserPromptTemplate || defaultAiDrawioUserPromptTemplate
           : defaultAiDrawioUserPromptTemplate
+    };
+  } else if (family === "mindmap") {
+    app.state.settingsAiMindmapPromptMode = nextMode;
+    app.state.settingsAiPromptFamily = "mindmap";
+    app.state.settingsDraftAi = {
+      ...nextDraft,
+      mindmapSystemPromptTemplate:
+        nextMode === "custom"
+          ? nextDraft.mindmapSystemPromptTemplate || defaultAiMindmapSystemPromptTemplate
+          : defaultAiMindmapSystemPromptTemplate,
+      mindmapUserPromptTemplate:
+        nextMode === "custom"
+          ? nextDraft.mindmapUserPromptTemplate || defaultAiMindmapUserPromptTemplate
+          : defaultAiMindmapUserPromptTemplate
     };
   } else {
     app.state.settingsAiMermaidPromptMode = nextMode;
@@ -660,6 +810,13 @@ function handleSettingsAiDraftInput(event) {
     event?.target === app.dom.settingsAiDrawioUserPrompt
   ) {
     app.state.settingsAiDrawioPromptMode = "custom";
+  }
+
+  if (
+    event?.target === app.dom.settingsAiMindmapSystemPrompt ||
+    event?.target === app.dom.settingsAiMindmapUserPrompt
+  ) {
+    app.state.settingsAiMindmapPromptMode = "custom";
   }
 
   app.state.settingsDraftAi = {
@@ -804,6 +961,34 @@ async function getCurrentDrawioXmlForAi() {
 
 async function getDrawioAiActionMode() {
   return isMeaningfulDrawioDiagram(await getCurrentDrawioXmlForAi()) ? "modify" : "new";
+}
+
+function cloneMindmapDocument(document) {
+  return document ? JSON.parse(JSON.stringify(document)) : null;
+}
+
+function getCurrentMindmapDocumentForAi() {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return null;
+  }
+
+  return cloneMindmapDocument(app.modules.editor?.getCurrentMindmapDocumentData?.() ?? null);
+}
+
+function getCurrentMindmapMarkdownForAi() {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return "";
+  }
+
+  return sanitizeAiMindmapMarkdown(app.modules.editor?.getCurrentMindmapMarkdown?.() ?? "");
+}
+
+function getMindmapAiActionMode() {
+  return isMeaningfulMindmapDocument(getCurrentMindmapDocumentForAi()) ? "modify" : "new";
+}
+
+function buildMindmapAiPayloadMode(mode) {
+  return mode === "modify" ? "merge" : "new";
 }
 
 function syncTextareaValue(element, value) {
@@ -1408,6 +1593,412 @@ export function renderDrawioAiDialogState() {
     app.state.drawioAiDialogState.isValid &&
     app.state.drawioAiDialogState.resultXml
   );
+}
+
+export async function openMindmapAiModal() {
+  if (!shouldShowMindmapAiButton()) {
+    updateStatus("error", t("status.settingsErrorBadge"), t("mindmap.ai.error.settingsIncomplete"));
+    return;
+  }
+
+  app.modules.workspace?.closeWorkspaceContextMenu?.();
+  app.modules.export?.setExportMenuOpen?.(false);
+  app.modules.export?.setMindmapExportMenuOpen?.(false);
+  if (!app.dom.settingsModal.hidden) {
+    app.modules.settings?.closeSettingsModal?.();
+  }
+
+  app.state.mindmapAiDialogState = {
+    ...createDefaultMindmapAiDialogState(),
+    isOpen: true,
+    mode: getMindmapAiActionMode(),
+    originalDocument: getCurrentMindmapDocumentForAi()
+  };
+  app.dom.mindmapAiModal.hidden = false;
+  app.dom.mindmapAiPromptInput.value = "";
+  renderMindmapAiDialogState();
+  queueMicrotask(() => {
+    app.dom.mindmapAiPromptInput.focus({ preventScroll: true });
+  });
+}
+
+async function revertMindmapAiPreviewIfNeeded() {
+  if (!app.state.mindmapAiDialogState.hasPreviewApplied) {
+    return;
+  }
+
+  const originalDocument = cloneMindmapDocument(app.state.mindmapAiDialogState.originalDocument);
+  if (!originalDocument) {
+    return;
+  }
+
+  app.modules.editor?.replaceCurrentMindmapDocument?.(originalDocument, {
+    markDirty: false,
+    autoSave: false
+  });
+}
+
+function resetAndHideMindmapAiPanel() {
+  app.state.mindmapAiDialogState = createDefaultMindmapAiDialogState();
+  app.dom.mindmapAiModal.hidden = true;
+  renderMindmapAiDialogState();
+  renderAiActionButton();
+}
+
+export async function closeMindmapAiModal() {
+  const shouldRevert = app.state.mindmapAiDialogState.hasPreviewApplied;
+  const shouldBumpToken = app.state.mindmapAiDialogState.isGenerating;
+  const nextRequestToken = shouldBumpToken ? ++app.state.aiRequestSequence : 0;
+
+  try {
+    if (shouldRevert) {
+      await revertMindmapAiPreviewIfNeeded();
+    }
+  } catch (error) {
+    reportAppError("mindmap.ai.revert", error);
+    updateStatus("error", t("status.errorBadge"), normalizeError(error));
+    return;
+  }
+
+  if (shouldBumpToken) {
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      requestToken: nextRequestToken
+    };
+  }
+
+  resetAndHideMindmapAiPanel();
+  if (!app.dom.mindmapAiButton.hidden) {
+    app.dom.mindmapAiButton.focus({ preventScroll: true });
+  }
+}
+
+function setMindmapAiDialogMode(mode) {
+  const nextMode =
+    mode === "modify" && isMeaningfulMindmapDocument(getCurrentMindmapDocumentForAi())
+      ? "modify"
+      : "new";
+  app.state.mindmapAiDialogState = {
+    ...createDefaultMindmapAiDialogState(),
+    isOpen: true,
+    mode: nextMode,
+    originalDocument: getCurrentMindmapDocumentForAi()
+  };
+  renderMindmapAiDialogState();
+}
+
+export function renderMindmapAiDialogState() {
+  const mergeAvailable = isMeaningfulMindmapDocument(
+    app.state.mindmapAiDialogState.originalDocument ?? getCurrentMindmapDocumentForAi()
+  );
+  const mode = app.state.mindmapAiDialogState.mode === "modify" ? "modify" : "new";
+  const generating = app.state.mindmapAiDialogState.isGenerating;
+  const valid = app.state.mindmapAiDialogState.isValid;
+  const error = app.state.mindmapAiDialogState.error;
+  const showThinking = Boolean(
+    generating &&
+      app.state.mindmapAiDialogState.thinkingText.trim() &&
+      !app.state.mindmapAiDialogState.hasStreamedContent
+  );
+
+  app.dom.mindmapAiModal.hidden = !app.state.mindmapAiDialogState.isOpen;
+  app.dom.mindmapAiButton.disabled = app.state.mindmapAiDialogState.isOpen;
+  app.dom.mindmapAiModeMergeButton.disabled = !mergeAvailable || generating;
+  app.dom.mindmapAiModeNewButton.disabled = generating;
+  app.dom.mindmapAiModeNewButton.classList.toggle(
+    "settings-mode-button-active",
+    mode === "new"
+  );
+  app.dom.mindmapAiModeMergeButton.classList.toggle(
+    "settings-mode-button-active",
+    mode === "modify"
+  );
+  app.dom.mindmapAiContextNote.textContent = t(
+    mode === "modify" ? "mindmap.ai.context.merge" : "mindmap.ai.context.new"
+  );
+  app.dom.mindmapAiGenerateButton.disabled = generating;
+  app.dom.mindmapAiGenerateButton.textContent = t(
+    app.state.mindmapAiDialogState.hasResult ? "ai.regenerate" : "ai.generate"
+  );
+  app.dom.mindmapAiStatusChip.className = `status status-${
+    error ? "error" : generating ? "rendering" : valid ? "success" : "idle"
+  }`;
+  app.dom.mindmapAiStatusChip.textContent = t(app.state.mindmapAiDialogState.statusKey);
+  app.dom.mindmapAiStatusText.textContent =
+    error || t(app.state.mindmapAiDialogState.statusMessageKey);
+  app.dom.mindmapAiThinkingPanel.hidden = !showThinking;
+  app.dom.mindmapAiThinkingText.textContent = app.state.mindmapAiDialogState.thinkingText.trim();
+  if (showThinking) {
+    app.dom.mindmapAiThinkingText.scrollTop = app.dom.mindmapAiThinkingText.scrollHeight;
+  }
+  app.dom.mindmapAiResultSection.hidden = !app.state.mindmapAiDialogState.hasResult;
+  app.dom.mindmapAiResultCode.textContent = app.state.mindmapAiDialogState.resultMarkdown;
+  app.dom.mindmapAiModelPill.textContent =
+    app.state.mindmapAiDialogState.model || t("mindmap.ai.result.model");
+  app.dom.mindmapAiResultSummary.textContent = t(
+    app.state.mindmapAiDialogState.hasPreviewApplied
+      ? "mindmap.ai.result.previewSummary"
+      : valid
+        ? app.state.mindmapAiDialogState.repaired
+          ? "mindmap.ai.result.repairedSummary"
+          : "mindmap.ai.result.validSummary"
+        : "mindmap.ai.result.invalidSummary"
+  );
+  app.dom.mindmapAiErrorMessage.hidden = !error;
+  app.dom.mindmapAiErrorMessage.textContent = error;
+  app.dom.mindmapAiCopyButton.disabled = !app.state.mindmapAiDialogState.hasResult;
+  app.dom.mindmapAiApplyButton.disabled = !(
+    app.state.mindmapAiDialogState.hasPreviewApplied &&
+    app.state.mindmapAiDialogState.isValid &&
+    app.state.mindmapAiDialogState.resultDocument
+  );
+}
+
+async function validateMindmapMarkdownSource(markdown, shellDocument) {
+  const nextMarkdown = sanitizeAiMindmapMarkdown(markdown);
+  if (!nextMarkdown) {
+    return {
+      valid: false,
+      message: t("mindmap.ai.error.applyUnavailable"),
+      canonicalMarkdown: "",
+      document: null
+    };
+  }
+
+  try {
+    const document = parseMindmapMarkdownText(nextMarkdown, shellDocument ?? null);
+    if (!isMeaningfulMindmapDocument(document)) {
+      return {
+        valid: false,
+        message: t("mindmap.ai.error.emptyDiagram"),
+        canonicalMarkdown: "",
+        document: null
+      };
+    }
+
+    return {
+      valid: true,
+      message: "",
+      canonicalMarkdown: nextMarkdown,
+      document
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      message: normalizeError(error),
+      canonicalMarkdown: "",
+      document: null
+    };
+  }
+}
+
+async function generateAiMindmap() {
+  if (!shouldShowMindmapAiButton()) {
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      error: t("mindmap.ai.error.settingsIncomplete"),
+      statusKey: "mindmap.ai.status.invalid",
+      statusMessageKey: "mindmap.ai.status.invalidMessage"
+    };
+    renderMindmapAiDialogState();
+    return;
+  }
+
+  const prompt = app.dom.mindmapAiPromptInput.value.trim();
+  if (!prompt) {
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      error: t("mindmap.ai.error.emptyPrompt"),
+      statusKey: "mindmap.ai.status.invalid",
+      statusMessageKey: "mindmap.ai.status.invalidMessage"
+    };
+    renderMindmapAiDialogState();
+    return;
+  }
+
+  const nextMode = app.state.mindmapAiDialogState.mode === "modify" ? "modify" : "new";
+  const originalDocument = getCurrentMindmapDocumentForAi();
+  const currentMarkdownSnapshot = getCurrentMindmapMarkdownForAi();
+
+  if (nextMode === "modify" && !isMeaningfulMindmapDocument(originalDocument)) {
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      error: t("mindmap.ai.error.mergeUnavailable"),
+      statusKey: "mindmap.ai.status.invalid",
+      statusMessageKey: "mindmap.ai.status.invalidMessage"
+    };
+    renderMindmapAiDialogState();
+    return;
+  }
+
+  const requestToken = ++app.state.aiRequestSequence;
+  app.state.mindmapAiDialogState = {
+    ...createDefaultMindmapAiDialogState(),
+    isOpen: true,
+    mode: nextMode,
+    isGenerating: true,
+    originalDocument,
+    statusKey: "mindmap.ai.status.generating",
+    statusMessageKey: "mindmap.ai.status.generatingMessage",
+    requestToken
+  };
+  renderMindmapAiDialogState();
+
+  try {
+    await ensureAiStreamListener();
+    const api = app.desktopApi.getDesktopApi(["generateAiMindmapStream"]);
+    const currentMarkdown = nextMode === "modify" ? currentMarkdownSnapshot : "";
+    const firstPayload = buildAiMindmapRequestPayload({
+      prompt,
+      mode: buildMindmapAiPayloadMode(nextMode),
+      currentMarkdown,
+      requestToken
+    });
+    let result = await api.generateAiMindmapStream(firstPayload);
+    let nextMarkdown = sanitizeAiMindmapMarkdown(
+      result.mindmapMarkdown || app.state.mindmapAiDialogState.streamText
+    );
+    let validation = await validateMindmapMarkdownSource(nextMarkdown, originalDocument);
+    let repaired = false;
+
+    if (!validation.valid) {
+      app.state.mindmapAiDialogState = {
+        ...app.state.mindmapAiDialogState,
+        streamText: "",
+        resultMarkdown: "",
+        resultDocument: null,
+        hasResult: false,
+        isGenerating: true,
+        thinkingText: "",
+        hasStreamedContent: false,
+        statusKey: "mindmap.ai.status.repairing",
+        statusMessageKey: "mindmap.ai.status.repairingMessage",
+        requestToken
+      };
+      renderMindmapAiDialogState();
+
+      const repairPayload = buildAiMindmapRequestPayload({
+        prompt,
+        mode: buildMindmapAiPayloadMode(nextMode),
+        currentMarkdown,
+        previousMarkdown: nextMarkdown,
+        validationError: validation.message,
+        requestToken
+      });
+      result = await api.generateAiMindmapStream(repairPayload);
+      nextMarkdown = sanitizeAiMindmapMarkdown(
+        result.mindmapMarkdown || app.state.mindmapAiDialogState.streamText
+      );
+      validation = await validateMindmapMarkdownSource(nextMarkdown, originalDocument);
+      repaired = true;
+    }
+
+    if (requestToken !== app.state.mindmapAiDialogState.requestToken) {
+      return;
+    }
+
+    if (validation.valid && validation.document) {
+      app.modules.editor?.replaceCurrentMindmapDocument?.(validation.document, {
+        markDirty: false,
+        autoSave: false
+      });
+      if (requestToken !== app.state.mindmapAiDialogState.requestToken) {
+        app.modules.editor?.replaceCurrentMindmapDocument?.(originalDocument, {
+          markDirty: false,
+          autoSave: false
+        });
+        return;
+      }
+    }
+
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      isOpen: true,
+      isGenerating: false,
+      repaired,
+      hasResult: validation.valid,
+      hasPreviewApplied: validation.valid,
+      isValid: validation.valid,
+      streamText: validation.valid ? validation.canonicalMarkdown : nextMarkdown,
+      thinkingText: "",
+      hasStreamedContent: false,
+      resultMarkdown: validation.valid ? validation.canonicalMarkdown : "",
+      resultDocument: validation.valid ? cloneMindmapDocument(validation.document) : null,
+      model: result.model,
+      error: validation.valid ? "" : validation.message,
+      statusKey: validation.valid ? "mindmap.ai.status.valid" : "mindmap.ai.status.invalid",
+      statusMessageKey: validation.valid
+        ? "mindmap.ai.status.validMessage"
+        : "mindmap.ai.status.invalidMessage"
+    };
+    renderMindmapAiDialogState();
+
+    if (validation.valid) {
+      updateStatusByKey("success", "status.renderedBadge", "mindmap.ai.status.validMessage");
+    } else {
+      updateStatus("error", t("status.errorBadge"), validation.message);
+    }
+  } catch (error) {
+    reportAppError("mindmap.ai.generate", error);
+    if (requestToken !== app.state.mindmapAiDialogState.requestToken) {
+      return;
+    }
+
+    app.state.mindmapAiDialogState = {
+      ...app.state.mindmapAiDialogState,
+      isOpen: true,
+      isGenerating: false,
+      error: normalizeError(error),
+      statusKey: "mindmap.ai.status.invalid",
+      statusMessageKey: "mindmap.ai.status.invalidMessage"
+    };
+    renderMindmapAiDialogState();
+    updateStatus("error", t("status.errorBadge"), normalizeError(error));
+  }
+}
+
+async function copyMindmapAiResultToClipboard() {
+  if (!app.state.mindmapAiDialogState.hasResult || !app.state.mindmapAiDialogState.resultMarkdown) {
+    updateStatus("error", t("status.clipboardErrorBadge"), t("mindmap.ai.error.copyUnavailable"));
+    return;
+  }
+
+  try {
+    await navigator.clipboard.writeText(app.state.mindmapAiDialogState.resultMarkdown);
+    updateStatusByKey("success", "status.copiedBadge", "status.codeCopied");
+  } catch (error) {
+    updateStatus("error", t("status.clipboardErrorBadge"), normalizeError(error));
+  }
+}
+
+async function applyMindmapAiResult() {
+  if (
+    !(app.state.mindmapAiDialogState.hasPreviewApplied &&
+      app.state.mindmapAiDialogState.isValid &&
+      app.state.mindmapAiDialogState.resultDocument)
+  ) {
+    updateStatus("error", t("status.errorBadge"), t("mindmap.ai.error.applyUnavailable"));
+    return;
+  }
+
+  try {
+    const filePath = app.state.currentDocument.path;
+    if (!filePath) {
+      throw new Error(t("mindmap.ai.error.applyUnavailable"));
+    }
+
+    const api = app.desktopApi.getDesktopApi(["writeTextFile"]);
+    await api.writeTextFile({
+      filePath,
+      text: app.modules.editor?.getCurrentMindmapDocumentText?.() ?? ""
+    });
+    setCurrentDocument({ dirty: false });
+    resetAndHideMindmapAiPanel();
+    updateStatusByKey("success", "status.savedBadge", "mindmap.ai.status.appliedMessage");
+  } catch (error) {
+    reportAppError("mindmap.ai.apply", error);
+    updateStatus("error", t("status.errorBadge"), normalizeError(error));
+  }
 }
 
 export function openAiModal() {

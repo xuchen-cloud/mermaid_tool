@@ -50,6 +50,35 @@ export function sanitizeAiDrawioXml(value) {
   return text;
 }
 
+export function sanitizeAiMindmapMarkdown(value) {
+  let text = String(value ?? "").trim();
+  if (!text) {
+    return "";
+  }
+
+  const fencedMatch = text.match(/```(?:markdown|md)?\s*([\s\S]*?)```/iu);
+  if (fencedMatch?.[1]) {
+    text = fencedMatch[1].trim();
+  }
+
+  const lines = text.split(/\r?\n/u);
+  const startIndex = lines.findIndex((line) => {
+    const trimmed = line.trim();
+    return (
+      trimmed.startsWith("#") ||
+      trimmed.startsWith("- ") ||
+      trimmed.startsWith("* ") ||
+      /^\d+\.\s/u.test(trimmed)
+    );
+  });
+
+  if (startIndex > 0) {
+    text = lines.slice(startIndex).join("\n").trim();
+  }
+
+  return text.replace(/\r\n/g, "\n");
+}
+
 export function normalizeAiMermaidCompatibility(value) {
   const text = String(value ?? "").trim();
   if (!text) {
@@ -90,6 +119,8 @@ export function validateAiSettingsDraft(draft) {
     userPromptTemplate: String(draft?.userPromptTemplate ?? "").trim(),
     drawioSystemPromptTemplate: String(draft?.drawioSystemPromptTemplate ?? "").trim(),
     drawioUserPromptTemplate: String(draft?.drawioUserPromptTemplate ?? "").trim(),
+    mindmapSystemPromptTemplate: String(draft?.mindmapSystemPromptTemplate ?? "").trim(),
+    mindmapUserPromptTemplate: String(draft?.mindmapUserPromptTemplate ?? "").trim(),
     token: String(draft?.token ?? "").trim(),
     tokenConfigured: Boolean(draft?.tokenConfigured),
     clearToken: Boolean(draft?.clearToken)
@@ -161,6 +192,30 @@ export function buildAiDrawioRequestPayload({
     mergeMode,
     currentXml: normalizedCurrentXml || null,
     previousXml: normalizedPreviousXml || null,
+    validationError: normalizedValidationError || null,
+    requestToken: Number.isInteger(requestToken) ? requestToken : null
+  };
+}
+
+export function buildAiMindmapRequestPayload({
+  prompt,
+  mode,
+  currentMarkdown,
+  previousMarkdown,
+  validationError,
+  requestToken
+}) {
+  const normalizedPrompt = String(prompt ?? "").trim();
+  const mergeMode = mode === "merge";
+  const normalizedCurrentMarkdown = mergeMode ? sanitizeAiMindmapMarkdown(currentMarkdown) : "";
+  const normalizedPreviousMarkdown = sanitizeAiMindmapMarkdown(previousMarkdown);
+  const normalizedValidationError = String(validationError ?? "").trim();
+
+  return {
+    prompt: normalizedPrompt,
+    mergeMode,
+    currentMarkdown: normalizedCurrentMarkdown || null,
+    previousMarkdown: normalizedPreviousMarkdown || null,
     validationError: normalizedValidationError || null,
     requestToken: Number.isInteger(requestToken) ? requestToken : null
   };

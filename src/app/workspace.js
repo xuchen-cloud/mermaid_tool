@@ -34,6 +34,7 @@ export function initializeWorkspaceModule() {
   });
   app.dom.newDocumentButton.addEventListener("click", () => void createWorkspaceFileAtRoot("mermaid"));
   app.dom.newDrawioDocumentButton.addEventListener("click", () => void createWorkspaceFileAtRoot("drawio"));
+  app.dom.newMindmapDocumentButton.addEventListener("click", () => void createWorkspaceFileAtRoot("mindmap"));
   app.dom.workspaceTree.addEventListener("click", (event) => {
     void handleWorkspaceTreeClick(event);
   });
@@ -44,6 +45,7 @@ export function initializeWorkspaceModule() {
   app.dom.workspaceContextMenu.addEventListener("keydown", (event) => handleWorkspaceContextMenuKeydown(event));
   app.dom.contextNewMermaidFileButton.addEventListener("click", () => void createWorkspaceEntryFromContext("file", "mermaid"));
   app.dom.contextNewDrawioFileButton.addEventListener("click", () => void createWorkspaceEntryFromContext("file", "drawio"));
+  app.dom.contextNewMindmapFileButton.addEventListener("click", () => void createWorkspaceEntryFromContext("file", "mindmap"));
   app.dom.contextNewFolderButton.addEventListener("click", () => void createWorkspaceEntryFromContext("directory"));
   app.dom.contextRenameButton.addEventListener("click", () => void renameWorkspaceEntryFromContext());
   app.dom.contextDeleteButton.addEventListener("click", () => void deleteWorkspaceEntryFromContext());
@@ -343,6 +345,7 @@ export function renderWorkspaceState() {
   const hasWorkspace = Boolean(app.state.currentWorkspace.rootPath);
   app.dom.newDocumentButton.disabled = !hasWorkspace;
   app.dom.newDrawioDocumentButton.disabled = !hasWorkspace;
+  app.dom.newMindmapDocumentButton.disabled = !hasWorkspace;
   app.dom.workspaceRefreshButton.disabled = !hasWorkspace;
   app.dom.workspaceSortSelect.disabled = !hasWorkspace;
   app.dom.workspaceSortSelect.value = app.state.currentWorkspace.sortMode;
@@ -423,7 +426,13 @@ function renderWorkspaceNode(node, depth) {
   const icon = document.createElement("span");
   icon.className = "tree-row-icon";
   icon.textContent =
-    node.type === "directory" ? "📁" : node.fileType === "drawio" ? "🧩" : "📄";
+    node.type === "directory"
+      ? "📁"
+      : node.fileType === "drawio"
+        ? "🧩"
+        : node.fileType === "mindmap"
+          ? "🧠"
+          : "📄";
   row.appendChild(icon);
 
   if (isEditing) {
@@ -514,6 +523,7 @@ async function handleWorkspaceTreeClick(event) {
 
   closeWorkspaceContextMenu();
   app.modules.export?.setExportMenuOpen?.(false);
+  app.modules.export?.setMindmapExportMenuOpen?.(false);
 
   const { path, type } = row.dataset;
   if (type === "directory") {
@@ -584,6 +594,7 @@ function handleWorkspaceTreeContextMenu(event) {
   event.preventDefault();
   event.stopPropagation();
   app.modules.export?.setExportMenuOpen?.(false);
+  app.modules.export?.setMindmapExportMenuOpen?.(false);
   const rowPath = row?.dataset.path;
   const rowType = row?.dataset.type;
   app.state.contextMenuTarget = {
@@ -622,6 +633,14 @@ function handleGlobalPointerDown(event) {
 
   if (!app.dom.exportMenu.hidden && !app.dom.exportMenu.contains(event.target) && event.target !== app.dom.exportButton) {
     app.modules.export?.setExportMenuOpen?.(false);
+  }
+
+  if (
+    !app.dom.mindmapExportMenu.hidden &&
+    !app.dom.mindmapExportMenu.contains(event.target) &&
+    event.target !== app.dom.mindmapExportButton
+  ) {
+    app.modules.export?.setMindmapExportMenuOpen?.(false);
   }
 }
 
@@ -1167,6 +1186,23 @@ export async function openWorkspaceFile(filePath, options = {}) {
       await drawioEditor?.openDocument({
         filePath: result.filePath,
         xml: result.text,
+        title: getDocumentNameBase(basename(result.filePath))
+      });
+    } else if (nextKind === "mindmap-file") {
+      app.modules.editor?.setEditorValue("", { silent: true });
+      setCurrentDocument({
+        name: basename(result.filePath),
+        path: result.filePath,
+        kind: nextKind,
+        dirty: false
+      });
+      app.state.currentWorkspace.selectedPath = result.filePath;
+      app.modules.editor?.renderHighlightedCode?.();
+      app.modules.editor?.updateCursorStatus?.();
+      const mindmapEditor = app.modules.editor?.ensureMindmapEditor?.();
+      await mindmapEditor?.openDocument({
+        filePath: result.filePath,
+        text: result.text,
         title: getDocumentNameBase(basename(result.filePath))
       });
     } else {

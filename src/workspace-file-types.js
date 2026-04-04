@@ -4,6 +4,11 @@ export const WORKSPACE_FILE_TYPES = Object.freeze({
     extension: ".mmd",
     documentKind: "mermaid-file"
   }),
+  mindmap: Object.freeze({
+    id: "mindmap",
+    extension: ".mindmap",
+    documentKind: "mindmap-file"
+  }),
   drawio: Object.freeze({
     id: "drawio",
     extension: ".drawio",
@@ -15,7 +20,15 @@ export const DEFAULT_WORKSPACE_FILE_TYPE = "mermaid";
 export const DEFAULT_MERMAID_FILE_CONTENT = "flowchart TD\n";
 
 export function normalizeWorkspaceFileType(fileType) {
-  return fileType === "drawio" ? "drawio" : DEFAULT_WORKSPACE_FILE_TYPE;
+  if (fileType === "drawio") {
+    return "drawio";
+  }
+
+  if (fileType === "mindmap") {
+    return "mindmap";
+  }
+
+  return DEFAULT_WORKSPACE_FILE_TYPE;
 }
 
 export function getWorkspaceFileTypeConfig(fileType) {
@@ -31,7 +44,15 @@ export function getDocumentKindForWorkspaceFileType(fileType) {
 }
 
 export function getWorkspaceFileTypeForDocumentKind(kind) {
-  return kind === WORKSPACE_FILE_TYPES.drawio.documentKind ? "drawio" : "mermaid";
+  if (kind === WORKSPACE_FILE_TYPES.drawio.documentKind) {
+    return "drawio";
+  }
+
+  if (kind === WORKSPACE_FILE_TYPES.mindmap.documentKind) {
+    return "mindmap";
+  }
+
+  return "mermaid";
 }
 
 export function isSupportedWorkspaceFileName(name) {
@@ -43,6 +64,10 @@ export function resolveWorkspaceFileTypeFromName(name) {
 
   if (normalizedName.endsWith(WORKSPACE_FILE_TYPES.drawio.extension)) {
     return WORKSPACE_FILE_TYPES.drawio.id;
+  }
+
+  if (normalizedName.endsWith(WORKSPACE_FILE_TYPES.mindmap.extension)) {
+    return WORKSPACE_FILE_TYPES.mindmap.id;
   }
 
   if (normalizedName.endsWith(WORKSPACE_FILE_TYPES.mermaid.extension)) {

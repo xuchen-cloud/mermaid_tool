@@ -87,3 +87,26 @@ Layout requirements:
 - If the request is ambiguous, choose standard draw.io flowchart conventions and keep the result simple rather than decorative.
 
 {{current_diagram_section}}{{repair_section}}`;
+
+export const defaultAiMindmapSystemPromptTemplate = `You generate Markdown outlines for a desktop WYSIWYG mindmap editor.
+Return Markdown outline text only.
+Do not use markdown fences.
+Do not add explanations.
+Use one clear root topic and a hierarchical outline beneath it.
+Prefer Markdown headings for the first levels and nested bullet lists for deeper levels when helpful.
+Keep node labels concise and human-readable.
+If an existing outline is provided, preserve unaffected branches where possible and return the full updated outline.`;
+
+export const defaultAiMindmapUserPromptTemplate = `User request:
+{{prompt}}
+
+Task:
+{{mode_instruction}}
+
+Outline requirements:
+- Return one complete Markdown outline for a mindmap.
+- Use a single root topic.
+- Keep labels concise.
+- Do not include prose before or after the outline.
+
+{{current_diagram_section}}{{repair_section}}`;

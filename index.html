@@ -69,10 +69,14 @@
                 <span class="sidebar-primary-action-icon" aria-hidden="true">＋</span>
                 <span>New draw.io File</span>
               </button>
+              <button id="new-mindmap-document" type="button" class="sidebar-secondary-action" disabled>
+                <span class="sidebar-primary-action-icon" aria-hidden="true">＋</span>
+                <span>New Mindmap File</span>
+              </button>
             </div>
             <div id="workspace-tree" class="workspace-tree" role="tree" tabindex="-1" aria-label="Workspace tree"></div>
             <div id="workspace-empty" class="workspace-empty">
-              Choose a project directory to browse `.mmd` and `.drawio` files.
+              Choose a project directory to browse `.mmd`, `.drawio`, and `.mindmap` files.
             </div>
             <div id="workspace-context-menu" class="workspace-context-menu" role="menu" hidden>
               <button id="context-new-mermaid-file" type="button" class="workspace-context-action" role="menuitem">
@@ -80,6 +84,9 @@
               </button>
               <button id="context-new-drawio-file" type="button" class="workspace-context-action" role="menuitem">
                 New draw.io file
+              </button>
+              <button id="context-new-mindmap-file" type="button" class="workspace-context-action" role="menuitem">
+                New mindmap file
               </button>
               <button id="context-new-folder" type="button" class="workspace-context-action" role="menuitem">
                 New folder
@@ -133,6 +140,40 @@
                 >
                   Draw.io AI+
                 </button>
+                <button
+                  id="mindmap-ai-button"
+                  type="button"
+                  class="toolbar-button toolbar-button-ai"
+                  hidden
+                >
+                  Mindmap AI+
+                </button>
+                <button
+                  id="mindmap-copy-image"
+                  type="button"
+                  class="toolbar-button toolbar-button-subtle"
+                  hidden
+                >
+                  Copy Image
+                </button>
+                <button
+                  id="mindmap-export-button"
+                  type="button"
+                  class="toolbar-button toolbar-button-primary"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  hidden
+                >
+                  Export
+                </button>
+                <div id="mindmap-export-menu" class="export-menu" role="menu" hidden>
+                  <button id="mindmap-export-svg" type="button" class="export-menu-item" role="menuitem">SVG</button>
+                  <button id="mindmap-export-png" type="button" class="export-menu-item" role="menuitem">PNG</button>
+                  <button id="mindmap-export-jpg" type="button" class="export-menu-item" role="menuitem">JPG</button>
+                  <button id="mindmap-export-markdown" type="button" class="export-menu-item" role="menuitem">
+                    Markdown
+                  </button>
+                </div>
                 <button id="copy-code" type="button" class="toolbar-button toolbar-button-subtle">
                   Copy Code
                 </button>
@@ -287,6 +328,40 @@
                   </div>
                 </section>
               </div>
+              <div id="mindmap-shell" class="mindmap-shell" hidden>
+                <div id="mindmap-host" class="mindmap-host"></div>
+                <div id="mindmap-context-menu" class="workspace-context-menu mindmap-context-menu" role="menu" hidden>
+                  <button id="mindmap-context-edit" type="button" class="workspace-context-action" role="menuitem">
+                    Edit Topic
+                  </button>
+                  <button id="mindmap-context-add-sibling" type="button" class="workspace-context-action" role="menuitem">
+                    Add Sibling
+                  </button>
+                  <button id="mindmap-context-add-child" type="button" class="workspace-context-action" role="menuitem">
+                    Add Child
+                  </button>
+                  <button id="mindmap-context-add-parent" type="button" class="workspace-context-action" role="menuitem">
+                    Add Parent
+                  </button>
+                  <button id="mindmap-context-toggle-expand" type="button" class="workspace-context-action" role="menuitem">
+                    Collapse Branch
+                  </button>
+                  <button id="mindmap-context-center-node" type="button" class="workspace-context-action" role="menuitem">
+                    Center on Topic
+                  </button>
+                  <button id="mindmap-context-center-root" type="button" class="workspace-context-action" role="menuitem">
+                    Center on Root
+                  </button>
+                  <button
+                    id="mindmap-context-delete"
+                    type="button"
+                    class="workspace-context-action workspace-context-action-danger"
+                    role="menuitem"
+                  >
+                    Delete Topic
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
           <div
@@ -316,6 +391,7 @@
                 </button>
                 <div id="export-menu" class="export-menu" role="menu" hidden>
                   <button id="export-drawio" type="button" class="export-menu-item" role="menuitem">draw.io</button>
+                  <button id="export-mindmap" type="button" class="export-menu-item" role="menuitem">Mindmap</button>
                   <button id="export-pptx" type="button" class="export-menu-item" role="menuitem">PPTX</button>
                   <button id="export-svg" type="button" class="export-menu-item" role="menuitem">SVG</button>
                   <button id="export-png" type="button" class="export-menu-item" role="menuitem">PNG</button>
@@ -621,6 +697,13 @@
                     >
                       Draw.io
                     </button>
+                    <button
+                      id="settings-ai-prompt-family-mindmap"
+                      type="button"
+                      class="settings-mode-button"
+                    >
+                      Mindmap
+                    </button>
                   </div>
                   <div id="settings-ai-prompt-mermaid-panel" class="settings-prompt-card">
                     <div class="settings-section-heading">
@@ -698,6 +781,47 @@
                         <span id="settings-ai-drawio-user-prompt-label" class="settings-label">Draw.io User Prompt Template</span>
                         <textarea
                           id="settings-ai-drawio-user-prompt"
+                          class="settings-textarea settings-ai-prompt-textarea"
+                          spellcheck="false"
+                        ></textarea>
+                      </label>
+                    </div>
+                  </div>
+                  <div id="settings-ai-prompt-mindmap-panel" class="settings-prompt-card" hidden>
+                    <div class="settings-section-heading">
+                      <h4 id="settings-ai-mindmap-prompts-title" class="settings-subsection-title">
+                        Mindmap Prompt Templates
+                      </h4>
+                      <div class="settings-mode-toggle">
+                        <button
+                          id="settings-ai-mindmap-preset-default"
+                          type="button"
+                          class="settings-mode-button"
+                        >
+                          Default
+                        </button>
+                        <button
+                          id="settings-ai-mindmap-preset-custom"
+                          type="button"
+                          class="settings-mode-button"
+                        >
+                          Custom
+                        </button>
+                      </div>
+                    </div>
+                    <div id="settings-ai-mindmap-custom-fields" class="settings-prompt-fields">
+                      <label class="settings-field settings-field-block">
+                        <span id="settings-ai-mindmap-system-prompt-label" class="settings-label">Mindmap System Prompt Template</span>
+                        <textarea
+                          id="settings-ai-mindmap-system-prompt"
+                          class="settings-textarea settings-ai-prompt-textarea"
+                          spellcheck="false"
+                        ></textarea>
+                      </label>
+                      <label class="settings-field settings-field-block">
+                        <span id="settings-ai-mindmap-user-prompt-label" class="settings-label">Mindmap User Prompt Template</span>
+                        <textarea
+                          id="settings-ai-mindmap-user-prompt"
                           class="settings-textarea settings-ai-prompt-textarea"
                           spellcheck="false"
                         ></textarea>
@@ -813,6 +937,95 @@
               Copy
             </button>
             <button id="ai-apply" type="button" class="toolbar-button toolbar-button-primary" disabled>
+              Apply
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="mindmap-ai-modal" class="settings-modal ai-modal" hidden>
+      <div id="mindmap-ai-backdrop" class="settings-backdrop"></div>
+      <div class="settings-dialog ai-dialog" role="dialog" aria-modal="true" aria-labelledby="mindmap-ai-title">
+        <div class="settings-header ai-header">
+          <div>
+            <p id="mindmap-ai-eyebrow" class="eyebrow">Mindmap AI+</p>
+            <h2 id="mindmap-ai-title" class="settings-title">Generate Mindmap from text</h2>
+          </div>
+          <button id="mindmap-ai-close" type="button" class="topbar-icon-button" aria-label="Close Mindmap AI+">
+            ✕
+          </button>
+        </div>
+        <div class="settings-body ai-body">
+          <section class="ai-section ai-intro-section">
+            <div class="ai-mode-toggle" role="tablist" aria-label="Mindmap AI generation mode">
+              <button
+                id="mindmap-ai-mode-new"
+                type="button"
+                class="settings-mode-button settings-mode-button-active"
+              >
+                New Diagram
+              </button>
+              <button id="mindmap-ai-mode-merge" type="button" class="settings-mode-button">
+                Update Current
+              </button>
+            </div>
+            <p id="mindmap-ai-context-note" class="settings-note">
+              Describe the mindmap you want and AI+ will preview it on the canvas.
+            </p>
+          </section>
+          <section class="ai-section">
+            <label class="settings-field settings-field-block">
+              <span id="mindmap-ai-prompt-label" class="settings-label">Prompt</span>
+              <textarea
+                id="mindmap-ai-prompt-input"
+                class="settings-textarea ai-prompt-textarea"
+                spellcheck="false"
+                placeholder="Describe the topics, branches, and structure you want in the mindmap."
+              ></textarea>
+            </label>
+            <div class="ai-toolbar">
+              <button id="mindmap-ai-generate" type="button" class="toolbar-button toolbar-button-primary">
+                Generate
+              </button>
+              <div class="ai-meta">
+                <span id="mindmap-ai-status-chip" class="status status-idle">Idle</span>
+                <span id="mindmap-ai-status-text" class="settings-note">Waiting for your prompt.</span>
+              </div>
+            </div>
+            <div id="mindmap-ai-thinking-panel" class="ai-inline-thinking-panel" hidden>
+              <div class="ai-inline-thinking-header">
+                <span id="mindmap-ai-thinking-label" class="ai-inline-thinking-label">Thinking</span>
+              </div>
+              <pre id="mindmap-ai-thinking-text" class="ai-inline-thinking-text"></pre>
+            </div>
+          </section>
+          <section id="mindmap-ai-result-section" class="ai-section" hidden>
+            <div class="ai-result-header">
+              <div>
+                <p id="mindmap-ai-result-kicker" class="eyebrow">Result</p>
+                <h3 id="mindmap-ai-result-title" class="settings-section-title">Generated Mindmap Outline</h3>
+              </div>
+              <p id="mindmap-ai-result-summary" class="settings-note">Preview applied to the canvas.</p>
+            </div>
+            <div class="ai-result-grid">
+              <div class="ai-result-panel">
+                <div class="ai-panel-header">
+                  <span id="mindmap-ai-code-panel-title" class="settings-label">Generated outline</span>
+                  <span id="mindmap-ai-model-pill" class="ai-model-pill">model</span>
+                </div>
+                <pre id="mindmap-ai-result-code" class="ai-result-code"></pre>
+              </div>
+            </div>
+            <p id="mindmap-ai-error-message" class="ai-error-message" hidden></p>
+          </section>
+        </div>
+        <div class="settings-footer ai-footer">
+          <button id="mindmap-ai-cancel" type="button" class="toolbar-button">Cancel</button>
+          <div class="ai-footer-actions">
+            <button id="mindmap-ai-copy" type="button" class="toolbar-button toolbar-button-subtle" disabled>
+              Copy
+            </button>
+            <button id="mindmap-ai-apply" type="button" class="toolbar-button toolbar-button-primary" disabled>
               Apply
             </button>
           </div>

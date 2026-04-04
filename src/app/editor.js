@@ -1,5 +1,9 @@
 import { createCodeEditorAdapter } from "../editor/cm-editor.js";
 import { createDrawioHost } from "../drawio/drawio-host.js";
+import {
+  createSimpleMindMapHost,
+  createEmptyMindmapDocument
+} from "../mindmap/simple-mind-map-host.js";
 import { buildUnifiedDiffModel } from "../ai-utils.js";
 import { app } from "./context.js";
 import {
@@ -14,6 +18,7 @@ import {
   getDocumentSuffixForKind,
   getDesktopApiOrThrow,
   isDrawioDocumentKind,
+  isMindmapDocumentKind,
   isMermaidDocumentKind,
   normalizeError,
   renderDocumentState,
@@ -49,6 +54,7 @@ function handleEditorValueChange(nextValue) {
 
   markDocumentDirty();
   renderHighlightedCode();
+  app.modules.export?.renderExportMenuState?.();
   app.modules.ai?.renderAiActionButton?.();
   scheduleAutoSave();
   app.modules.preview?.scheduleRender?.();
@@ -73,6 +79,7 @@ export function initializeEditorModule() {
   applyEditorFontSize();
   applyEditorPaneWidth();
   updateEditorDocumentNameWidth();
+  initializeMindmapContextMenu();
 
   app.dom.editorDocumentName.addEventListener("input", () => updateEditorDocumentNameWidth());
   app.dom.paneDivider.addEventListener("mousedown", (event) => handlePaneResizeStart(event));
@@ -98,6 +105,9 @@ export function initializeEditorModule() {
     getVisibleMermaidSource,
     getCommittedEditorSource,
     getCurrentDrawioXml,
+    getCurrentMindmapDocumentData,
+    getCurrentMindmapMarkdown,
+    getCurrentMindmapDocumentText,
     getEditorSelectionRange,
     setEditorSelectionRange,
     setEditorValue,
@@ -105,11 +115,15 @@ export function initializeEditorModule() {
     renderHighlightedCode,
     updateCursorStatus,
     renderDocumentMode,
+    closeMindmapContextMenu,
+    renderMindmapContextMenuState,
     updateEditorDocumentNameWidth,
     autoSaveCurrentDocumentIfPossible,
     scheduleAutoSave,
     ensureDrawioEditor,
+    ensureMindmapEditor,
     replaceEditorCode,
+    replaceCurrentMindmapDocument,
     applyEditorFontSize,
     applyEditorPaneWidth
   };
@@ -179,6 +193,30 @@ export async function getCurrentDrawioXml() {
   }
 
   return await drawioEditor.exportXml();
+}
+
+export function getCurrentMindmapDocumentText() {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return "";
+  }
+
+  return app.state.mindmapEditor?.serializeDocument?.() ?? "";
+}
+
+export function getCurrentMindmapDocumentData() {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return createEmptyMindmapDocument();
+  }
+
+  return app.state.mindmapEditor?.getDocumentData?.() ?? createEmptyMindmapDocument();
+}
+
+export function getCurrentMindmapMarkdown() {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return "";
+  }
+
+  return app.state.mindmapEditor?.serializeMarkdown?.() ?? "";
 }
 
 export function getActiveEditorSource() {
@@ -415,13 +453,20 @@ function markDocumentDirty() {
 
 export function renderDocumentMode() {
   const drawioMode = isDrawioDocumentKind(app.state.currentDocument.kind);
+  const mindmapMode = isMindmapDocumentKind(app.state.currentDocument.kind);
+  const singlePaneMode = drawioMode || mindmapMode;
   app.dom.workspaceMain.classList.toggle("workspace-main-drawio", drawioMode);
-  app.dom.codeEditorShell.hidden = drawioMode;
+  app.dom.workspaceMain.classList.toggle("workspace-main-single-pane", singlePaneMode);
+  app.dom.codeEditorShell.hidden = singlePaneMode;
   app.dom.drawioShell.hidden = !drawioMode;
-  app.dom.previewBody.parentElement.hidden = drawioMode;
-  app.dom.copyCodeButton.hidden = drawioMode;
-  app.dom.copyClipboardButton.hidden = drawioMode;
-  app.dom.exportButton.hidden = drawioMode;
+  app.dom.mindmapShell.hidden = !mindmapMode;
+  app.dom.previewBody.parentElement.hidden = singlePaneMode;
+  app.dom.copyCodeButton.hidden = singlePaneMode;
+  app.dom.copyClipboardButton.hidden = singlePaneMode;
+  app.dom.exportButton.hidden = singlePaneMode;
+  app.dom.mindmapCopyImageButton.hidden = !mindmapMode;
+  app.dom.mindmapExportButton.hidden = !mindmapMode;
+  app.dom.mindmapAiButton.hidden = !mindmapMode;
 
   if (drawioMode) {
     ensureDrawioEditor();
@@ -429,6 +474,19 @@ export function renderDocumentMode() {
     app.modules.preview?.clearPreviewSourceSelection?.({ render: false });
   } else {
     app.state.drawioEditor?.hide();
+  }
+
+  if (mindmapMode) {
+    ensureMindmapEditor();
+    app.modules.preview?.resetPreviewSurface?.();
+    app.modules.preview?.clearPreviewSourceSelection?.({ render: false });
+    renderMindmapContextMenuState();
+    window.requestAnimationFrame(() => {
+      app.state.mindmapEditor?.resize?.();
+    });
+  } else {
+    closeMindmapContextMenu();
+    app.state.mindmapEditor?.hide?.();
   }
 
   app.dom.editorDocumentSuffix.textContent = getDocumentSuffixForKind(app.state.currentDocument.kind);
@@ -455,6 +513,41 @@ export function ensureDrawioEditor() {
   return app.state.drawioEditor;
 }
 
+export function ensureMindmapEditor() {
+  if (app.state.mindmapEditor || !app.dom.mindmapHost) {
+    return app.state.mindmapEditor;
+  }
+
+  app.state.mindmapEditor = createSimpleMindMapHost({
+    mountNode: app.dom.mindmapHost,
+    shouldEnableShortcut: () => isMindmapDocumentKind(app.state.currentDocument.kind),
+    onChange: () => {
+      if (!app.state.currentDocument.dirty) {
+        setCurrentDocument({ dirty: true });
+      }
+      scheduleAutoSave();
+    },
+    onLoaded: () => {
+      if (isMindmapDocumentKind(app.state.currentDocument.kind)) {
+        updateStatusByKey("idle", "status.readyBadge", "status.mindmapReady");
+      }
+      app.modules.export?.setExportButtonsDisabled?.(false);
+      renderMindmapContextMenuState();
+    },
+    onNodeContextMenu: (detail) => {
+      openMindmapContextMenu(detail);
+    },
+    onSelectionChange: () => {
+      renderMindmapContextMenuState();
+    },
+    onError: (error) => {
+      updateStatus("error", t("status.fileErrorBadge"), normalizeError(error));
+    }
+  });
+
+  return app.state.mindmapEditor;
+}
+
 export async function persistDrawioXml(filePath, xml) {
   const api = getDesktopApiOrThrow(["writeTextFile"]);
   await api.writeTextFile({
@@ -469,7 +562,11 @@ export async function persistDrawioXml(filePath, xml) {
 }
 
 export function scheduleAutoSave() {
-  if (app.state.aiInlineState.isOpen || !isMermaidDocumentKind(app.state.currentDocument.kind)) {
+  if (
+    app.state.aiInlineState.isOpen ||
+    (!isMermaidDocumentKind(app.state.currentDocument.kind) &&
+      !isMindmapDocumentKind(app.state.currentDocument.kind))
+  ) {
     return;
   }
 
@@ -488,6 +585,26 @@ export async function autoSaveCurrentDocumentIfPossible() {
 
   if (isDrawioDocumentKind(app.state.currentDocument.kind)) {
     await app.state.drawioEditor?.flush();
+    return;
+  }
+
+  if (
+    isMindmapDocumentKind(app.state.currentDocument.kind) &&
+    app.state.currentDocument.path &&
+    app.state.currentDocument.dirty
+  ) {
+    const api = getDesktopApiOrThrow(["writeTextFile"]);
+    const targetPath = app.state.currentDocument.path;
+    const text = getCurrentMindmapDocumentText() || `${JSON.stringify(createEmptyMindmapDocument(), null, 2)}\n`;
+    await api.writeTextFile({
+      filePath: targetPath,
+      text
+    });
+
+    if (app.state.currentDocument.path === targetPath) {
+      setCurrentDocument({ dirty: false });
+      updateStatusByKey("success", "status.savedBadge", "status.mindmapSaved");
+    }
     return;
   }
 
@@ -516,12 +633,215 @@ export function replaceEditorCode(nextCode) {
   markDocumentDirty();
   renderHighlightedCode();
   updateCursorStatus();
+  app.modules.export?.renderExportMenuState?.();
   app.modules.ai?.renderAiActionButton?.();
   app.modules.preview?.scheduleRender?.();
+}
+
+export function replaceCurrentMindmapDocument(document, options = {}) {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind)) {
+    return;
+  }
+
+  const mindmapEditor = ensureMindmapEditor();
+  mindmapEditor?.replaceDocument?.(document);
+  if (options.markDirty !== false && !app.state.currentDocument.dirty) {
+    setCurrentDocument({ dirty: true });
+  }
+  if (options.autoSave !== false) {
+    scheduleAutoSave();
+  }
 }
 
 export function saveEditorFontSize(fontSize) {
   app.state.editorFontSize = fontSize;
   window.localStorage.setItem(editorFontSizeStorageKey, String(fontSize));
   applyEditorFontSize();
+}
+
+function initializeMindmapContextMenu() {
+  if (!app.dom.mindmapContextMenu) {
+    return;
+  }
+
+  app.dom.mindmapContextMenu.addEventListener("keydown", (event) => {
+    handleMindmapContextMenuKeydown(event);
+  });
+  app.dom.mindmapContextEditButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.editActiveNode?.());
+  });
+  app.dom.mindmapContextAddSiblingButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.insertSiblingNode?.());
+  });
+  app.dom.mindmapContextAddChildButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.insertChildNode?.());
+  });
+  app.dom.mindmapContextAddParentButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.insertParentNode?.());
+  });
+  app.dom.mindmapContextToggleExpandButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.toggleActiveExpand?.());
+  });
+  app.dom.mindmapContextCenterNodeButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.focusActiveNode?.());
+  });
+  app.dom.mindmapContextCenterRootButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.focusRootNode?.());
+  });
+  app.dom.mindmapContextDeleteButton.addEventListener("click", () => {
+    handleMindmapContextAction(() => app.state.mindmapEditor?.deleteActiveNodes?.());
+  });
+  document.addEventListener("pointerdown", (event) => {
+    handleMindmapContextMenuPointerDown(event);
+  }, true);
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeMindmapContextMenu();
+    }
+  });
+  window.addEventListener("resize", () => closeMindmapContextMenu());
+  window.addEventListener("blur", () => closeMindmapContextMenu());
+}
+
+function openMindmapContextMenu(detail) {
+  if (!isMindmapDocumentKind(app.state.currentDocument.kind) || !app.dom.mindmapContextMenu || !app.dom.mindmapShell) {
+    return;
+  }
+
+  app.modules.workspace?.closeWorkspaceContextMenu?.();
+  app.modules.export?.setExportMenuOpen?.(false);
+  app.modules.export?.setMindmapExportMenuOpen?.(false);
+
+  app.state.mindmapContextMenuState = {
+    clientX: detail?.clientX ?? 0,
+    clientY: detail?.clientY ?? 0
+  };
+
+  renderMindmapContextMenuState(detail?.selection ?? null);
+
+  const shellRect = app.dom.mindmapShell.getBoundingClientRect();
+  const menu = app.dom.mindmapContextMenu;
+  menu.hidden = false;
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+
+  const menuWidth = menu.offsetWidth;
+  const menuHeight = menu.offsetHeight;
+  const relativeLeft = Math.max(12, Math.min(shellRect.width - menuWidth - 12, (detail?.clientX ?? 0) - shellRect.left));
+  const relativeTop = Math.max(12, Math.min(shellRect.height - menuHeight - 12, (detail?.clientY ?? 0) - shellRect.top));
+
+  menu.style.left = `${Math.round(relativeLeft)}px`;
+  menu.style.top = `${Math.round(relativeTop)}px`;
+  menu.classList.remove("menu-animate-in");
+  void menu.offsetWidth;
+  menu.classList.add("menu-animate-in");
+  app.state.menuDismissGuardUntil = performance.now() + 180;
+
+  queueMicrotask(() => {
+    getVisibleMindmapContextMenuItems()[0]?.focus({ preventScroll: true });
+  });
+}
+
+export function closeMindmapContextMenu() {
+  if (!app.dom.mindmapContextMenu) {
+    return;
+  }
+
+  app.state.mindmapContextMenuState = null;
+  app.dom.mindmapContextMenu.hidden = true;
+}
+
+export function renderMindmapContextMenuState(selection = null) {
+  if (!app.dom.mindmapContextMenu) {
+    return;
+  }
+
+  const state = selection ?? app.state.mindmapEditor?.getSelectionState?.() ?? {
+    canEdit: false,
+    canInsertSibling: false,
+    canInsertChild: false,
+    canInsertParent: false,
+    canToggleExpand: false,
+    canFocusNode: false,
+    canDelete: false,
+    isExpanded: false
+  };
+
+  app.dom.mindmapContextEditButton.disabled = !state.canEdit;
+  app.dom.mindmapContextAddSiblingButton.disabled = !state.canInsertSibling;
+  app.dom.mindmapContextAddChildButton.disabled = !state.canInsertChild;
+  app.dom.mindmapContextAddParentButton.disabled = !state.canInsertParent;
+  app.dom.mindmapContextToggleExpandButton.hidden = !state.canToggleExpand;
+  app.dom.mindmapContextToggleExpandButton.textContent = t(
+    state.isExpanded ? "mindmap.context.collapse" : "mindmap.context.expand"
+  );
+  app.dom.mindmapContextCenterNodeButton.disabled = !state.canFocusNode;
+  app.dom.mindmapContextCenterRootButton.disabled = false;
+  app.dom.mindmapContextDeleteButton.disabled = !state.canDelete;
+}
+
+function handleMindmapContextAction(action) {
+  closeMindmapContextMenu();
+  action?.();
+}
+
+function handleMindmapContextMenuPointerDown(event) {
+  if (app.dom.mindmapContextMenu?.hidden) {
+    return;
+  }
+
+  if (performance.now() < app.state.menuDismissGuardUntil) {
+    return;
+  }
+
+  if (app.dom.mindmapContextMenu.contains(event.target)) {
+    return;
+  }
+
+  closeMindmapContextMenu();
+}
+
+function handleMindmapContextMenuKeydown(event) {
+  const visibleItems = getVisibleMindmapContextMenuItems();
+  if (!visibleItems.length) {
+    return;
+  }
+
+  const currentIndex = visibleItems.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeMindmapContextMenu();
+    return;
+  }
+
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    const nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % visibleItems.length;
+    visibleItems[nextIndex]?.focus({ preventScroll: true });
+    return;
+  }
+
+  if (event.key === "ArrowUp") {
+    event.preventDefault();
+    const nextIndex =
+      currentIndex < 0
+        ? visibleItems.length - 1
+        : (currentIndex - 1 + visibleItems.length) % visibleItems.length;
+    visibleItems[nextIndex]?.focus({ preventScroll: true });
+    return;
+  }
+
+  if (event.key === "Tab") {
+    closeMindmapContextMenu();
+    return;
+  }
+
+  if ((event.key === "Enter" || event.key === " ") && app.dom.mindmapContextMenu.contains(event.target)) {
+    event.preventDefault();
+    document.activeElement?.click?.();
+  }
+}
+
+function getVisibleMindmapContextMenuItems() {
+  return (app.dom.mindmapContextMenuItems ?? []).filter((item) => !item.hidden && !item.disabled);
 }
