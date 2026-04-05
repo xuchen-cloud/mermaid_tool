@@ -4,11 +4,15 @@
   "description": "Desktop Mermaid renderer with image export",
   "type": "module",
   "scripts": {
-    "build:tauri-frontend": "node scripts/build-tauri-frontend.mjs",
     "start": "tauri dev",
-    "dev": "tauri dev",
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "preview": "vite preview",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:e2e": "playwright test",
     "regression:flowchart": "node scripts/run-flowchart-regression.mjs",
     "test:ai-utils": "node scripts/test-ai-utils.mjs",
     "test:class-parse": "node scripts/test-class-parse.mjs",
@@ -29,15 +33,32 @@
     "@codemirror/search": "^6.6.0",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.40.0",
+    "@lucide/vue": "^1.7.0",
+    "clsx": "^2.1.1",
     "dagre": "^0.8.5",
     "mermaid": "^11.12.0",
+    "pinia": "^3.0.4",
     "pptxgenjs": "^4.0.1",
+    "reka-ui": "^2.9.3",
     "sharp": "^0.34.5",
-    "simple-mind-map": "^0.14.0-fix.1"
+    "simple-mind-map": "^0.14.0-fix.1",
+    "tailwind-merge": "^3.3.1",
+    "vue": "^3.5.32",
+    "vue-router": "^4.6.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@tailwindcss/vite": "^4.2.2",
     "@tauri-apps/api": "^2.10.1",
     "@tauri-apps/cli": "^2.10.1",
-    "esbuild": "^0.27.4"
+    "@vitejs/plugin-vue": "^6.0.1",
+    "@vue/test-utils": "^2.4.6",
+    "esbuild": "^0.27.7",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.16",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.3",
+    "vitest": "^3.2.4",
+    "vue-tsc": "^3.1.1"
   }
 }

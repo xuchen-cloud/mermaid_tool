@@ -1,11 +1,13 @@
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { lineNumbers, drawSelection, EditorView, keymap } from "@codemirror/view";
 
 import {
   buildEditorDecorations,
   editorDecorationsField,
-  setEditorDecorationsEffect
+  editorGutterDecorationsField,
+  setEditorDecorationsEffect,
+  setEditorGutterDecorationsEffect
 } from "./cm-ai-diff.js";
 import { mermaidEditorTheme } from "./cm-mermaid-theme.js";
 
@@ -21,9 +23,10 @@ export function createCodeEditorAdapter(host, options = {}) {
     }
 
     const range = view.state.selection.main;
+    const line = view.state.doc.lineAt(range.head);
     options.onSelectionChange?.({
-      start: range.from,
-      end: range.to
+      start: line.number,
+      end: Math.max(1, range.head - line.from + 1)
     });
   };
 
@@ -46,9 +49,10 @@ export function createCodeEditorAdapter(host, options = {}) {
         lineNumbers(),
         history(),
         drawSelection(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
         mermaidEditorTheme,
         editorDecorationsField,
+        editorGutterDecorationsField,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             emitDocValue();
@@ -150,8 +154,12 @@ export function createCodeEditorAdapter(host, options = {}) {
       });
     },
     setDecorations(model) {
+      const decorations = buildEditorDecorations(view, model);
       view.dispatch({
-        effects: setEditorDecorationsEffect.of(buildEditorDecorations(view, model))
+        effects: [
+          setEditorDecorationsEffect.of(decorations.lineDecorations),
+          setEditorGutterDecorationsEffect.of(decorations.gutterDecorations)
+        ]
       });
     },
     setFontSize(fontSize) {

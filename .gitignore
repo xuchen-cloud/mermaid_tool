@@ -3,6 +3,8 @@ dist
 *.log
 .DS_Store
 artifacts
+test-results
+playwright-report
 src-tauri/target
 dist-tauri
 .codex

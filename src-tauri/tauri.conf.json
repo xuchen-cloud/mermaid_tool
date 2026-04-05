@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "identifier": "com.xuchen.mermaidtool",
   "build": {
-    "beforeDevCommand": "npm run build:tauri-frontend",
-    "beforeBuildCommand": "npm run build:tauri-frontend",
-    "frontendDist": "../dist-tauri"
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -29,6 +30,41 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "fileAssociations": [
+      {
+        "ext": ["mmd"],
+        "name": "Mermaid Diagram",
+        "description": "Mermaid source diagram",
+        "role": "Editor",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "com.xuchen.mermaidtool.mmd",
+          "conformsTo": ["public.text"]
+        }
+      },
+      {
+        "ext": ["drawio"],
+        "name": "draw.io Diagram",
+        "description": "draw.io XML diagram",
+        "role": "Editor",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "com.xuchen.mermaidtool.drawio",
+          "conformsTo": ["public.xml"]
+        }
+      },
+      {
+        "ext": ["mindmap"],
+        "name": "Mindmap Document",
+        "description": "Mindmap document",
+        "role": "Editor",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "com.xuchen.mermaidtool.mindmap",
+          "conformsTo": ["public.json"]
+        }
+      }
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

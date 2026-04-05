@@ -84,7 +84,7 @@ export function resolveWorkspaceFileTypeFromPath(filePath) {
 
 export function resolveDocumentKindFromPath(filePath) {
   const fileType = resolveWorkspaceFileTypeFromPath(filePath);
-  return fileType ? getDocumentKindForWorkspaceFileType(fileType) : "draft";
+  return fileType ? getDocumentKindForWorkspaceFileType(fileType) : "empty";
 }
 
 export function stripSupportedWorkspaceExtension(name) {

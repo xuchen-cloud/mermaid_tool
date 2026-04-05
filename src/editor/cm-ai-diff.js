@@ -1,5 +1,5 @@
 import { RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, GutterMarker, gutterLineClass } from "@codemirror/view";
 import { buildMermaidHighlightRanges, highlightMermaidCode } from "../mermaid-highlight.js";
 
 export const setEditorDecorationsEffect = StateEffect.define();
@@ -23,6 +23,32 @@ export const editorDecorationsField = StateField.define({
     return EditorView.decorations.from(field);
   }
 });
+
+export const setEditorGutterDecorationsEffect = StateEffect.define();
+
+export const editorGutterDecorationsField = StateField.define({
+  create() {
+    return Decoration.none;
+  },
+  update(value, transaction) {
+    let nextValue = value.map(transaction.changes);
+
+    for (const effect of transaction.effects) {
+      if (effect.is(setEditorGutterDecorationsEffect)) {
+        nextValue = effect.value;
+      }
+    }
+
+    return nextValue;
+  },
+  provide(field) {
+    return gutterLineClass.from(field);
+  }
+});
+
+const addedGutterMarker = new (class extends GutterMarker {
+  elementClass = "cm-ai-line-added-gutter";
+})();
 
 class DeletionBlockWidget extends WidgetType {
   constructor(block) {
@@ -87,6 +113,7 @@ function resolveDecorationPosition(doc, anchorDraftLine) {
 
 export function buildEditorDecorations(view, model = {}) {
   const builder = new RangeSetBuilder();
+  const gutterBuilder = new RangeSetBuilder();
   const lineClasses = new Map();
   const highlightedLines = model.highlightedLines ?? [];
   const diffModel = model.diffModel ?? null;
@@ -107,11 +134,22 @@ export function buildEditorDecorations(view, model = {}) {
     });
   }
 
+  const gutterMarks = [];
   for (const line of diffModel?.draftLineDecorations ?? []) {
     if (line.type === "add") {
       appendLineClass(lineClasses, line.lineNumber, "cm-ai-line-added");
+      gutterMarks.push({
+        from: resolveDecorationPosition(view.state.doc, line.lineNumber),
+        value: addedGutterMarker
+      });
     }
   }
+
+  gutterMarks.sort((left, right) => left.from - right.from);
+  for (const mark of gutterMarks) {
+    gutterBuilder.add(mark.from, mark.from, mark.value);
+  }
+
 
   for (const lineNumber of highlightedLines) {
     appendLineClass(lineClasses, lineNumber, "cm-preview-line-highlight");
@@ -177,5 +215,8 @@ export function buildEditorDecorations(view, model = {}) {
     builder.add(decoration.from, decoration.to, decoration.value);
   }
 
-  return builder.finish();
+  return {
+    lineDecorations: builder.finish(),
+    gutterDecorations: gutterBuilder.finish()
+  };
 }

@@ -3,11 +3,11 @@ import { EditorView } from "@codemirror/view";
 export const mermaidEditorTheme = EditorView.theme({
   "&": {
     height: "100%",
-    color: "var(--text)",
-    backgroundColor: "#ffffff",
-    fontFamily: "\"SF Mono\", Menlo, Consolas, monospace",
-    fontSize: "var(--editor-font-size, 13px)",
-    lineHeight: "1.6"
+    color: "var(--color-text)",
+    backgroundColor: "var(--color-bg)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "var(--editor-font-size, 14px)",
+    lineHeight: "1.5714"
   },
   ".cm-scroller": {
     overflow: "auto",
@@ -26,8 +26,8 @@ export const mermaidEditorTheme = EditorView.theme({
   },
   ".cm-gutters": {
     border: "0",
-    backgroundColor: "rgba(249, 251, 255, 0.9)",
-    color: "#8b96aa",
+    backgroundColor: "var(--color-bg-muted)",
+    color: "var(--color-text-soft)",
     paddingLeft: "2px",
     paddingRight: "2px"
   },
@@ -44,9 +44,9 @@ export const mermaidEditorTheme = EditorView.theme({
     outline: "none"
   },
   ".cm-selectionBackground": {
-    backgroundColor: "rgba(63, 91, 216, 0.18) !important"
+    backgroundColor: "var(--color-accent-ring) !important"
   },
   ".cm-cursor": {
-    borderLeftColor: "var(--text)"
+    borderLeftColor: "var(--color-text)"
   }
 });

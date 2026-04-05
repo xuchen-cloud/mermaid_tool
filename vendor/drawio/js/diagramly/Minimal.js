@@ -765,6 +765,7 @@ EditorUi.initMinimalTheme = function()
 		ui.menubarContainer = ui.buttonContainer;
 		ui.tabContainer = this.createTabContainer();
 		var zoomElt = this.createZoomInput(true);
+		zoomElt.classList.add('geMenubarZoomTrigger');
 
 		var insertImage = Editor.addBoxImage;
 		
@@ -825,6 +826,9 @@ EditorUi.initMinimalTheme = function()
 		var undoElt = addMenuItem('', undoAction.funct, null, '', undoAction, Editor.undoImage);
 		var redoElt = addMenuItem('', redoAction.funct, null, '', redoAction, Editor.redoImage);
 		var fitElt = addMenuItem('', fitFunction, true, '', resetViewAction, Editor.zoomFitImage);
+		undoElt.classList.add('geMenubarButton--undo');
+		redoElt.classList.add('geMenubarButton--redo');
+		fitElt.classList.add('geMenubarButton--zoom-fit');
 		
 		ui.actions.get('toggleShapes').funct = mxUtils.bind(this, function()
 		{
@@ -866,9 +870,9 @@ EditorUi.initMinimalTheme = function()
 				mxResources.get('format') + ' (' + ui.actions.get('format').shortcut + ')', ui.actions.get('format'),
 				(small) ? Editor.formatImage : null);
 
-			appElt.classList.add('geMenubarStandaloneButton');
-			shapesElt.classList.add('geMenubarStandaloneButton', 'geMenubarToggleButton');
-			formatElt.classList.add('geMenubarStandaloneButton', 'geMenubarToggleButton');
+			appElt.classList.add('geMenubarStandaloneButton', 'geMenubarButton--menu');
+			shapesElt.classList.add('geMenubarStandaloneButton', 'geMenubarToggleButton', 'geMenubarButton--shapes');
+			formatElt.classList.add('geMenubarStandaloneButton', 'geMenubarToggleButton', 'geMenubarButton--format');
 
 			leadingControls.appendChild(appElt);
 			leadingControls.appendChild(shapesElt);
@@ -879,8 +883,8 @@ EditorUi.initMinimalTheme = function()
 				null, mxResources.get('delete'), ui.actions.get('delete'),
 				(small) ? Editor.trashImage : null);
 
-			insertElt.classList.add('geMenubarStandaloneButton');
-			deleteElt.classList.add('geMenubarStandaloneButton');
+			insertElt.classList.add('geMenubarStandaloneButton', 'geMenubarButton--insert');
+			deleteElt.classList.add('geMenubarStandaloneButton', 'geMenubarButton--delete');
 			trailingControls.appendChild(insertElt);
 			trailingControls.appendChild(deleteElt);
 
@@ -898,24 +902,45 @@ EditorUi.initMinimalTheme = function()
 
 			if (iw >= 411 + embedOffset)
 			{
-				createGroup([undoElt, redoElt], null, leadingControls);
+				createGroup([undoElt, redoElt], 'geMenubarActionCluster', leadingControls);
 
 				if (iw >= 520 + embedOffset)
 				{
-					createGroup([fitElt,
-						(iw >= 640 + embedOffset) ? addMenuItem('', zoomInAction.funct, true,
-							mxResources.get('zoomIn') + ' (' + Editor.ctrlKey + ' +)',
-							zoomInAction, Editor.zoomInImage) : null,
-						(iw >= 640 + embedOffset) ? addMenuItem('', zoomOutAction.funct, true,
+					var zoomOutElt = null;
+					var zoomInElt = null;
+
+					if (iw >= 640 + embedOffset)
+					{
+						zoomOutElt = addMenuItem('', zoomOutAction.funct, true,
 							mxResources.get('zoomOut') + ' (' + Editor.ctrlKey + ' -)',
-							zoomOutAction, Editor.zoomOutImage) : null], null, leadingControls);
+							zoomOutAction, Editor.zoomOutImage);
+						zoomInElt = addMenuItem('', zoomInAction.funct, true,
+							mxResources.get('zoomIn') + ' (' + Editor.ctrlKey + ' +)',
+							zoomInAction, Editor.zoomInImage);
+						zoomOutElt.classList.add('geMenubarButton--zoom-out');
+						zoomInElt.classList.add('geMenubarButton--zoom-in');
+					}
+
+					createGroup([
+						zoomOutElt,
+						fitElt,
+						zoomInElt,
+						zoomElt
+					], 'geMenubarZoomCluster', trailingControls);
 				}
+				else
+				{
+					trailingControls.appendChild(zoomElt);
+				}
+			}
+			else
+			{
+				trailingControls.appendChild(zoomElt);
 			}
 
 			menubar.appendChild(leadingControls);
 			menubar.appendChild(ui.statusContainer);
 			menubar.appendChild(ui.buttonContainer);
-			trailingControls.appendChild(zoomElt);
 			menubar.appendChild(trailingControls);
         };
         

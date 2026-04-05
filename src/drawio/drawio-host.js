@@ -175,6 +175,11 @@ class DrawioHost {
     this.pendingSaveReason = "autosave";
     this.saveTimer = null;
     this.pendingSavePromise = null;
+    this.layoutInsets = {
+      safeInsetLeft: 0,
+      safeInsetRight: 0,
+      railWidth: 12
+    };
     this.boundMessageHandler = (event) => this.handleWindowMessage(event);
   }
 
@@ -186,25 +191,53 @@ class DrawioHost {
 
     this.mountNode.hidden = false;
     await this.ensureReady();
+    this.postLayoutInsets();
     await this.loadXmlDocument(String(xml ?? ""), title);
   }
 
   async replaceXml({ xml, title }) {
     await this.ensureReady();
+    this.postLayoutInsets();
     await this.loadXmlDocument(String(xml ?? ""), title ?? this.activeDocument?.title ?? "");
   }
 
   async exportXml() {
-    await this.ensureReady();
+    return await this.requestExport({
+      action: "export",
+      format: "xml"
+    }, "xml");
+  }
 
-    return await new Promise((resolve, reject) => {
-      this.pendingExport?.reject?.(new Error("draw.io export was interrupted."));
-      this.pendingExport = { resolve, reject };
-      this.postMessage({
+  async exportAsset({ format, scale }) {
+    if (format !== "svg" && format !== "png") {
+      throw new Error(`Unsupported draw.io export format "${String(format ?? "")}".`);
+    }
+
+    const normalizedScale = format === "png" && Number.isFinite(scale)
+      ? Math.max(1, Number(scale))
+      : undefined;
+
+    return await this.requestExport(
+      {
         action: "export",
-        format: "xml"
-      });
-    });
+        format,
+        ...(normalizedScale ? { scale: normalizedScale } : {}),
+        ...(format === "svg" ? { asText: true } : {})
+      },
+      format
+    );
+  }
+
+  async zoomIn() {
+    await this.sendMermaidCommand("zoomIn");
+  }
+
+  async zoomOut() {
+    await this.sendMermaidCommand("zoomOut");
+  }
+
+  async fit() {
+    await this.sendMermaidCommand("fit");
   }
 
   async stageXmlForSave(xml, reason = "external") {
@@ -218,6 +251,15 @@ class DrawioHost {
     if (this.activeDocument) {
       this.activeDocument.filePath = filePath;
     }
+  }
+
+  updateLayoutInsets(nextInsets = {}) {
+    this.layoutInsets = {
+      ...this.layoutInsets,
+      ...sanitizeLayoutInsets(nextInsets)
+    };
+
+    this.postLayoutInsets();
   }
 
   hide() {
@@ -297,6 +339,16 @@ class DrawioHost {
     });
   }
 
+  async requestExport(message, kind) {
+    await this.ensureReady();
+
+    return await new Promise((resolve, reject) => {
+      this.pendingExport?.reject?.(new Error("draw.io export was interrupted."));
+      this.pendingExport = { resolve, reject, kind };
+      this.postMessage(message);
+    });
+  }
+
   handleWindowMessage(event) {
     if (!this.iframe?.contentWindow || event.source !== this.iframe.contentWindow) {
       return;
@@ -308,6 +360,10 @@ class DrawioHost {
     }
 
     if (message.error != null) {
+      if (shouldIgnoreDrawioMessageError(message)) {
+        return;
+      }
+
       const errorText =
         typeof message.error === "string"
           ? message.error
@@ -326,6 +382,7 @@ class DrawioHost {
 
     if (message.event === "init") {
       this.ready = true;
+      this.postLayoutInsets();
       this.readyResolve?.();
       this.readyResolve = null;
       this.readyReject = null;
@@ -340,16 +397,21 @@ class DrawioHost {
     }
 
     if (message.event === "export") {
-      const xml = String(message.xml ?? message.data ?? "").trim();
-      if (!xml) {
-        const error = new Error("draw.io export did not include XML.");
+      const pendingExportKind = this.pendingExport?.kind ?? "xml";
+      const exportedData = normalizeDrawioExportPayload(pendingExportKind, message);
+      if (!exportedData) {
+        const error = new Error(
+          pendingExportKind === "xml"
+            ? "draw.io export did not include XML."
+            : `draw.io export did not include ${pendingExportKind.toUpperCase()} data.`
+        );
         this.pendingExport?.reject?.(error);
         this.pendingExport = null;
         this.reportError(error);
         return;
       }
 
-      this.pendingExport?.resolve?.(xml);
+      this.pendingExport?.resolve?.(exportedData);
       this.pendingExport = null;
       return;
     }
@@ -420,9 +482,41 @@ class DrawioHost {
     this.iframe.contentWindow.postMessage(JSON.stringify(message), "*");
   }
 
+  postLayoutInsets() {
+    if (!this.ready || !this.iframe?.contentWindow) {
+      return;
+    }
+
+    this.postMessage({
+      action: "mermaidLayout",
+      ...this.layoutInsets
+    });
+  }
+
+  async sendMermaidCommand(command) {
+    await this.ensureReady();
+    this.postMessage({
+      action: "mermaidCommand",
+      command: String(command ?? "")
+    });
+  }
+
   reportError(error) {
     this.onError?.(error);
   }
+}
+
+function sanitizeLayoutInsets(nextInsets) {
+  return {
+    safeInsetLeft: toNonNegativeNumber(nextInsets.safeInsetLeft, 0),
+    safeInsetRight: toNonNegativeNumber(nextInsets.safeInsetRight, 0),
+    railWidth: toNonNegativeNumber(nextInsets.railWidth, 12)
+  };
+}
+
+function toNonNegativeNumber(value, fallback) {
+  const numericValue = Number(value);
+  return Number.isFinite(numericValue) ? Math.max(0, numericValue) : fallback;
 }
 
 async function runTemporaryDrawioSession({
@@ -526,5 +620,58 @@ function parseDrawioMessage(rawValue) {
     return JSON.parse(rawValue);
   } catch {
     return null;
+  }
+}
+
+function shouldIgnoreDrawioMessageError(message) {
+  if (message?.error !== "unknownMessage") {
+    return false;
+  }
+
+  const nestedData = parseDrawioMessage(message?.data);
+  return nestedData?.action === "mermaidLayout";
+}
+
+function normalizeDrawioExportPayload(kind, message) {
+  if (kind === "png") {
+    const rawValue = String(message?.data ?? "").trim();
+    if (!rawValue) {
+      return "";
+    }
+
+    return rawValue.startsWith("data:")
+      ? rawValue
+      : `data:image/png;base64,${rawValue}`;
+  }
+
+  const rawValue = String(message?.xml ?? message?.data ?? "").trim();
+  if (!rawValue) {
+    return "";
+  }
+
+  if (kind === "svg" && rawValue.startsWith("data:image/svg+xml")) {
+    return decodeDrawioSvgDataUrl(rawValue);
+  }
+
+  return rawValue;
+}
+
+function decodeDrawioSvgDataUrl(dataUrl) {
+  const commaIndex = dataUrl.indexOf(",");
+  if (commaIndex < 0) {
+    return dataUrl;
+  }
+
+  const metadata = dataUrl.slice(0, commaIndex);
+  const payload = dataUrl.slice(commaIndex + 1);
+
+  try {
+    if (metadata.includes(";base64")) {
+      return window.atob(payload);
+    }
+
+    return decodeURIComponent(payload);
+  } catch {
+    return dataUrl;
   }
 }

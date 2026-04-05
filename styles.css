@@ -1347,19 +1347,16 @@ textarea:focus {
 }
 
 .cm-ai-deletion-block {
-  margin: 2px 0;
-  border: 1px solid rgba(203, 106, 118, 0.34);
-  border-radius: 10px;
+  margin: 0;
+  border-top: 1px solid rgba(203, 106, 118, 0.34);
+  border-bottom: 1px solid rgba(203, 106, 118, 0.34);
   background: rgba(251, 236, 238, 0.98);
-  box-shadow: 0 6px 16px rgba(133, 38, 47, 0.08);
   overflow: hidden;
 }
 
 .cm-ai-deletion-row {
-  display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
-  align-items: start;
-  min-width: 0;
+  padding: 0 10px 0 0;
+  color: #8a2f37;
 }
 
 .cm-ai-deletion-row + .cm-ai-deletion-row {
@@ -1367,7 +1364,9 @@ textarea:focus {
 }
 
 .cm-ai-deletion-number {
-  padding: 2px 6px 2px 0;
+  display: inline-block;
+  min-width: 24px;
+  padding: 0 4px 0 0;
   color: #98505a;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1375,9 +1374,6 @@ textarea:focus {
 }
 
 .cm-ai-deletion-text {
-  min-width: 0;
-  padding: 2px 8px 2px 0;
-  color: #8a2f37;
   white-space: pre-wrap;
   word-break: break-word;
 }

@@ -1,30 +1,69 @@
 :root {
-  --ge-panel-color: #f8fbff;
-  --toolbar-color: #f8fbff;
-  --workspace-color: #f2f6fc;
-  --inactive-color: #eef3fb;
-  --active-color: #d8e0ee;
-  --primary-color: rgba(63, 91, 216, 0.14);
-  --primary-hover-color: rgba(63, 91, 216, 0.2);
-  --accent-color: #eef3fb;
-  --accent-hover-color: #e3ebf9;
-  --accent-text-color: #304bc4;
-  --border-color: #d8e0ee;
-  --highlight-color: #eef3fb;
-  --scrollbar-hover-color: #65748f;
-  --text-color: #16233f;
-  --dark-toolbar-color: #f8fbff;
-  --dark-color: #16233f;
-  --ge-dark-panel-color: #f8fbff;
-  --dark-border-color: #d8e0ee;
-  --dark-text-color: #16233f;
-  --dark-accent-color: #eef3fb;
-  --dark-accent-text-color: #304bc4;
-  --dark-active-accent-color: #e3ebf9;
-  --dark-inverse-active-color: #d8e0ee;
-  --dark-highlight-color: #eef3fb;
-  --dark-header-color: #f8fbff;
-  --mermaid-docked-rail-width: 7px;
+  color-scheme: light;
+  --mermaid-bg: #ffffff;
+  --mermaid-bg-subtle: #fbfbfa;
+  --mermaid-bg-muted: #f7f6f3;
+  --mermaid-bg-disabled: #f3f1ed;
+  --mermaid-bg-hover: rgba(55, 53, 47, 0.08);
+  --mermaid-bg-active: rgba(55, 53, 47, 0.12);
+  --mermaid-border: rgba(55, 53, 47, 0.09);
+  --mermaid-border-strong: rgba(55, 53, 47, 0.16);
+  --mermaid-border-disabled: rgba(55, 53, 47, 0.06);
+  --mermaid-text: #37352f;
+  --mermaid-text-muted: rgba(55, 53, 47, 0.65);
+  --mermaid-text-soft: rgba(55, 53, 47, 0.45);
+  --mermaid-text-disabled: rgba(55, 53, 47, 0.3);
+  --mermaid-accent: #2383e2;
+  --mermaid-accent-ring: rgba(35, 131, 226, 0.18);
+  --mermaid-overlay: rgba(15, 15, 15, 0.24);
+  --mermaid-scrollbar-thumb: rgba(55, 53, 47, 0.18);
+  --mermaid-scrollbar-thumb-hover: rgba(55, 53, 47, 0.28);
+  --mermaid-radius-6: 6px;
+  --mermaid-radius-8: 8px;
+  --mermaid-radius-12: 12px;
+  --mermaid-shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.05);
+  --mermaid-shadow-md: 0 10px 28px rgba(15, 15, 15, 0.08);
+  --mermaid-ease-soft: cubic-bezier(0.2, 0, 0, 1);
+  --mermaid-ease-decel: cubic-bezier(0.16, 1, 0.3, 1);
+  --mermaid-toolbar-height: 44px;
+  --mermaid-icon-button-size: 28px;
+  --mermaid-icon-menu: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E");
+  --mermaid-icon-shapes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4.5' y='4.5' width='15' height='15' rx='2.4'/%3E%3Cpath d='M9.5 4.5v15'/%3E%3Crect x='12.25' y='7.25' width='4.75' height='3.25' rx='0.85'/%3E%3Crect x='12.25' y='13.5' width='4.75' height='3.25' rx='0.85'/%3E%3C/svg%3E");
+  --mermaid-icon-format: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6h14'/%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='M5 18h14'/%3E%3Ccircle cx='9' cy='6' r='2' fill='black' stroke='none'/%3E%3Ccircle cx='15' cy='12' r='2' fill='black' stroke='none'/%3E%3Ccircle cx='11' cy='18' r='2' fill='black' stroke='none'/%3E%3C/svg%3E");
+  --mermaid-icon-insert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4.5' y='4.5' width='15' height='15' rx='2.5'/%3E%3Cpath d='M12 8v8M8 12h8'/%3E%3C/svg%3E");
+  --mermaid-icon-delete: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 7.5h15'/%3E%3Cpath d='M9 7.5v-2h6v2'/%3E%3Cpath d='M7.5 7.5 8.4 19a1.5 1.5 0 0 0 1.5 1.4h4.2a1.5 1.5 0 0 0 1.5-1.4l.9-11.5'/%3E%3Cpath d='M10 10.5v6M14 10.5v6'/%3E%3C/svg%3E");
+  --mermaid-icon-undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7 5 11l4 4'/%3E%3Cpath d='M5 11h8a6 6 0 0 1 0 12h-3'/%3E%3C/svg%3E");
+  --mermaid-icon-redo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m15 7 4 4-4 4'/%3E%3Cpath d='M19 11h-8a6 6 0 0 0 0 12h3'/%3E%3C/svg%3E");
+  --mermaid-icon-zoom-out: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='5.5'/%3E%3Cpath d='M8 10.5h5'/%3E%3Cpath d='m15 15 4 4'/%3E%3C/svg%3E");
+  --mermaid-icon-zoom-in: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='5.5'/%3E%3Cpath d='M10.5 8v5M8 10.5h5'/%3E%3Cpath d='m15 15 4 4'/%3E%3C/svg%3E");
+  --mermaid-icon-zoom-fit: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4H5a1 1 0 0 0-1 1v4'/%3E%3Cpath d='M15 4h4a1 1 0 0 1 1 1v4'/%3E%3Cpath d='M9 20H5a1 1 0 0 1-1-1v-4'/%3E%3Cpath d='M15 20h4a1 1 0 0 0 1-1v-4'/%3E%3Crect x='8.25' y='8.25' width='7.5' height='7.5' rx='1.25'/%3E%3C/svg%3E");
+  --mermaid-docked-rail-width: 5px;
+  --mermaid-docked-rail-collapsed-line-inset: 2px;
+  --ge-panel-color: var(--mermaid-bg);
+  --toolbar-color: var(--mermaid-bg);
+  --workspace-color: var(--mermaid-bg-subtle);
+  --inactive-color: var(--mermaid-bg-hover);
+  --active-color: var(--mermaid-bg-active);
+  --primary-color: var(--mermaid-accent-ring);
+  --primary-hover-color: color-mix(in srgb, var(--mermaid-accent) 18%, transparent);
+  --accent-color: var(--mermaid-bg-muted);
+  --accent-hover-color: var(--mermaid-bg-hover);
+  --accent-text-color: var(--mermaid-text);
+  --border-color: var(--mermaid-border);
+  --highlight-color: color-mix(in srgb, var(--mermaid-accent) 10%, transparent);
+  --scrollbar-hover-color: var(--mermaid-text-muted);
+  --text-color: var(--mermaid-text);
+  --dark-toolbar-color: var(--mermaid-bg);
+  --dark-color: var(--mermaid-text);
+  --ge-dark-panel-color: var(--mermaid-bg);
+  --dark-border-color: var(--mermaid-border);
+  --dark-text-color: var(--mermaid-text);
+  --dark-accent-color: var(--mermaid-bg-muted);
+  --dark-accent-text-color: var(--mermaid-text);
+  --dark-active-accent-color: var(--mermaid-bg-active);
+  --dark-inverse-active-color: var(--mermaid-bg-active);
+  --dark-highlight-color: var(--highlight-color);
+  --dark-header-color: var(--mermaid-bg);
 }
 
 html,
@@ -32,92 +71,208 @@ body.geEditor,
 .geEditor {
   color-scheme: light;
   font-family:
-    "SF Pro Text",
-    "IBM Plex Sans",
+    SF Pro Text,
+    -apple-system,
+    BlinkMacSystemFont,
     "Segoe UI",
     "PingFang SC",
     "Hiragino Sans GB",
     "Noto Sans CJK SC",
-    system-ui,
     sans-serif;
 }
 
+html,
 body.geEditor {
-  background: linear-gradient(180deg, #f8fbff 0%, #f2f6fb 100%);
+  background: var(--mermaid-bg-subtle);
+  color: var(--mermaid-text);
+}
+
+body.geEditor {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
 }
 
 .geEditor {
   font-size: 12px;
 }
 
+body.geEditor,
+body.geEditor * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mermaid-scrollbar-thumb) transparent;
+}
+
+body.geEditor *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+body.geEditor *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body.geEditor *::-webkit-scrollbar-thumb {
+  background: var(--mermaid-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+body.geEditor *::-webkit-scrollbar-thumb:hover {
+  background: var(--mermaid-scrollbar-thumb-hover);
+}
+
+:where(.geEditor button, .geEditor a, .geEditor input, .geEditor select, .geEditor textarea):focus-visible,
+.mermaid-sidebar-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--mermaid-accent-ring);
+}
+
+body.geEditor::selection,
+.geEditor *::selection {
+  background: var(--mermaid-accent-ring);
+}
+
 .geEditor > .geMenubarContainer,
 .geEditor > .geToolbarContainer:not(.geVerticalToolbar),
-.geEditor > .geSidebarContainer,
 .geEditor > .geTabContainer,
-.mxWindow,
+.geDialog,
 .geDialogTitle,
 .geDialogFooter,
-.geSidebarTooltip {
-  background: #f8fbff;
+.geSidebarTooltip,
+.mxWindow {
+  background: var(--mermaid-bg);
 }
 
-.geEditor > .geMenubarContainer,
-.geEditor > .geToolbarContainer:not(.geVerticalToolbar) {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.76);
-}
-
-.geEditor > .geToolbarContainer:not(.geSketch *) {
-  padding: 0 10px 0 14px;
-}
-
-.geEditor.geClassic > .geToolbarContainer,
 .geSidebarContainer:not(.geFormatContainer, .mxWindowPane *),
-.geFormatContainer:not(.mxWindowPane *),
-.geEditor > .geMenubarContainer,
-.geEditor > .geTabContainer {
-  border-color: #d8e0ee;
+.geFormatContainer:not(.mxWindowPane *) {
+  background: var(--mermaid-bg-subtle);
 }
 
 .geToolbarContainer,
 .geMenubarContainer,
 .geDiagramContainer,
-.geSidebarContainer {
-  color: #16233f;
+.geSidebarContainer,
+.geFormatContainer,
+.mxWindowPane {
+  color: var(--mermaid-text);
 }
 
-.geHsplit,
-.geVsplit {
-  background: rgba(63, 91, 216, 0.08);
+.geDiagramContainer {
+  background: var(--mermaid-bg-muted);
 }
 
-.geHsplit:hover,
-.geVsplit:hover {
-  background: rgba(63, 91, 216, 0.14);
+.geEditor > .geToolbarContainer:not(.geVerticalToolbar),
+.geEditor > .geMenubarContainer,
+.geEditor > .geTabContainer,
+.geSidebarContainer:not(.geFormatContainer, .mxWindowPane *),
+.geFormatContainer:not(.mxWindowPane *),
+.mxWindow,
+.geDialog,
+.geDialogTitle,
+.geDialogFooter,
+.geSidebarTooltip,
+.mxPopupMenu {
+  border-color: var(--mermaid-border);
+}
+
+.geEditor > .geMenubarContainer,
+.geEditor > .geToolbarContainer:not(.geVerticalToolbar) {
+  box-shadow: none;
+}
+
+.geEditor > .geToolbarContainer:not(.geSketch *) {
+  padding: 0 10px 0 12px;
+}
+
+.geSimpleMainMenu {
+  justify-content: start;
+  border-bottom: 1px solid var(--mermaid-border);
+  padding: 0 12px;
+  min-height: var(--mermaid-toolbar-height);
+  height: var(--mermaid-toolbar-height);
+  gap: 8px;
+  top: 0;
+  background: var(--mermaid-bg);
 }
 
 .geMenubar {
-  padding-left: 14px;
+  padding-left: 12px;
   gap: 6px;
 }
 
 .geMenubarContainer .geItem,
 .geButton,
 .geSidebar .geItem,
-.geShapePicker .geItem {
-  border-radius: 6px !important;
+.geShapePicker .geItem,
+.geTab,
+.geSearchSidebar input {
+  border-radius: var(--mermaid-radius-6) !important;
 }
 
 .geTitle,
 .gePrimaryBtn,
 .gePageTab,
-.geButtonGroup {
-  border-radius: 8px !important;
+.geButtonGroup,
+.mxPopupMenu,
+.geSidebarTooltip {
+  border-radius: var(--mermaid-radius-8) !important;
+}
+
+.geDialog,
+.mxWindow {
+  border-radius: var(--mermaid-radius-12);
+  box-shadow: var(--mermaid-shadow-md) !important;
+}
+
+.geButton,
+.geMenubarContainer .geItem,
+.geItem,
+.geTab,
+.gePageTab,
+.geMenubarStandaloneButton,
+.geMenubarToggleButton {
+  color: var(--mermaid-text-muted);
+  transition:
+    background-color 160ms var(--mermaid-ease-soft),
+    border-color 160ms var(--mermaid-ease-soft),
+    color 160ms var(--mermaid-ease-soft),
+    box-shadow 160ms var(--mermaid-ease-soft),
+    opacity 160ms var(--mermaid-ease-soft);
+}
+
+.geMinimal .geMenubarContainer,
+.geToolbar {
+  display: flex;
+  align-items: center;
+  flex-grow: 1;
+}
+
+.geMinimal .geMenubarContainer {
+  border-bottom: 1px solid var(--mermaid-border);
+  box-sizing: border-box;
+  padding: 0 12px;
+  height: var(--mermaid-toolbar-height);
+  margin: 0;
+  background: var(--mermaid-bg);
 }
 
 .geButtonGroup {
-  padding: 3px 7px;
-  box-shadow: inset 0 0 0 1px rgba(196, 207, 223, 0.92), 0 1px 2px rgba(21, 35, 63, 0.03);
-  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--mermaid-border);
+  box-shadow: none;
+  background: var(--mermaid-bg-subtle);
+}
+
+.geButtonGroup .geButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  margin: 0;
+  border-radius: var(--mermaid-radius-6) !important;
 }
 
 .geMenubarPrimaryControls,
@@ -136,126 +291,525 @@ body.geEditor {
   display: none !important;
 }
 
-.geMinimal .geMenubarSecondaryControls .geZoomInput {
-  height: 30px !important;
-  width: 58px;
-  margin: 0 0 0 2px !important;
-  border: 1px solid rgba(196, 207, 223, 0.92);
-  border-radius: 10px;
-  background-color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 1px 2px rgba(21, 35, 63, 0.04);
-  color: #4d5d79;
-}
-
-.geMenubarStandaloneButton {
+.geMenubarStandaloneButton,
+.geMinimal .geMenubarContainer .geButtonGroup .geButton {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 44px;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid rgba(196, 207, 223, 0.92);
-  border-radius: 10px;
-  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 1px 2px rgba(21, 35, 63, 0.04);
-  color: #4d5d79;
+  min-width: var(--mermaid-icon-button-size);
+  height: var(--mermaid-icon-button-size);
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--mermaid-radius-6);
+  background: transparent;
+  box-shadow: none;
+  color: var(--mermaid-text-muted);
   opacity: 1 !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+
+.geMenubarButton--menu:empty,
+.geMenubarButton--shapes:empty,
+.geMenubarButton--format:empty,
+.geMenubarButton--insert:empty,
+.geMenubarButton--delete:empty,
+.geMenubarButton--undo:empty,
+.geMenubarButton--redo:empty,
+.geMenubarButton--zoom-out:empty,
+.geMenubarButton--zoom-in:empty,
+.geMenubarButton--zoom-fit:empty {
+  background-image: none !important;
 }
 
 .geMenubarStandaloneButton:empty,
-.geMenubarToggleButton:empty {
-  width: 30px !important;
-  min-width: 30px !important;
+.geMenubarToggleButton:empty,
+.geMinimal .geMenubarContainer .geButtonGroup .geButton:empty {
+  width: var(--mermaid-icon-button-size) !important;
+  min-width: var(--mermaid-icon-button-size) !important;
   padding: 0 !important;
   background-position: center !important;
   background-repeat: no-repeat !important;
   background-size: 18px !important;
 }
 
-.geMenubarStandaloneButton:hover:not(.mxDisabled, .mxDisabled *, [disabled]) {
-  background: linear-gradient(180deg, #ffffff 0%, #f1f6fe 100%);
-  border-color: #b9c7dc;
-  color: #16233f;
+.geMenubarButton--menu:empty::before,
+.geMenubarButton--shapes:empty::before,
+.geMenubarButton--format:empty::before,
+.geMenubarButton--insert:empty::before,
+.geMenubarButton--delete:empty::before,
+.geMenubarButton--undo:empty::before,
+.geMenubarButton--redo:empty::before,
+.geMenubarButton--zoom-out:empty::before,
+.geMenubarButton--zoom-in:empty::before,
+.geMenubarButton--zoom-fit:empty::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background-color: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
+
+.geMenubarButton--menu:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-menu);
+  mask-image: var(--mermaid-icon-menu);
+}
+
+.geMenubarButton--shapes:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-shapes);
+  mask-image: var(--mermaid-icon-shapes);
+}
+
+.geMenubarButton--format:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-format);
+  mask-image: var(--mermaid-icon-format);
+}
+
+.geMenubarButton--insert:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-insert);
+  mask-image: var(--mermaid-icon-insert);
+}
+
+.geMenubarButton--delete:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-delete);
+  mask-image: var(--mermaid-icon-delete);
+}
+
+.geMenubarButton--undo:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-undo);
+  mask-image: var(--mermaid-icon-undo);
+}
+
+.geMenubarButton--redo:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-redo);
+  mask-image: var(--mermaid-icon-redo);
+}
+
+.geMenubarButton--zoom-out:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-zoom-out);
+  mask-image: var(--mermaid-icon-zoom-out);
+}
+
+.geMenubarButton--zoom-in:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-zoom-in);
+  mask-image: var(--mermaid-icon-zoom-in);
+}
+
+.geMenubarButton--zoom-fit:empty::before {
+  -webkit-mask-image: var(--mermaid-icon-zoom-fit);
+  mask-image: var(--mermaid-icon-zoom-fit);
+}
+
+.geSimpleMainMenu .geButton:not(.geZoomInput),
+.geMinimal .geMenubarContainer .geButtonGroup .geButton:not(.geZoomInput) {
+  background-size: 18px;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup {
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster {
+  gap: 4px;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster,
+.geMinimal .geMenubarSecondaryControls > .geZoomInput {
+  display: none !important;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geButton:not(.geZoomInput) {
+  order: 1;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geZoomInput {
+  order: 2;
+}
+
+.geMenubarStandaloneButton:hover:not(.mxDisabled, .mxDisabled *, [disabled]),
+.geMinimal .geMenubarContainer .geButtonGroup .geButton:hover:not(.mxDisabled, .mxDisabled *, [disabled], .geZoomInput) {
+  background: var(--mermaid-bg-hover);
+  border-color: transparent;
+  color: var(--mermaid-text);
 }
 
 .geMenubarToggleButton {
-  color: #52627f;
+  color: var(--mermaid-text-muted);
 }
 
 .geMenubarToggleButton.geMenubarToggleButton-active {
-  border-color: rgba(63, 91, 216, 0.5) !important;
-  background-color: rgba(63, 91, 216, 0.18) !important;
-  color: #304bc4;
-  box-shadow: inset 0 0 4px rgba(63, 91, 216, 0.15) !important;
+  border-color: var(--mermaid-border-strong) !important;
+  background: var(--mermaid-bg-muted) !important;
+  color: var(--mermaid-text) !important;
+  box-shadow: none !important;
 }
 
-/* Pseudo-docking state applied via JS */
+.geMenubarToggleButton.geMenubarToggleButton-active::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 4px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mermaid-accent) 28%, var(--mermaid-border-strong));
+  opacity: 0.88;
+  pointer-events: none;
+}
+
+.geMenubarToggleButton.geMenubarToggleButton-active:hover:not(.mxDisabled, .mxDisabled *, [disabled]) {
+  border-color: var(--mermaid-border-strong) !important;
+  background: var(--mermaid-bg-active) !important;
+  color: var(--mermaid-text) !important;
+}
+
+.geMenubarStandaloneButton[disabled] {
+  opacity: 1 !important;
+  color: var(--mermaid-text-disabled);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup .geButton[disabled] {
+  opacity: 1 !important;
+  color: var(--mermaid-text-disabled);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.geMinimal .geMenubarSecondaryControls .geZoomInput[disabled],
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geZoomInput[disabled] {
+  color: var(--mermaid-text-disabled);
+  border-color: var(--mermaid-border-disabled);
+  background-color: var(--mermaid-bg-disabled);
+}
+
+.geMinimal .geMenubarSecondaryControls .geZoomInput,
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geZoomInput {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--mermaid-icon-button-size) !important;
+  min-width: 68px;
+  width: auto;
+  margin: 0 !important;
+  padding: 0 24px 0 10px;
+  border: 1px solid var(--mermaid-border);
+  border-radius: var(--mermaid-radius-6);
+  background-color: var(--mermaid-bg);
+  background-position: right 8px center !important;
+  background-repeat: no-repeat !important;
+  background-size: 12px !important;
+  box-shadow: none;
+  color: var(--mermaid-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+  cursor: pointer;
+  caret-color: transparent;
+}
+
+.geMinimal .geMenubarSecondaryControls .geZoomInput:hover,
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geZoomInput:hover {
+  border-color: var(--mermaid-border-strong);
+  background-color: var(--mermaid-bg-subtle);
+  color: var(--mermaid-text);
+}
+
+.geMinimal .geMenubarSecondaryControls .geZoomInput:focus-visible,
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarZoomCluster .geZoomInput:focus-visible {
+  border-color: var(--mermaid-border-strong);
+  background-color: var(--mermaid-bg);
+}
+
+.geMinimal .geMenubarContainer .geButtonGroup.geMenubarActionCluster {
+  margin-left: 2px;
+}
+
+.geButton:hover:not(.mxDisabled, .mxDisabled *, [disabled], .gePageTab *, .geSimpleMainMenu *, .geBtn *, .geButtonGroup *, .geAdaptiveAsset, .gePrimaryBtn),
+.geTitle:hover,
+.geGraphStylePreview:hover,
+.geItem:hover:not(.mxDisabled, [disabled]) {
+  background-color: var(--mermaid-bg-hover);
+  color: var(--mermaid-text);
+}
+
+.geToolbarContainer .geSeparator {
+  border-color: var(--mermaid-border);
+}
+
+html body.geEditor .gePrimaryBtn,
+.geSidebarFooter .gePrimaryBtn {
+  border: 1px solid var(--mermaid-text);
+  background: var(--mermaid-text);
+  color: var(--mermaid-bg);
+  box-shadow: none;
+}
+
+html body.geEditor .gePrimaryBtn:hover:not([disabled]) {
+  opacity: 0.96;
+  box-shadow: none;
+}
+
+.geSidebarFooter .gePrimaryBtn {
+  min-width: 0 !important;
+  gap: 6px;
+  height: 32px !important;
+  padding: 0 12px !important;
+  border-color: var(--mermaid-border) !important;
+  background: var(--mermaid-bg) !important;
+  background-image: none !important;
+  color: var(--mermaid-text) !important;
+  font-size: 12px !important;
+  font-weight: 550 !important;
+  box-shadow: none !important;
+  transition:
+    background-color 160ms var(--mermaid-ease-soft),
+    border-color 160ms var(--mermaid-ease-soft),
+    color 160ms var(--mermaid-ease-soft),
+    box-shadow 160ms var(--mermaid-ease-soft);
+}
+
+.geSidebarFooter .gePrimaryBtn:hover:not([disabled]),
+.geSidebarFooter .gePrimaryBtn:focus-visible {
+  border-color: var(--mermaid-border-strong) !important;
+  background: var(--mermaid-bg-subtle) !important;
+  background-image: none !important;
+  color: var(--mermaid-text) !important;
+  opacity: 1;
+}
+
+.geSidebarFooter .gePrimaryBtn span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  margin-right: 0 !important;
+  color: var(--mermaid-text-muted) !important;
+  font-size: 15px !important;
+  line-height: 1;
+}
+
+.geSidebar {
+  padding: 6px 6px 10px 10px;
+}
+
+.geSidebarContainer .geTitle {
+  margin-top: 6px;
+}
+
+.geTitle {
+  margin: 2px 4px 4px;
+  padding-left: 22px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--mermaid-text);
+}
+
+.geTab {
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--mermaid-radius-6) !important;
+  margin: 2px !important;
+}
+
+.gePageTab {
+  padding-left: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.gePageTab.geActivePage {
+  background: var(--mermaid-bg-muted);
+  border-color: var(--mermaid-border);
+  color: var(--mermaid-text);
+}
+
+.geSearchSidebar input {
+  font-size: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--mermaid-border);
+  background: var(--mermaid-bg);
+  width: 100%;
+  outline: none;
+  padding: 6px 28px 6px 10px;
+}
+
+.geSearchSidebar > div {
+  margin-bottom: 6px;
+}
+
+.geSearchSidebar > div > img.geAdaptiveAsset {
+  position: relative;
+  top: 4px;
+  left: -24px;
+  height: 16px;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+:where(.geEditor select, .geEditor textarea, .geEditor input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.geButton)):not(svg *) {
+  color: var(--mermaid-text);
+  background: var(--mermaid-bg);
+  border: 1px solid var(--mermaid-border);
+  border-radius: var(--mermaid-radius-6);
+  padding: 2px 8px;
+  box-shadow: none;
+  transition:
+    border-color 160ms var(--mermaid-ease-soft),
+    box-shadow 160ms var(--mermaid-ease-soft),
+    background-color 160ms var(--mermaid-ease-soft);
+}
+
+:where(.geEditor select, .geEditor textarea, .geEditor input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.geButton)):not(svg *):hover {
+  border-color: var(--mermaid-border-strong);
+}
+
+.geDialogTitle,
+.mxWindowTitle,
+html td.mxWindowTitle {
+  color: var(--mermaid-text);
+  font-weight: 600;
+  background-image: none;
+}
+
+div td.mxWindowTitle {
+  border-bottom: 1px solid var(--mermaid-border);
+  font-size: 12px;
+  height: 30px;
+  padding: 4px 10px;
+}
+
+.mxWindowTitle > div > img {
+  padding: 3px;
+  opacity: 0.68;
+}
+
+.mxWindow td.mxWindowPane,
+.mxWindow div.mxWindowPane {
+  background: var(--mermaid-bg-subtle);
+  color: var(--mermaid-text);
+}
+
+.geSidebarTooltip {
+  border: 1px solid var(--mermaid-border);
+  box-shadow: var(--mermaid-shadow-md);
+}
+
+.geBackground {
+  background-color: var(--mermaid-overlay);
+  backdrop-filter: none;
+}
+
+.geDockPreview {
+  background-color: color-mix(in srgb, var(--mermaid-accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mermaid-accent) 28%, white);
+}
+
+.geHsplit,
+.geVsplit {
+  width: 10px;
+  opacity: 1;
+  background: linear-gradient(var(--mermaid-border-strong), var(--mermaid-border-strong)) no-repeat center / 1px 100%;
+  transition:
+    background-size 140ms var(--mermaid-ease-soft),
+    background-color 140ms var(--mermaid-ease-soft);
+}
+
+.geHsplit:hover,
+.geVsplit:hover {
+  background: linear-gradient(color-mix(in srgb, var(--mermaid-accent) 34%, var(--mermaid-border-strong)), color-mix(in srgb, var(--mermaid-accent) 34%, var(--mermaid-border-strong))) no-repeat center / 2px 100%;
+}
+
 .mxWindow.mermaid-docked {
   border-radius: 0 !important;
   box-shadow: none !important;
   border-top: none !important;
   border-bottom: none !important;
-  height: calc(100vh - 44px) !important;
+  height: calc(100vh - var(--mermaid-toolbar-height)) !important;
+  background: var(--mermaid-bg-subtle) !important;
 }
 
-/* Force inner table to fill the docked container */
 .mxWindow.mermaid-docked > table {
   height: 100% !important;
   border-radius: 0 !important;
 }
 
-/* Remove border-radius from title bar without mangling its height */
 .mxWindow.mermaid-docked td.mxWindowTitle {
   border-radius: 0 !important;
 }
 
-/* Hide ALL native control buttons in the title bar when docked (minimize, close, etc.) */
 .mxWindow.mermaid-docked td.mxWindowTitle img {
   display: none !important;
 }
 
-/* Custom Collapse/Expand Toggle (The Vertical Inner Rail) */
 .mermaid-sidebar-toggle {
   display: none;
   position: fixed;
-  top: 44px;
+  top: var(--mermaid-toolbar-height);
   width: var(--mermaid-docked-rail-width);
   z-index: 9999;
   cursor: pointer;
   background-color: transparent;
-  transition: background-color 0.15s ease;
-  border-radius: 999px;
+  transition: background-color 160ms var(--mermaid-ease-soft);
 }
 
-/* The vertical blue line inside the toggle rail */
 .mermaid-sidebar-toggle::after {
   content: "";
   display: block;
   position: absolute;
-  top: 10px;
-  bottom: 10px;
+  top: 0;
+  bottom: 0;
   width: 1px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(63, 91, 216, 0.24);
-  border-radius: 999px;
-  transition: width 140ms cubic-bezier(0.25, 1, 0.5, 1), background-color 140ms cubic-bezier(0.25, 1, 0.5, 1);
+  background: var(--mermaid-border-strong);
+  transition:
+    width 140ms var(--mermaid-ease-soft),
+    background-color 140ms var(--mermaid-ease-soft);
 }
 
-/* Hovering the rail lights up the blue line, exactly like the outer Workspace */
+.mermaid-sidebar-toggle[data-side="left"]::after {
+  left: 0;
+}
+
+.mermaid-sidebar-toggle[data-side="right"]::after {
+  right: 0;
+}
+
+.mermaid-sidebar-toggle[data-side="left"][data-state="collapsed"]::after {
+  left: var(--mermaid-docked-rail-collapsed-line-inset);
+}
+
+.mermaid-sidebar-toggle[data-side="right"][data-state="collapsed"]::after {
+  right: var(--mermaid-docked-rail-collapsed-line-inset);
+}
+
+.mermaid-sidebar-toggle[data-side="left"][data-state="collapsed"][data-nested="true"]::after {
+  left: 0;
+}
+
+.mermaid-sidebar-toggle[data-side="right"][data-state="collapsed"][data-nested="true"]::after {
+  right: 0;
+}
+
 .mermaid-sidebar-toggle:hover {
-  background-color: rgba(63, 91, 216, 0.04);
-}
-.mermaid-sidebar-toggle:hover::after {
-  width: 2px;
-  background: rgba(63, 91, 216, 0.42);
+  background-color: transparent;
 }
 
-/* State: Collapsed (14px strip imitating .workspace-rail) */
+.mermaid-sidebar-toggle:hover::after,
+.mermaid-sidebar-toggle:focus-visible::after {
+  width: 2px;
+  background: color-mix(in srgb, var(--mermaid-accent) 34%, var(--mermaid-border-strong));
+}
+
 .mxWindow.mermaid-docked-collapsed {
   background-color: transparent !important;
   transition: width 0.15s ease, left 0.15s ease !important;
@@ -263,101 +817,22 @@ body.geEditor {
   box-shadow: none !important;
 }
 
-/* Ensure the pane content stretches to fill the remaining table height */
 .mxWindow.mermaid-docked div.mxWindowPane,
 .mxWindow.mermaid-docked td.mxWindowPane {
   height: 100% !important;
   border-radius: 0 !important;
   max-height: none !important;
+  background: var(--mermaid-bg-subtle) !important;
 }
 
 .mxWindow.mermaid-docked-left {
   border-left: none !important;
-  border-right: 1px solid rgba(21, 35, 63, 0.1) !important;
-}
-
-.mxWindow.mermaid-docked-right {
-  border-left: 1px solid rgba(21, 35, 63, 0.1) !important;
   border-right: none !important;
 }
 
-.geMenubarToggleButton.geMenubarToggleButton-active:hover:not(.mxDisabled, .mxDisabled *, [disabled]) {
-  border-color: rgba(63, 91, 216, 0.36);
-  background: linear-gradient(180deg, rgba(63, 91, 216, 0.12) 0%, rgba(63, 91, 216, 0.22) 100%);
-  color: #243ea9;
-}
-
-.geMenubarStandaloneButton[disabled] {
-  opacity: 0.5 !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
-}
-
-.geButton:hover:not(.mxDisabled, .mxDisabled *, [disabled], .gePageTab *, .geSimpleMainMenu *, .geBtn *, .geButtonGroup *, .geAdaptiveAsset, .gePrimaryBtn),
-.geTitle:hover,
-.geGraphStylePreview:hover,
-.geItem:hover:not(.mxDisabled, [disabled]) {
-  background-color: #eef3fb;
-}
-
-html body.geEditor .gePrimaryBtn,
-.geSidebarFooter .gePrimaryBtn {
-  border: 1px solid rgba(63, 91, 216, 0.18);
-  background: linear-gradient(180deg, rgba(63, 91, 216, 0.08) 0%, rgba(63, 91, 216, 0.13) 100%);
-  color: #304bc4;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 1px 2px rgba(63, 91, 216, 0.05);
-}
-
-html body.geEditor .gePrimaryBtn:hover:not([disabled]) {
-  background: linear-gradient(180deg, rgba(63, 91, 216, 0.12) 0%, rgba(63, 91, 216, 0.18) 100%);
-  border-color: rgba(63, 91, 216, 0.28);
-}
-
-.geSidebar {
-  padding: 4px 6px 8px 12px;
-}
-
-.geTitle {
-  margin: 2px 4px 4px;
-  padding-left: 24px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-.geTab {
-  font-size: 12px;
-  font-weight: 600;
-  border-radius: 6px !important;
-  margin: 2px !important;
-}
-
-.gePageTab {
-  padding-left: 14px;
-}
-
-.gePageTab.geActivePage {
-  background: #eef3fb;
-}
-
-.geDialogTitle,
-.mxWindowTitle {
-  color: #16233f;
-  font-weight: 700;
-}
-
-.geSidebarTooltip {
-  border-color: #d8e0ee;
-  box-shadow: 0 10px 24px rgba(21, 35, 63, 0.12);
-}
-
-.geToolbarContainer .geSeparator {
-  border-color: rgba(216, 224, 238, 0.92);
-}
-
-.mxWindow {
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: 0 6px 24px rgba(21, 35, 63, 0.12) !important;
+.mxWindow.mermaid-docked-right {
+  border-left: none !important;
+  border-right: none !important;
 }
 
 .mxWindow.mermaid-docked,
@@ -365,6 +840,57 @@ html body.geEditor .gePrimaryBtn:hover:not([disabled]) {
   box-shadow: none !important;
 }
 
-.geSidebarContainer .geTitle {
-  margin-top: 6px;
+.geEditor div.mxPopupMenu,
+.geEditor.geMinimal .mxPopupMenu {
+  box-shadow: var(--mermaid-shadow-md);
+  background: var(--mermaid-bg);
+  background-image: none;
+  border-radius: var(--mermaid-radius-8);
+  border: 1px solid var(--mermaid-border);
+  padding: 4px;
+}
+
+html table.mxPopupMenu {
+  border-collapse: collapse;
+  margin: 0;
+}
+
+html td.mxPopupMenuItem {
+  padding: 7px 28px 7px 12px;
+  font-size: 12px;
+  color: var(--mermaid-text-muted);
+}
+
+html td.mxPopupMenuIcon {
+  width: 24px;
+  background-color: transparent;
+  padding: 0 0 0 4px;
+}
+
+table.mxPopupMenu tr {
+  font-size: 4pt;
+}
+
+table.mxPopupMenu tr.mxPopupMenuItemHover,
+.geEditor tr.mxPopupMenuItemHover {
+  background-color: var(--mermaid-bg-hover);
+  color: var(--mermaid-text);
+}
+
+table.mxPopupMenu hr {
+  color: var(--mermaid-border);
+  background-color: var(--mermaid-border);
+  border: none;
+  height: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

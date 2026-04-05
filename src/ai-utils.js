@@ -26,6 +26,19 @@ export function sanitizeAiMermaidText(value) {
   return normalizeAiMermaidCompatibility(text);
 }
 
+export function findMermaidSourceStartIndex(value) {
+  const text = String(value ?? "");
+  const match = /(^|\n)\s*(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie(?:\s+showData)?|mindmap|timeline|quadrantChart|requirementDiagram|gitGraph|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|architecture-beta|packet-beta|xychart-beta|kanban|block-beta|sankey-beta)\b/im.exec(
+    text
+  );
+  if (!match) {
+    return -1;
+  }
+
+  const prefix = match[1] ?? "";
+  return (match.index ?? 0) + prefix.length;
+}
+
 export function sanitizeAiDrawioXml(value) {
   let text = String(value ?? "").trim();
   if (!text) {

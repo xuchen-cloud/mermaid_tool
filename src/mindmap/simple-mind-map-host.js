@@ -76,6 +76,7 @@ class SimpleMindMapHost {
     this.onNodeContextMenu = options?.onNodeContextMenu ?? null;
     this.onSelectionChange = options?.onSelectionChange ?? null;
     this.shouldEnableShortcut = options?.shouldEnableShortcut ?? null;
+    this.resolveDocumentTheme = options?.resolveDocumentTheme ?? null;
     this.filePath = "";
     this.mindMap = null;
     this.editorRoot = null;
@@ -85,7 +86,7 @@ class SimpleMindMapHost {
   }
 
   async openDocument(options = {}) {
-    const document = parseMindmapDocumentText(options?.text ?? "");
+    const document = this.#prepareDocument(options?.document ?? parseMindmapDocumentText(options?.text ?? ""));
     this.filePath = String(options?.filePath ?? "");
     this.#ensureEditorRoot();
     await this.#ensureMindMap(document);
@@ -117,6 +118,33 @@ class SimpleMindMapHost {
     }
   }
 
+  zoomIn() {
+    if (!this.mindMap?.view) {
+      return false;
+    }
+
+    this.mindMap.view.enlarge();
+    return true;
+  }
+
+  zoomOut() {
+    if (!this.mindMap?.view) {
+      return false;
+    }
+
+    this.mindMap.view.narrow();
+    return true;
+  }
+
+  fit() {
+    if (!this.mindMap?.view) {
+      return false;
+    }
+
+    this.mindMap.view.fit();
+    return true;
+  }
+
   flush() {
     this.#commitPendingTextEdits();
   }
@@ -138,14 +166,23 @@ class SimpleMindMapHost {
     return serializeMindmapMarkdown(this.getDocumentData());
   }
 
-  async exportDataUrl(format, name = "mindmap") {
+  async exportDataUrl(format, name = "mindmap", options = {}) {
     if (!this.mindMap) {
       throw new Error("Mindmap editor is not ready.");
     }
 
     this.#commitPendingTextEdits();
     const normalizedFormat = format === "jpeg" ? "jpg" : format;
-    const dataUrl = await this.mindMap.export(normalizedFormat, false, name);
+    const shouldExportTransparent =
+      normalizedFormat === "png" && options && typeof options === "object"
+        ? options.transparent === true
+        : false;
+    const dataUrl = await this.mindMap.export(
+      normalizedFormat,
+      false,
+      name,
+      shouldExportTransparent
+    );
     if (!dataUrl) {
       throw new Error(`Mindmap export failed for format "${normalizedFormat}".`);
     }
@@ -154,11 +191,31 @@ class SimpleMindMapHost {
   }
 
   replaceDocument(document) {
-    this.#applyDocument(document);
+    this.#applyDocument(this.#prepareDocument(document));
     this.show();
     window.requestAnimationFrame(() => {
       this.resize();
     });
+  }
+
+  applyTheme(theme) {
+    if (!this.mindMap || !theme || typeof theme !== "object") {
+      return;
+    }
+
+    const normalizedTheme = {
+      template: typeof theme.template === "string" && theme.template.trim() ? theme.template : "default",
+      config: theme.config && typeof theme.config === "object" ? cloneSerializable(theme.config) : {}
+    };
+
+    try {
+      if (normalizedTheme.template !== this.mindMap.getTheme?.()) {
+        this.mindMap.setTheme(normalizedTheme.template, true);
+      }
+      this.mindMap.setThemeConfig(normalizedTheme.config);
+    } catch (error) {
+      this.onError?.(error);
+    }
   }
 
   editActiveNode() {
@@ -272,6 +329,7 @@ class SimpleMindMapHost {
 
     this.mindMap = new MindMap({
       el: this.editorRoot,
+      customInnerElsAppendTo: this.mountNode,
       data: document.root,
       layout: document.layout || DEFAULT_LAYOUT,
       theme: document.theme?.template || "default",
@@ -321,6 +379,20 @@ class SimpleMindMapHost {
       this.mindMap.setFullData(document);
     } finally {
       this.suppressChangeEvents = false;
+    }
+  }
+
+  #prepareDocument(document) {
+    const normalized = normalizeMindmapDocument(document);
+    if (typeof this.resolveDocumentTheme !== "function") {
+      return normalized;
+    }
+
+    try {
+      return normalizeMindmapDocument(this.resolveDocumentTheme(normalized) ?? normalized);
+    } catch (error) {
+      this.onError?.(error);
+      return normalized;
     }
   }
 
@@ -388,7 +460,17 @@ class SimpleMindMapHost {
   }
 
   async #handleWindowKeydown(event) {
-    if (!this.mindMap || this.#isTextEditing()) {
+    if (!this.mindMap) {
+      return;
+    }
+
+    if (this.#isTextEditing()) {
+      if (this.#shouldInsertSiblingFromTextEdit(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#commitPendingTextEdits();
+        this.insertSiblingNode();
+      }
       return;
     }
 
@@ -402,6 +484,13 @@ class SimpleMindMapHost {
 
     const activeNode = this.#getSingleActiveNode();
     if (!activeNode) {
+      return;
+    }
+
+    if (event.key === "F2") {
+      event.preventDefault();
+      event.stopPropagation();
+      await this.#showTextEditor(activeNode);
       return;
     }
 
@@ -432,6 +521,46 @@ class SimpleMindMapHost {
     textEdit.textEditNode.textContent = typedText;
     textEdit.emitTextChangeEvent?.();
     this.#moveCaretToEnd(textEdit.textEditNode);
+  }
+
+  #shouldInsertSiblingFromTextEdit(event) {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return false;
+    }
+
+    const isEnterKey =
+      event.key === "Enter" ||
+      event.code === "Enter" ||
+      event.code === "NumpadEnter";
+
+    if (!isEnterKey) {
+      return false;
+    }
+
+    return this.#isTextEditingTarget(event.target);
+  }
+
+  #isTextEditingTarget(target) {
+    if (!(target instanceof Node)) {
+      return false;
+    }
+
+    const textEditNode =
+      this.mindMap?.renderer?.textEdit?.textEditNode ??
+      this.mindMap?.richText?.textEditNode ??
+      null;
+
+    return Boolean(
+      textEditNode instanceof Node &&
+        (target === textEditNode || textEditNode.contains(target))
+    );
   }
 
   #resolveInlineEditText(event) {

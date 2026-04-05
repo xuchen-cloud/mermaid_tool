@@ -14,9 +14,13 @@ window.ICONSEARCH_PATH = null;
         var oldHide = mxWindow.prototype.hide;
         var oldDestroy = mxWindow.prototype.destroy;
         var oldSetTitle = mxWindow.prototype.setTitle;
-        var dockedRailWidth = 7;
+        var dockedRailWidth = 5;
         var dockedToolbarTop = 44;
-        var collapsedRailInset = 12;
+        var defaultLayoutState = {
+            safeInsetLeft: 0,
+            safeInsetRight: 0,
+            railWidth: dockedRailWidth
+        };
 
         function setWindowWidth(windowInstance, width) {
             var cssWidth = width + 'px';
@@ -29,6 +33,90 @@ window.ICONSEARCH_PATH = null;
 
         function normalizeText(value) {
             return String(value || '').replace(/\s+/g, ' ').trim();
+        }
+
+        function normalizeLayoutNumber(value, fallback) {
+            var numericValue = Number(value);
+
+            return isFinite(numericValue) ? Math.max(0, numericValue) : fallback;
+        }
+
+        function getMermaidLayoutState() {
+            var rawState = window.__MERMAID_LAYOUT_STATE__ || defaultLayoutState;
+
+            return {
+                safeInsetLeft: normalizeLayoutNumber(rawState.safeInsetLeft, defaultLayoutState.safeInsetLeft),
+                safeInsetRight: normalizeLayoutNumber(rawState.safeInsetRight, defaultLayoutState.safeInsetRight),
+                railWidth: normalizeLayoutNumber(rawState.railWidth, defaultLayoutState.railWidth)
+            };
+        }
+
+        function applyMermaidLayoutState(nextState) {
+            var normalizedState = {
+                safeInsetLeft: normalizeLayoutNumber(nextState.safeInsetLeft, defaultLayoutState.safeInsetLeft),
+                safeInsetRight: normalizeLayoutNumber(nextState.safeInsetRight, defaultLayoutState.safeInsetRight),
+                railWidth: normalizeLayoutNumber(nextState.railWidth, defaultLayoutState.railWidth)
+            };
+
+            window.__MERMAID_LAYOUT_STATE__ = normalizedState;
+
+            if (document != null && document.documentElement != null) {
+                document.documentElement.style.setProperty('--mermaid-docked-rail-width', normalizedState.railWidth + 'px');
+            }
+
+            return normalizedState;
+        }
+
+        function getManagedWindowWidth(windowInstance, fallbackWidth) {
+            return windowInstance != null && windowInstance.div != null
+                ? (windowInstance.div._mermaidExpandedWidth ||
+                    parseInt(windowInstance.div.style.width, 10) ||
+                    windowInstance.div.offsetWidth ||
+                    fallbackWidth)
+                : fallbackWidth;
+        }
+
+        function getMermaidViewportWidth() {
+            if (typeof window.getViewportWidth === 'function') {
+                try {
+                    var externalViewportWidth = window.getViewportWidth();
+
+                    if (isFinite(externalViewportWidth) && externalViewportWidth > 0) {
+                        return externalViewportWidth;
+                    }
+                } catch (e) {}
+            }
+
+            var documentWidth = document != null && document.documentElement != null
+                ? document.documentElement.clientWidth
+                : 0;
+            var bodyWidth = document != null && document.body != null ? document.body.clientWidth : 0;
+            var windowWidth = typeof window.innerWidth === 'number' ? window.innerWidth : 0;
+
+            return Math.max(documentWidth, bodyWidth, windowWidth, 0);
+        }
+
+        function getDockedWindowX(side, width) {
+            var layoutState = getMermaidLayoutState();
+            var viewportWidth = getMermaidViewportWidth();
+
+            if (side === 'right') {
+                return Math.max(layoutState.safeInsetLeft, viewportWidth - layoutState.safeInsetRight - width);
+            }
+
+            return layoutState.safeInsetLeft;
+        }
+
+        function relayoutManagedWindow(windowInstance, dockTarget) {
+            if (windowInstance == null || dockTarget == null || windowInstance.div == null) {
+                return;
+            }
+
+            var fallbackWidth = dockTarget === 'right' ? 240 : 212;
+            var width = getManagedWindowWidth(windowInstance, fallbackWidth);
+
+            oldSetLoc.apply(windowInstance, [getDockedWindowX(dockTarget, width), dockedToolbarTop]);
+            applyDockedWindowState(windowInstance, dockTarget);
         }
 
         function getManagedPanelRole(windowInstance) {
@@ -76,6 +164,7 @@ window.ICONSEARCH_PATH = null;
                 return;
             }
 
+            var layoutState = getMermaidLayoutState();
             var reserveLeft = 0;
             var reserveRight = 0;
             var shapesWindow = editorUi.sidebarWindow != null ? editorUi.sidebarWindow.window : null;
@@ -88,7 +177,7 @@ window.ICONSEARCH_PATH = null;
                 getDockTarget(shapesWindow) === 'left' &&
                 shapesWindow.isVisible()
             ) {
-                reserveLeft = (shapesWindow.div.offsetWidth || shapesWindow.div._mermaidExpandedWidth || 212) + dockedRailWidth;
+                reserveLeft = layoutState.safeInsetLeft + getManagedWindowWidth(shapesWindow, 212) + layoutState.railWidth;
             }
 
             if (
@@ -98,8 +187,8 @@ window.ICONSEARCH_PATH = null;
                 getDockTarget(formatWindow) === 'right'
             ) {
                 reserveRight = formatWindow.isVisible()
-                    ? (formatWindow.div.offsetWidth || formatWindow.div._mermaidExpandedWidth || 240) + dockedRailWidth
-                    : collapsedRailInset + dockedRailWidth;
+                    ? layoutState.safeInsetRight + getManagedWindowWidth(formatWindow, 240) + layoutState.railWidth
+                    : layoutState.safeInsetRight + layoutState.railWidth;
             }
 
             var nextMarginLeft = reserveLeft > 0 ? reserveLeft + 'px' : '';
@@ -134,6 +223,9 @@ window.ICONSEARCH_PATH = null;
 
             var rail = windowInstance.div._mermaidToggleRail;
             var isVisible = windowInstance.isVisible();
+            var layoutState = getMermaidLayoutState();
+            var railWidth = layoutState.railWidth;
+            var panelWidth = getManagedWindowWidth(windowInstance, dockTarget === 'right' ? 240 : 212);
 
             if (dockTarget == null) {
                 rail.style.display = 'none';
@@ -143,20 +235,26 @@ window.ICONSEARCH_PATH = null;
             rail.style.display = 'block';
             rail.dataset.role = getManagedPanelRole(windowInstance);
             rail.dataset.side = dockTarget;
+            rail.dataset.state = isVisible ? 'expanded' : 'collapsed';
+            rail.dataset.nested = (
+                (dockTarget === 'left' && layoutState.safeInsetLeft > 0) ||
+                (dockTarget === 'right' && layoutState.safeInsetRight > 0)
+            ) ? 'true' : 'false';
             rail.style.top = dockedToolbarTop + 'px';
             rail.style.height = Math.max(0, window.innerHeight - dockedToolbarTop) + 'px';
+            rail.style.width = railWidth + 'px';
 
             if (isVisible) {
                 rail.style.left = (
                     dockTarget === 'left'
-                        ? windowInstance.div.offsetLeft + windowInstance.div.offsetWidth
-                        : windowInstance.div.offsetLeft - dockedRailWidth
+                        ? getDockedWindowX('left', panelWidth) + panelWidth
+                        : getDockedWindowX('right', panelWidth) - railWidth
                 ) + 'px';
             } else {
                 rail.style.left = (
                     dockTarget === 'left'
-                        ? collapsedRailInset
-                        : window.innerWidth - collapsedRailInset - dockedRailWidth
+                        ? layoutState.safeInsetLeft
+                        : Math.max(layoutState.safeInsetLeft, getMermaidViewportWidth() - layoutState.safeInsetRight - railWidth)
                 ) + 'px';
             }
         }
@@ -274,6 +372,135 @@ window.ICONSEARCH_PATH = null;
             updateEditorUiLayout(windowInstance._mermaidEditorUi || null);
         }
 
+        function refreshMermaidDockLayout(editorUi) {
+            if (editorUi == null) {
+                return;
+            }
+
+            var shapesWindow = editorUi.sidebarWindow != null ? editorUi.sidebarWindow.window : null;
+            var formatWindow = editorUi.formatWindow != null ? editorUi.formatWindow.window : null;
+
+            if (shapesWindow != null && getDockTarget(shapesWindow) != null) {
+                relayoutManagedWindow(shapesWindow, getDockTarget(shapesWindow));
+            }
+
+            if (formatWindow != null && getDockTarget(formatWindow) != null) {
+                relayoutManagedWindow(formatWindow, getDockTarget(formatWindow));
+            }
+
+            updateEditorUiLayout(editorUi);
+        }
+
+        var mermaidDockLayoutRefreshFrame = null;
+
+        function scheduleMermaidDockLayoutRefresh() {
+            if (mermaidDockLayoutRefreshFrame != null) {
+                return;
+            }
+
+            mermaidDockLayoutRefreshFrame = window.requestAnimationFrame(function() {
+                mermaidDockLayoutRefreshFrame = null;
+                refreshMermaidDockLayout(window.__MERMAID_ACTIVE_EDITOR_UI__ || null);
+            });
+        }
+
+        function parseMermaidLayoutMessage(rawValue) {
+            if (rawValue == null) {
+                return null;
+            }
+
+            var parsedValue = rawValue;
+
+            if (typeof rawValue === 'string') {
+                if (rawValue.charAt(0) !== '{') {
+                    return null;
+                }
+
+                try {
+                    parsedValue = JSON.parse(rawValue);
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            if (parsedValue == null || typeof parsedValue !== 'object' || parsedValue.action !== 'mermaidLayout') {
+                return null;
+            }
+
+            return parsedValue;
+        }
+
+        function parseMermaidCommandMessage(rawValue) {
+            if (rawValue == null) {
+                return null;
+            }
+
+            var parsedValue = rawValue;
+
+            if (typeof rawValue === 'string') {
+                if (rawValue.charAt(0) !== '{') {
+                    return null;
+                }
+
+                try {
+                    parsedValue = JSON.parse(rawValue);
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            if (parsedValue == null || typeof parsedValue !== 'object' || parsedValue.action !== 'mermaidCommand') {
+                return null;
+            }
+
+            return parsedValue;
+        }
+
+        function executeMermaidCommand(editorUi, command) {
+            if (editorUi == null || editorUi.actions == null) {
+                return;
+            }
+
+            var action = null;
+
+            if (command === 'zoomIn') {
+                action = editorUi.actions.get('zoomIn');
+            } else if (command === 'zoomOut') {
+                action = editorUi.actions.get('zoomOut');
+            } else if (command === 'fit') {
+                action = editorUi.actions.get('smartFit');
+            }
+
+            if (action != null && typeof action.funct === 'function') {
+                action.funct();
+            }
+        }
+
+        applyMermaidLayoutState(defaultLayoutState);
+
+        window.addEventListener('message', function(event) {
+            var layoutMessage = parseMermaidLayoutMessage(event.data);
+
+            if (layoutMessage == null) {
+                return;
+            }
+
+            applyMermaidLayoutState(layoutMessage);
+            scheduleMermaidDockLayoutRefresh();
+        });
+
+        window.addEventListener('message', function(event) {
+            var commandMessage = parseMermaidCommandMessage(event.data);
+
+            if (commandMessage == null) {
+                return;
+            }
+
+            executeMermaidCommand(window.__MERMAID_ACTIVE_EDITOR_UI__ || null, commandMessage.command);
+        });
+
+        window.addEventListener('resize', scheduleMermaidDockLayoutRefresh);
+
         mxWindow.prototype.setLocation = function(x, y) {
             // Is this a panel window? We don't dock dialogs or context menus.
             var isDockable = this.title != null && getManagedPanelRole(this) != null;
@@ -283,6 +510,8 @@ window.ICONSEARCH_PATH = null;
 
             // 2. Magnetic Docking and Collapse to sides
             if (isDockable) {
+                var layoutState = getMermaidLayoutState();
+
                 // Initialize collapse state tracking AND the custom UI collapse button
                 if (!this.div._mermaidToggleInit) {
                     this.div._mermaidToggleInit = true;
@@ -298,7 +527,7 @@ window.ICONSEARCH_PATH = null;
                 }
 
                 var snapThreshold = 30;
-                var edgeRight = window.innerWidth;
+                var edgeRight = getMermaidViewportWidth() - layoutState.safeInsetRight;
                 var width = this.div._mermaidExpandedWidth;
                 
                 var dockTarget = null;
@@ -306,21 +535,23 @@ window.ICONSEARCH_PATH = null;
                 
                 if (this.div._mermaidInitialDockPending) {
                     dockTarget = panelRole === 'format' ? 'right' : 'left';
-                    x = dockTarget === 'right' ? edgeRight - width : 0;
-                    y = 44;
+                    x = getDockedWindowX(dockTarget, width);
+                    y = dockedToolbarTop;
                     this.div._mermaidInitialDockPending = false;
                     this.div._mermaidDidInitialDock = true;
-                } else if (x < snapThreshold) {
-                    x = 0;
+                } else if (x < layoutState.safeInsetLeft + snapThreshold) {
+                    x = getDockedWindowX('left', width);
                     dockTarget = 'left';
                 } else if (x + width > edgeRight - snapThreshold) {
-                    x = edgeRight - width;
+                    x = getDockedWindowX('right', width);
                     dockTarget = 'right';
                 }
 
                 if (dockTarget) {
-                    y = 44; // Always snap to the top below the toolbar when docking
+                    y = dockedToolbarTop; // Always snap to the top below the toolbar when docking
+                    oldSetLoc.apply(this, [x, y]);
                     applyDockedWindowState(this, dockTarget);
+                    return;
                 } else {
                     applyDockedWindowState(this, null);
                 }
@@ -337,7 +568,7 @@ window.ICONSEARCH_PATH = null;
                     this.div._mermaidInitialDockPending = true;
                     this.setLocation(this.getX(), this.getY());
                 } else {
-                    applyDockedWindowState(this, getDockTarget(this));
+                    relayoutManagedWindow(this, getDockTarget(this));
                 }
             }
         };
@@ -400,6 +631,7 @@ window.ICONSEARCH_PATH = null;
 
             if (this.window != null) {
                 this.window._mermaidEditorUi = editorUi;
+                window.__MERMAID_ACTIVE_EDITOR_UI__ = editorUi;
             }
         };
 

@@ -7344,14 +7344,19 @@ EditorUi.prototype.addShapePicker = function(elt, vertical)
 EditorUi.prototype.createZoomInput = function(readOnly)
 {
 	var zoomInput = document.createElement('input');
-	zoomInput.className = 'geButton geZoomInput';
+	zoomInput.className = 'geButton geZoomInput geZoomTrigger';
 	zoomInput.style.backgroundImage = 'url(' + Editor.thinExpandImage + ')';
 	zoomInput.setAttribute('type', 'text')
 	zoomInput.setAttribute('value', '100%')
+	zoomInput.setAttribute('inputmode', 'numeric');
+	zoomInput.setAttribute('autocomplete', 'off');
+	zoomInput.setAttribute('spellcheck', 'false');
+	zoomInput.setAttribute('aria-haspopup', 'menu');
 	var zoomMenu = this.menus.get('viewZoom');
 	
 	this.dependsOnLanguage(mxUtils.bind(this, function()
 	{
+		zoomInput.setAttribute('aria-label', mxResources.get('zoom'));
 		zoomInput.setAttribute('title',
 			mxResources.get('zoom') +
 				' (Alt+Mousewheel)');

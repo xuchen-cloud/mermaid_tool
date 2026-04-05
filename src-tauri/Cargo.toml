@@ -23,6 +23,7 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.10.3", features = [] }
 tauri-plugin-log = "2"
+tauri-plugin-single-instance = "2.4.1"
 rfd = "0.15"
 arboard = "3.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

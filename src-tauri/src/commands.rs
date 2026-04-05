@@ -6,6 +6,9 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::State;
+
+use crate::{WindowRoutingState, WindowWorkspaceContext};
 
 const DEFAULT_MERMAID_FILE_CONTENT: &str = "flowchart TD\n";
 const DEFAULT_DRAWIO_FILE_CONTENT: &str = include_str!("../../assets/blank.drawio");
@@ -108,6 +111,34 @@ pub struct OpenTextFileOptions {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RegisterWindowWorkspaceContextOptions {
+    pub window_label: String,
+    pub workspace_root: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub active_file_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnregisterWindowContextOptions {
+    pub window_label: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumePendingExternalOpenOptions {
+    pub window_label: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyFileIntoWorkspaceOptions {
+    pub source_path: String,
+    pub workspace_root: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SaveBinaryFileOptions {
     pub default_path: Option<String>,
     pub filters: Option<Vec<FileFilter>>,
@@ -179,6 +210,14 @@ pub struct OpenTextFileResult {
     pub canceled: bool,
     pub file_path: Option<String>,
     pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingExternalOpenPayload {
+    pub source_path: String,
+    pub file_type: String,
+    pub source: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -492,6 +531,77 @@ pub fn open_text_file(options: OpenTextFileOptions) -> Result<OpenTextFileResult
         canceled: false,
         file_path: Some(path_to_string(&file_path)),
         text: Some(text),
+    })
+}
+
+#[tauri::command]
+pub fn register_window_workspace_context(
+    options: RegisterWindowWorkspaceContextOptions,
+    state: State<'_, WindowRoutingState>,
+) -> Result<bool, String> {
+    state.register_context(
+        options.window_label,
+        WindowWorkspaceContext {
+            workspace_root: options.workspace_root.map(|path| path.replace('\\', "/")),
+            open_tabs: options
+                .open_tabs
+                .into_iter()
+                .map(|path| path.replace('\\', "/"))
+                .collect(),
+            active_file_path: options.active_file_path.map(|path| path.replace('\\', "/")),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn unregister_window_context(
+    options: UnregisterWindowContextOptions,
+    state: State<'_, WindowRoutingState>,
+) -> Result<bool, String> {
+    state.unregister_context(&options.window_label);
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn consume_pending_external_open(
+    options: ConsumePendingExternalOpenOptions,
+    state: State<'_, WindowRoutingState>,
+) -> Result<Option<PendingExternalOpenPayload>, String> {
+    Ok(state.consume_pending_external_open(&options.window_label))
+}
+
+#[tauri::command]
+pub fn copy_file_into_workspace(
+    options: CopyFileIntoWorkspaceOptions,
+) -> Result<BasicPathResult, String> {
+    let source_path = PathBuf::from(&options.source_path);
+    let source_metadata = fs::metadata(&source_path).map_err(error_to_string)?;
+    if !source_metadata.is_file() {
+        return Err("Source path is not a file.".into());
+    }
+
+    let workspace_root = PathBuf::from(&options.workspace_root);
+    let workspace_metadata = fs::metadata(&workspace_root).map_err(error_to_string)?;
+    if !workspace_metadata.is_dir() {
+        return Err("Workspace root is not a directory.".into());
+    }
+
+    let file_type = resolve_workspace_file_type_from_path(&source_path)
+        .ok_or_else(|| "Unsupported file type for workspace copy.".to_string())?;
+    let base_name = source_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Unable to resolve source file name.".to_string())?;
+    let extension = workspace_file_extension(file_type);
+    let next_file_name = resolve_available_file_name(&workspace_root, base_name, extension)?;
+    let target_path = workspace_root.join(next_file_name);
+
+    fs::copy(&source_path, &target_path).map_err(error_to_string)?;
+    Ok(BasicPathResult {
+        path: path_to_string(&target_path),
     })
 }
 
@@ -1113,5 +1223,29 @@ mod tests {
         assert!(!source_file.exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_file_into_workspace_preserves_extension_and_avoids_collisions() {
+        let source_root = temp_workspace("copy-source");
+        let target_root = temp_workspace("copy-target");
+        let source_file = source_root.join("system.drawio");
+        fs::write(&source_file, DEFAULT_DRAWIO_FILE_CONTENT).unwrap();
+        fs::write(target_root.join("system.drawio"), DEFAULT_DRAWIO_FILE_CONTENT).unwrap();
+
+        let result = copy_file_into_workspace(CopyFileIntoWorkspaceOptions {
+            source_path: path_to_string(&source_file),
+            workspace_root: path_to_string(&target_root),
+        })
+        .unwrap();
+
+        assert!(result.path.ends_with("system 2.drawio"));
+        assert_eq!(
+            fs::read_to_string(&result.path).unwrap(),
+            DEFAULT_DRAWIO_FILE_CONTENT
+        );
+
+        fs::remove_dir_all(source_root).unwrap();
+        fs::remove_dir_all(target_root).unwrap();
     }
 }
