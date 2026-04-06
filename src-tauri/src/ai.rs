@@ -5,7 +5,7 @@ use aes_gcm_siv::{
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,9 +24,11 @@ mod builtins;
 mod capability;
 mod execution;
 mod prompt_builder;
+mod session_store;
 mod skills;
 
 pub(crate) use execution::AiExecutionPlanState;
+pub(crate) use session_store::AiConversationStoreState;
 
 use builtins::builtin_shape_library_packs;
 use capability::{
@@ -36,6 +38,17 @@ use capability::{
 };
 use execution::{find_execution_plan, resolve_execution_plan};
 use prompt_builder::{compile_system_prompt, compile_user_prompt};
+use session_store::{
+    ai_assets_dir, archive_conversation, create_artifact_version, create_conversation,
+    create_run, delete_attachment, finalize_run, get_conversation_detail,
+    get_conversation_summary, get_message, get_run, insert_attachment, insert_message,
+    list_attachments_for_message, list_conversations, list_versions, mark_version_applied,
+    open_connection, rename_conversation, set_conversation_active,
+    set_run_assistant_message, AiArtifactVersion, AiAttachmentRecord,
+    AiConversationDetail, AiConversationMessage, AiConversationSummary,
+    AiRunRecord, CreateArtifactVersionOptions, CreateConversationOptions, CreateMessageOptions,
+    CreateRunOptions, FinalizeRunOptions, InsertAttachmentOptions,
+};
 use skills::{
     import_skill_package as import_local_ai_skill_package, list_skill_descriptors,
     remove_skill as remove_local_ai_skill, set_skill_enabled as set_local_ai_skill_enabled,
@@ -50,6 +63,7 @@ const AI_REQUEST_TIMEOUT_SECS: u64 = 90;
 const AI_STREAM_REQUEST_TIMEOUT_SECS: u64 = 300;
 const AI_URL_FETCH_TIMEOUT_SECS: u64 = 15;
 const AI_STREAM_EVENT_NAME: &str = "ai://generate-chunk";
+const AI_CONVERSATION_EVENT_NAME: &str = "ai://conversation-event";
 const AI_INPUT_SOURCE_CHAR_LIMIT: usize = 150_000;
 const LEGACY_DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Mermaid code for desktop diagram authoring.\nReturn Mermaid source code only.\nDo not use markdown fences.\nDo not add explanations.\nPrefer flowchart TD unless the user clearly describes actors, messages, or lifelines that fit sequenceDiagram.\nUse ASCII node ids and keep labels human-readable.\nIf existing Mermaid is provided, preserve unchanged structure where possible and return the full updated Mermaid document.";
 const DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Mermaid code for desktop diagram authoring.\nReturn one complete Mermaid document only.\nDo not use markdown fences.\nDo not add explanations.\nChoose the diagram type that best matches the request: prefer flowchart TD for processes and architectures, sequenceDiagram for actors and messages, classDiagram for classes, erDiagram for entities, and stateDiagram-v2 for lifecycle or state flows.\nPrefer simple, broadly supported Mermaid syntax unless the user explicitly requests a specific advanced feature.\nFor flowchart nodes, do not use HTML tags like <br/> in labels. If a label contains parentheses or dense punctuation, use a quoted label such as A[\"Start (details)\"].\nUse stable ASCII node ids and keep labels human-readable.\nIf existing Mermaid is provided, treat it as the source of truth, preserve unaffected structure where possible, and return the full updated Mermaid document.";
@@ -196,6 +210,12 @@ pub(crate) struct AiInputCacheState {
     entries: Mutex<HashMap<String, CachedAiInputSource>>,
 }
 
+#[derive(Default)]
+pub(crate) struct AiConversationRuntimeState {
+    next_event_sequence: AtomicU64,
+    cancelled_runs: Mutex<HashSet<String>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateAiMermaidOptions {
@@ -260,6 +280,132 @@ pub struct GenerateAiMindmapOptions {
 pub struct GenerateAiMindmapResult {
     mindmap_markdown: String,
     model: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiConversationsOptions {
+    file_path: String,
+    tool: capability::AiTool,
+    include_archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAiConversationOptions {
+    file_path: String,
+    document_kind: String,
+    tool: capability::AiTool,
+    title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetActiveAiConversationOptions {
+    conversation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameAiConversationOptions {
+    conversation_id: String,
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAiConversationOptions {
+    conversation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAiConversationOptions {
+    conversation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendAiMessageOptions {
+    conversation_id: String,
+    role: Option<String>,
+    text: String,
+    input_source_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAiRunOptions {
+    conversation_id: String,
+    user_message_id: String,
+    merge_mode: Option<bool>,
+    current_content: Option<String>,
+    previous_content: Option<String>,
+    validation_error: Option<String>,
+    shell_mode: Option<String>,
+    execution_plan_id: Option<String>,
+    execution_snapshot_hash: Option<String>,
+    execution_stage: Option<capability::AiExecutionStage>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelAiRunOptions {
+    run_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeAiArtifactOptions {
+    conversation_id: String,
+    run_id: String,
+    content: String,
+    canonical_content: Option<String>,
+    valid: bool,
+    validation_error: Option<String>,
+    apply: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiVersionsOptions {
+    conversation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreAiVersionOptions {
+    version_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAiAttachmentOptions {
+    attachment_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreAiVersionResult {
+    version: AiArtifactVersion,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiConversationEvent {
+    conversation_id: String,
+    run_id: String,
+    sequence: u64,
+    created_at: i64,
+    event_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -332,6 +478,184 @@ pub fn release_ai_input_sources(
         }
     }
 
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn list_ai_conversations(
+    app: AppHandle,
+    options: ListAiConversationsOptions,
+) -> Result<Vec<AiConversationSummary>, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    list_conversations(
+        &connection,
+        options.file_path.trim(),
+        &options.tool,
+        options.include_archived.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn create_ai_conversation(
+    app: AppHandle,
+    options: CreateAiConversationOptions,
+) -> Result<AiConversationSummary, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    create_conversation(
+        &connection,
+        &state,
+        CreateConversationOptions {
+            title: options.title.as_deref().unwrap_or(""),
+            tool: &options.tool,
+            document_kind: options.document_kind.trim(),
+            file_path: options.file_path.trim(),
+        },
+    )
+}
+
+#[tauri::command]
+pub fn set_ai_conversation_active(
+    app: AppHandle,
+    options: SetActiveAiConversationOptions,
+) -> Result<AiConversationSummary, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    set_conversation_active(&connection, options.conversation_id.trim())
+}
+
+#[tauri::command]
+pub fn rename_ai_conversation(
+    app: AppHandle,
+    options: RenameAiConversationOptions,
+) -> Result<AiConversationSummary, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    rename_conversation(&connection, options.conversation_id.trim(), options.title.trim())
+}
+
+#[tauri::command]
+pub fn archive_ai_conversation(
+    app: AppHandle,
+    options: ArchiveAiConversationOptions,
+) -> Result<AiConversationSummary, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    archive_conversation(&connection, options.conversation_id.trim())
+}
+
+#[tauri::command]
+pub fn get_ai_conversation(
+    app: AppHandle,
+    options: GetAiConversationOptions,
+) -> Result<AiConversationDetail, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    get_conversation_detail(&connection, options.conversation_id.trim())
+}
+
+#[tauri::command]
+pub fn append_ai_message(
+    app: AppHandle,
+    options: AppendAiMessageOptions,
+) -> Result<AiConversationMessage, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    let role = options.role.as_deref().unwrap_or("user").trim().to_string();
+    let message = insert_message(
+        &connection,
+        &state,
+        CreateMessageOptions {
+            conversation_id: options.conversation_id.trim(),
+            run_id: None,
+            role: &role,
+            text: options.text.trim(),
+            reasoning: "",
+            error: "",
+        },
+    )?;
+    persist_message_input_sources(
+        &app,
+        &connection,
+        &state,
+        &message.id,
+        options.input_source_ids.as_deref(),
+    )?;
+    get_message(&connection, &message.id)
+}
+
+#[tauri::command]
+pub async fn start_ai_run(
+    app: AppHandle,
+    options: StartAiRunOptions,
+) -> Result<AiRunRecord, String> {
+    start_ai_conversation_run(app, options).await
+}
+
+#[tauri::command]
+pub fn cancel_ai_run(
+    app: AppHandle,
+    options: CancelAiRunOptions,
+) -> Result<bool, String> {
+    let runtime_state = app.state::<AiConversationRuntimeState>();
+    request_run_cancellation(&runtime_state, options.run_id.trim())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn finalize_ai_artifact(
+    app: AppHandle,
+    options: FinalizeAiArtifactOptions,
+) -> Result<AiArtifactVersion, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    finalize_ai_artifact_record(&connection, &state, &options)
+}
+
+#[tauri::command]
+pub fn list_ai_versions(
+    app: AppHandle,
+    options: ListAiVersionsOptions,
+) -> Result<Vec<AiArtifactVersion>, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    list_versions(&connection, options.conversation_id.trim())
+}
+
+#[tauri::command]
+pub fn restore_ai_version(
+    app: AppHandle,
+    options: RestoreAiVersionOptions,
+) -> Result<RestoreAiVersionResult, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    let version = mark_version_applied(&connection, options.version_id.trim())?;
+    insert_message(
+        &connection,
+        &state,
+        CreateMessageOptions {
+            conversation_id: &version.conversation_id,
+            run_id: version.run_id.as_deref(),
+            role: "system",
+            text: &format!("based_on_version {} restored", version.id),
+            reasoning: "",
+            error: "",
+        },
+    )?;
+    Ok(RestoreAiVersionResult { version })
+}
+
+#[tauri::command]
+pub fn delete_ai_attachment(
+    app: AppHandle,
+    options: DeleteAiAttachmentOptions,
+) -> Result<bool, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    if let Some(record) = delete_attachment(&connection, options.attachment_id.trim())? {
+        let _ = fs::remove_file(record.file_path);
+    }
     Ok(true)
 }
 
@@ -1826,6 +2150,1144 @@ async fn send_ai_request_stream_fallback(
         format!("Failed to parse AI fallback response JSON: {error}")
     })?;
     extract_response_content(&response_json)
+}
+
+#[derive(Debug)]
+struct ConversationStreamFailure {
+    message: String,
+    reasoning_output: String,
+    partial_output: String,
+    cancelled: bool,
+}
+
+fn request_run_cancellation(
+    state: &AiConversationRuntimeState,
+    run_id: &str,
+) -> Result<(), String> {
+    let mut cancelled_runs = state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "AI run cancellation lock failed.".to_string())?;
+    cancelled_runs.insert(run_id.to_string());
+    Ok(())
+}
+
+fn clear_run_cancellation(
+    state: &AiConversationRuntimeState,
+    run_id: &str,
+) -> Result<(), String> {
+    let mut cancelled_runs = state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "AI run cancellation lock failed.".to_string())?;
+    cancelled_runs.remove(run_id);
+    Ok(())
+}
+
+fn is_run_cancelled(
+    state: &AiConversationRuntimeState,
+    run_id: &str,
+) -> Result<bool, String> {
+    let cancelled_runs = state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "AI run cancellation lock failed.".to_string())?;
+    Ok(cancelled_runs.contains(run_id))
+}
+
+fn emit_ai_conversation_event(
+    app: &AppHandle,
+    state: &AiConversationRuntimeState,
+    conversation_id: &str,
+    run_id: &str,
+    event_type: &str,
+    text: Option<&str>,
+    error: Option<&str>,
+    artifact: Option<&str>,
+    status: Option<&str>,
+) -> Result<(), String> {
+    let sequence = state.next_event_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+    app.emit(
+        AI_CONVERSATION_EVENT_NAME,
+        AiConversationEvent {
+            conversation_id: conversation_id.to_string(),
+            run_id: run_id.to_string(),
+            sequence,
+            created_at: current_timestamp_ms(),
+            event_type: event_type.to_string(),
+            text: text.map(str::to_string).filter(|value| !value.is_empty()),
+            error: error.map(str::to_string).filter(|value| !value.is_empty()),
+            artifact: artifact.map(str::to_string).filter(|value| !value.is_empty()),
+            status: status.map(str::to_string).filter(|value| !value.is_empty()),
+        },
+    )
+    .map_err(|error| format!("Failed to emit AI conversation event: {error}"))
+}
+
+fn current_timestamp_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn normalize_shell_mode(value: Option<&str>) -> String {
+    match value.unwrap_or("").trim() {
+        "copilot" => "copilot".to_string(),
+        _ => "floating".to_string(),
+    }
+}
+
+fn parse_ai_tool(value: &str) -> Result<capability::AiTool, String> {
+    match value.trim() {
+        "mermaid" => Ok(capability::AiTool::Mermaid),
+        "drawio" => Ok(capability::AiTool::Drawio),
+        "mindmap" => Ok(capability::AiTool::Mindmap),
+        other => Err(format!("Unsupported AI tool \"{other}\".")),
+    }
+}
+
+fn sanitize_ai_content_for_tool(tool: &capability::AiTool, content: &str) -> String {
+    match tool {
+        capability::AiTool::Mermaid => sanitize_ai_response_text(content),
+        capability::AiTool::Drawio => sanitize_ai_drawio_response_text(content),
+        capability::AiTool::Mindmap => sanitize_ai_mindmap_response_text(content),
+    }
+}
+
+fn build_prompt_snapshot_value(
+    tool: &capability::AiTool,
+    settings: &AiSettingsFile,
+) -> Value {
+    match tool {
+        capability::AiTool::Mermaid => json!({
+            "tool": tool.as_str(),
+            "systemPromptTemplate": settings.system_prompt_template,
+            "userPromptTemplate": settings.user_prompt_template,
+        }),
+        capability::AiTool::Drawio => json!({
+            "tool": tool.as_str(),
+            "systemPromptTemplate": settings.drawio_system_prompt_template,
+            "userPromptTemplate": settings.drawio_user_prompt_template,
+        }),
+        capability::AiTool::Mindmap => json!({
+            "tool": tool.as_str(),
+            "systemPromptTemplate": settings.mindmap_system_prompt_template,
+            "userPromptTemplate": settings.mindmap_user_prompt_template,
+        }),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    let hash = digest.finalize();
+    hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+}
+
+fn infer_attachment_extension(kind: &str, mime_type: &str) -> &'static str {
+    if kind == "image" {
+        if mime_type.contains("jpeg") || mime_type.contains("jpg") {
+            return "jpg";
+        }
+        if mime_type.contains("webp") {
+            return "webp";
+        }
+        if mime_type.contains("gif") {
+            return "gif";
+        }
+        return "png";
+    }
+
+    if mime_type.contains("markdown") {
+        return "md";
+    }
+    if mime_type.contains("json") {
+        return "json";
+    }
+    if mime_type.contains("xml") {
+        return "xml";
+    }
+    if mime_type.contains("csv") {
+        return "csv";
+    }
+    if mime_type.contains("yaml") || mime_type.contains("yml") {
+        return "yml";
+    }
+    "txt"
+}
+
+fn decode_data_url_bytes(data_url: &str) -> Result<(String, Vec<u8>), String> {
+    let Some(data_prefix) = data_url.strip_prefix("data:") else {
+        return Err("Image attachment data URL is missing the data: prefix.".into());
+    };
+    let Some((metadata, payload)) = data_prefix.split_once(",") else {
+        return Err("Image attachment data URL is malformed.".into());
+    };
+    let mime_type = metadata
+        .split(';')
+        .next()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("image/png")
+        .to_string();
+    if !metadata.contains(";base64") {
+        return Err("Image attachment data URL must be base64 encoded.".into());
+    }
+    let bytes = BASE64_STANDARD
+        .decode(payload.trim())
+        .map_err(|error| format!("Failed to decode image attachment data URL: {error}"))?;
+    Ok((mime_type, bytes))
+}
+
+fn build_data_url(mime_type: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{};base64,{}",
+        mime_type.trim(),
+        BASE64_STANDARD.encode(bytes)
+    )
+}
+
+fn describe_attachment_kind(kind: &str) -> &str {
+    match kind {
+        "image" => "Image",
+        "pdf" => "PDF",
+        "url" => "URL",
+        _ => "Text",
+    }
+}
+
+fn persist_message_input_sources(
+    app: &AppHandle,
+    connection: &rusqlite::Connection,
+    state: &AiConversationStoreState,
+    message_id: &str,
+    input_source_ids: Option<&[String]>,
+) -> Result<Vec<AiAttachmentRecord>, String> {
+    let sources = resolve_cached_input_sources(app, input_source_ids)?;
+    let assets_dir = ai_assets_dir(app)?;
+    let mut attachments = Vec::new();
+
+    for source in sources {
+        match source {
+            CachedAiInputSource::Text(text_source) => {
+                let bytes = text_source.text.as_bytes().to_vec();
+                let sha256 = sha256_hex(&bytes);
+                let mime_type = text_source
+                    .summary
+                    .mime_type
+                    .clone()
+                    .unwrap_or_else(|| "text/plain".to_string());
+                let extension = infer_attachment_extension(
+                    match text_source.summary.kind {
+                        AiInputSourceKind::Pdf => "pdf",
+                        AiInputSourceKind::Url => "url",
+                        _ => "text",
+                    },
+                    &mime_type,
+                );
+                let asset_path = assets_dir.join(format!("{sha256}.{extension}"));
+                if !asset_path.exists() {
+                    fs::write(&asset_path, bytes).map_err(|error| {
+                        format!("Failed to persist AI text attachment: {error}")
+                    })?;
+                }
+                let attachment = insert_attachment(
+                    connection,
+                    state,
+                    InsertAttachmentOptions {
+                        message_id,
+                        kind: match text_source.summary.kind {
+                            AiInputSourceKind::Pdf => "pdf",
+                            AiInputSourceKind::Url => "url",
+                            _ => "text",
+                        },
+                        name: text_source.summary.name.as_str(),
+                        mime_type: Some(mime_type.as_str()),
+                        source_uri: text_source.summary.source_uri.as_deref(),
+                        char_count: text_source.summary.char_count.map(|value| value as i64),
+                        sha256: &sha256,
+                        file_path: &asset_path.to_string_lossy(),
+                    },
+                )?;
+                attachments.push(attachment);
+            }
+            CachedAiInputSource::Image(image_source) => {
+                let (mime_type, bytes) = decode_data_url_bytes(&image_source.data_url)?;
+                let sha256 = sha256_hex(&bytes);
+                let extension = infer_attachment_extension("image", &mime_type);
+                let asset_path = assets_dir.join(format!("{sha256}.{extension}"));
+                if !asset_path.exists() {
+                    fs::write(&asset_path, bytes).map_err(|error| {
+                        format!("Failed to persist AI image attachment: {error}")
+                    })?;
+                }
+                let attachment = insert_attachment(
+                    connection,
+                    state,
+                    InsertAttachmentOptions {
+                        message_id,
+                        kind: "image",
+                        name: "Image attachment",
+                        mime_type: Some(mime_type.as_str()),
+                        source_uri: None,
+                        char_count: None,
+                        sha256: &sha256,
+                        file_path: &asset_path.to_string_lossy(),
+                    },
+                )?;
+                attachments.push(attachment);
+            }
+        }
+    }
+
+    Ok(attachments)
+}
+
+fn resolve_message_input_context(
+    _app: &AppHandle,
+    connection: &rusqlite::Connection,
+    model: &str,
+    message: &AiConversationMessage,
+    merge_mode: bool,
+) -> Result<ResolvedAiInputContext, String> {
+    let attachments = list_attachments_for_message(connection, &message.id)?;
+    let effective_prompt = build_effective_input_prompt(&message.text, merge_mode, !attachments.is_empty());
+    let mut text_sections = Vec::new();
+    let mut image_data_urls = Vec::new();
+
+    for (index, attachment) in attachments.iter().enumerate() {
+        if attachment.kind == "image" {
+            let bytes = fs::read(&attachment.file_path).map_err(|error| {
+                format!("Failed to read stored AI image attachment: {error}")
+            })?;
+            let mime_type = attachment
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| "image/png".to_string());
+            image_data_urls.push(build_data_url(&mime_type, &bytes));
+            continue;
+        }
+
+        let text = fs::read_to_string(&attachment.file_path).map_err(|error| {
+            format!("Failed to read stored AI text attachment: {error}")
+        })?;
+        let source_uri_line = attachment
+            .source_uri
+            .as_ref()
+            .map(|uri| format!("\nSource URI: {uri}"))
+            .unwrap_or_default();
+        text_sections.push(format!(
+            "[{}] {}: {}{}\n{}",
+            index + 1,
+            describe_attachment_kind(&attachment.kind),
+            attachment.name,
+            source_uri_line,
+            text
+        ));
+    }
+
+    if !image_data_urls.is_empty() && model_is_obviously_text_only(model) {
+        return Err(format!(
+            "Model \"{}\" does not appear to support image inputs. Choose a vision-capable model or remove the image source.",
+            model.trim()
+        ));
+    }
+
+    Ok(ResolvedAiInputContext {
+        prompt: effective_prompt,
+        text_context: if text_sections.is_empty() {
+            String::new()
+        } else {
+            format!("Input sources:\n{}\n", text_sections.join("\n\n"))
+        },
+        image_data_urls,
+    })
+}
+
+fn finalize_ai_artifact_record(
+    connection: &rusqlite::Connection,
+    state: &AiConversationStoreState,
+    options: &FinalizeAiArtifactOptions,
+) -> Result<AiArtifactVersion, String> {
+    let run = get_run(connection, options.run_id.trim())?;
+    if run.conversation_id != options.conversation_id.trim() {
+        return Err("AI artifact finalization target does not match the run conversation.".into());
+    }
+
+    let content = options.content.trim().to_string();
+    if content.is_empty() {
+        return Err("AI artifact content is empty.".into());
+    }
+    let canonical_content = options
+        .canonical_content
+        .as_deref()
+        .unwrap_or(content.as_str())
+        .trim()
+        .to_string();
+    let apply = options.apply.unwrap_or(false);
+    let validation_error = options.validation_error.as_deref().unwrap_or("").trim().to_string();
+
+    let assistant_message = insert_message(
+        connection,
+        state,
+        CreateMessageOptions {
+            conversation_id: options.conversation_id.trim(),
+            run_id: Some(options.run_id.trim()),
+            role: "assistant",
+            text: if options.valid {
+                canonical_content.as_str()
+            } else {
+                content.as_str()
+            },
+            reasoning: run.reasoning_output.as_str(),
+            error: validation_error.as_str(),
+        },
+    )?;
+    set_run_assistant_message(connection, options.run_id.trim(), &assistant_message.id)?;
+
+    let version = create_artifact_version(
+        connection,
+        state,
+        CreateArtifactVersionOptions {
+            conversation_id: options.conversation_id.trim(),
+            run_id: Some(options.run_id.trim()),
+            tool: run.tool.as_str(),
+            content: content.as_str(),
+            canonical_content: canonical_content.as_str(),
+            valid: options.valid,
+            validation_error: validation_error.as_str(),
+            applied: apply,
+        },
+    )?;
+
+    finalize_run(
+        connection,
+        FinalizeRunOptions {
+            run_id: options.run_id.trim().to_string(),
+            status: if options.valid {
+                "completed-success".to_string()
+            } else {
+                "completed-error".to_string()
+            },
+            partial_output: run.partial_output,
+            reasoning_output: run.reasoning_output,
+            artifact_candidate: if options.valid {
+                canonical_content
+            } else {
+                content
+            },
+            error: if options.valid {
+                String::new()
+            } else {
+                validation_error.clone()
+            },
+            validation_errors: if validation_error.is_empty() {
+                None
+            } else {
+                Some(json!({ "validationError": validation_error }))
+            },
+            artifact_applied: apply,
+            assistant_message_id: Some(assistant_message.id),
+        },
+    )?;
+
+    Ok(version)
+}
+
+async fn start_ai_conversation_run(
+    app: AppHandle,
+    options: StartAiRunOptions,
+) -> Result<AiRunRecord, String> {
+    let conversation_state = app.state::<AiConversationStoreState>();
+    let runtime_state = app.state::<AiConversationRuntimeState>();
+    let connection = open_connection(&app, &conversation_state)?;
+    let conversation = get_conversation_summary(&connection, options.conversation_id.trim())?;
+    let tool = parse_ai_tool(&conversation.tool)?;
+    let user_message = get_message(&connection, options.user_message_id.trim())?;
+
+    if user_message.conversation_id != conversation.id {
+        return Err("AI run user message does not belong to the selected conversation.".into());
+    }
+
+    let (settings, token, endpoint, endpoint_host) =
+        prepare_generate_ai_request(&app, "start_ai_run")?;
+    let merge_mode = options.merge_mode.unwrap_or(false);
+    let input_context =
+        resolve_message_input_context(&app, &connection, &settings.model, &user_message, merge_mode)?;
+    let execution_plan = resolve_optional_execution_plan(
+        &app,
+        options.execution_plan_id.as_deref(),
+        options.execution_snapshot_hash.as_deref(),
+    )?;
+    let prompt_snapshot = build_prompt_snapshot_value(&tool, &settings);
+    let request_meta = json!({
+        "mergeMode": merge_mode,
+        "shellMode": normalize_shell_mode(options.shell_mode.as_deref()),
+        "conversationId": conversation.id,
+        "userMessageId": user_message.id,
+        "filePath": conversation.file_path,
+        "documentKind": conversation.document_kind,
+        "validationError": options.validation_error.as_deref().unwrap_or(""),
+    });
+
+    let run = create_run(
+        &connection,
+        &conversation_state,
+        CreateRunOptions {
+            conversation_id: conversation.id.clone(),
+            user_message_id: Some(user_message.id.clone()),
+            tool: tool.clone(),
+            provider_host: endpoint_host.clone(),
+            model: settings.model.clone(),
+            stage: match options
+                .execution_stage
+                .clone()
+                .unwrap_or_default()
+            {
+                capability::AiExecutionStage::Repair => "repair".to_string(),
+                capability::AiExecutionStage::Generate => "generate".to_string(),
+            },
+            shell_mode: normalize_shell_mode(options.shell_mode.as_deref()),
+            status: "running".to_string(),
+            request_meta: Some(request_meta),
+            prompt_template_snapshot: Some(prompt_snapshot),
+            execution_plan_snapshot: execution_plan
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|error| format!("Failed to serialize AI execution plan snapshot: {error}"))?,
+            repair_attempted: matches!(
+                options.execution_stage,
+                Some(capability::AiExecutionStage::Repair)
+            ),
+        },
+    )?;
+
+    clear_run_cancellation(&runtime_state, &run.id)?;
+    emit_ai_conversation_event(
+        &app,
+        &runtime_state,
+        &conversation.id,
+        &run.id,
+        "run_started",
+        None,
+        None,
+        None,
+        Some("running"),
+    )?;
+
+    let stream_result = match tool {
+        capability::AiTool::Mermaid => {
+            let payload = build_generate_payload(
+                &app,
+                &settings,
+                &GenerateAiMermaidOptions {
+                    prompt: user_message.text.clone(),
+                    current_code: options.current_content.clone(),
+                    merge_mode: Some(merge_mode),
+                    previous_code: options.previous_content.clone(),
+                    validation_error: options.validation_error.clone(),
+                    input_source_ids: None,
+                    request_token: None,
+                    execution_plan_id: options.execution_plan_id.clone(),
+                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
+                    execution_stage: options.execution_stage.clone(),
+                },
+                &input_context,
+                execution_plan.as_ref(),
+                true,
+            )?;
+            send_ai_request_conversation_streaming(
+                &app,
+                &runtime_state,
+                &endpoint,
+                &token,
+                payload,
+                "start_ai_run.mermaid",
+                &endpoint_host,
+                &conversation.id,
+                &run.id,
+            )
+            .await
+        }
+        capability::AiTool::Drawio => {
+            let payload = build_drawio_generate_payload(
+                &app,
+                &settings,
+                &GenerateAiDrawioOptions {
+                    prompt: user_message.text.clone(),
+                    current_xml: options.current_content.clone(),
+                    merge_mode: Some(merge_mode),
+                    previous_xml: options.previous_content.clone(),
+                    validation_error: options.validation_error.clone(),
+                    input_source_ids: None,
+                    request_token: None,
+                    execution_plan_id: options.execution_plan_id.clone(),
+                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
+                    execution_stage: options.execution_stage.clone(),
+                },
+                &input_context,
+                execution_plan.as_ref(),
+                true,
+            )?;
+            send_ai_request_conversation_streaming(
+                &app,
+                &runtime_state,
+                &endpoint,
+                &token,
+                payload,
+                "start_ai_run.drawio",
+                &endpoint_host,
+                &conversation.id,
+                &run.id,
+            )
+            .await
+        }
+        capability::AiTool::Mindmap => {
+            let payload = build_mindmap_generate_payload(
+                &app,
+                &settings,
+                &GenerateAiMindmapOptions {
+                    prompt: user_message.text.clone(),
+                    current_markdown: options.current_content.clone(),
+                    merge_mode: Some(merge_mode),
+                    previous_markdown: options.previous_content.clone(),
+                    validation_error: options.validation_error.clone(),
+                    input_source_ids: None,
+                    request_token: None,
+                    execution_plan_id: options.execution_plan_id.clone(),
+                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
+                    execution_stage: options.execution_stage.clone(),
+                },
+                &input_context,
+                execution_plan.as_ref(),
+                true,
+            )?;
+            send_ai_request_conversation_streaming(
+                &app,
+                &runtime_state,
+                &endpoint,
+                &token,
+                payload,
+                "start_ai_run.mindmap",
+                &endpoint_host,
+                &conversation.id,
+                &run.id,
+            )
+            .await
+        }
+    };
+
+    let result = match stream_result {
+        Ok((reasoning_output, raw_content)) => {
+            let artifact_candidate = sanitize_ai_content_for_tool(&tool, &raw_content);
+            if artifact_candidate.trim().is_empty() {
+                let message = match tool {
+                    capability::AiTool::Mermaid => "AI response did not include Mermaid code.",
+                    capability::AiTool::Drawio => "AI response did not include draw.io XML.",
+                    capability::AiTool::Mindmap => "AI response did not include Mindmap Markdown.",
+                };
+                finalize_run(
+                    &connection,
+                    FinalizeRunOptions {
+                        run_id: run.id.clone(),
+                        status: "failed".to_string(),
+                        partial_output: raw_content.clone(),
+                        reasoning_output: reasoning_output.clone(),
+                        artifact_candidate: String::new(),
+                        error: message.to_string(),
+                        validation_errors: Some(json!({ "emptyResponse": true })),
+                        artifact_applied: false,
+                        assistant_message_id: None,
+                    },
+                )?;
+                emit_ai_conversation_event(
+                    &app,
+                    &runtime_state,
+                    &conversation.id,
+                    &run.id,
+                    "run_failed",
+                    Some(&raw_content),
+                    Some(message),
+                    None,
+                    Some("failed"),
+                )?;
+                Err(message.to_string())
+            } else {
+                let completed_run = finalize_run(
+                    &connection,
+                    FinalizeRunOptions {
+                        run_id: run.id.clone(),
+                        status: "completed".to_string(),
+                        partial_output: artifact_candidate.clone(),
+                        reasoning_output: reasoning_output.clone(),
+                        artifact_candidate: artifact_candidate.clone(),
+                        error: String::new(),
+                        validation_errors: None,
+                        artifact_applied: false,
+                        assistant_message_id: None,
+                    },
+                )?;
+                emit_ai_conversation_event(
+                    &app,
+                    &runtime_state,
+                    &conversation.id,
+                    &run.id,
+                    "artifact_candidate",
+                    None,
+                    None,
+                    Some(&artifact_candidate),
+                    Some("candidate"),
+                )?;
+                emit_ai_conversation_event(
+                    &app,
+                    &runtime_state,
+                    &conversation.id,
+                    &run.id,
+                    "run_completed",
+                    None,
+                    None,
+                    None,
+                    Some("completed"),
+                )?;
+                Ok(completed_run)
+            }
+        }
+        Err(failure) => {
+            let status = if failure.cancelled { "cancelled" } else { "failed" };
+            let finalized_run = finalize_run(
+                &connection,
+                FinalizeRunOptions {
+                    run_id: run.id.clone(),
+                    status: status.to_string(),
+                    partial_output: failure.partial_output.clone(),
+                    reasoning_output: failure.reasoning_output.clone(),
+                    artifact_candidate: String::new(),
+                    error: failure.message.clone(),
+                    validation_errors: if failure.message.trim().is_empty() {
+                        None
+                    } else {
+                        Some(json!({ "runtimeError": failure.message }))
+                    },
+                    artifact_applied: false,
+                    assistant_message_id: None,
+                },
+            )?;
+            emit_ai_conversation_event(
+                &app,
+                &runtime_state,
+                &conversation.id,
+                &run.id,
+                if failure.cancelled {
+                    "run_cancelled"
+                } else {
+                    "run_failed"
+                },
+                Some(&failure.partial_output),
+                Some(&failure.message),
+                None,
+                Some(status),
+            )?;
+            if failure.cancelled {
+                Ok(finalized_run)
+            } else {
+                Err(failure.message)
+            }
+        }
+    };
+
+    let _ = clear_run_cancellation(&runtime_state, &run.id);
+    result
+}
+
+fn finalize_conversation_sse_event(
+    app: &AppHandle,
+    state: &AiConversationRuntimeState,
+    conversation_id: &str,
+    run_id: &str,
+    event_lines: &mut Vec<String>,
+    reasoning_output: &mut String,
+    content_output: &mut String,
+) -> Result<bool, String> {
+    if event_lines.is_empty() {
+        return Ok(false);
+    }
+
+    let payload = event_lines.join("\n");
+    event_lines.clear();
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    if trimmed == "[DONE]" {
+        return Ok(true);
+    }
+
+    let value: Value = serde_json::from_str(trimmed)
+        .map_err(|error| format!("Failed to parse AI stream event JSON: {error}"))?;
+    for (kind, chunk) in extract_stream_delta_parts(&value) {
+        if chunk.is_empty() {
+            continue;
+        }
+
+        if kind == "content" {
+            content_output.push_str(&chunk);
+            emit_ai_conversation_event(
+                app,
+                state,
+                conversation_id,
+                run_id,
+                "delta_content",
+                Some(&chunk),
+                None,
+                None,
+                None,
+            )?;
+        } else {
+            reasoning_output.push_str(&chunk);
+            emit_ai_conversation_event(
+                app,
+                state,
+                conversation_id,
+                run_id,
+                "delta_reasoning",
+                Some(&chunk),
+                None,
+                None,
+                None,
+            )?;
+        }
+    }
+
+    Ok(false)
+}
+
+fn process_conversation_sse_lines(
+    app: &AppHandle,
+    state: &AiConversationRuntimeState,
+    conversation_id: &str,
+    run_id: &str,
+    line_buffer: &mut String,
+    event_lines: &mut Vec<String>,
+    reasoning_output: &mut String,
+    content_output: &mut String,
+) -> Result<bool, String> {
+    while let Some(newline_index) = line_buffer.find('\n') {
+        let mut line = line_buffer[..newline_index].to_string();
+        line_buffer.drain(..=newline_index);
+        if line.ends_with('\r') {
+            line.pop();
+        }
+
+        if line.is_empty() {
+            if finalize_conversation_sse_event(
+                app,
+                state,
+                conversation_id,
+                run_id,
+                event_lines,
+                reasoning_output,
+                content_output,
+            )? {
+                return Ok(true);
+            }
+            continue;
+        }
+
+        if line.starts_with(':') {
+            continue;
+        }
+
+        if let Some(data_line) = line.strip_prefix("data:") {
+            event_lines.push(data_line.trim_start().to_string());
+        }
+    }
+
+    Ok(false)
+}
+
+fn finalize_conversation_sse_buffers(
+    app: &AppHandle,
+    state: &AiConversationRuntimeState,
+    conversation_id: &str,
+    run_id: &str,
+    pending_utf8: &mut Vec<u8>,
+    line_buffer: &mut String,
+    event_lines: &mut Vec<String>,
+    reasoning_output: &mut String,
+    content_output: &mut String,
+) -> Result<bool, String> {
+    decode_stream_utf8(pending_utf8, line_buffer)?;
+    if !line_buffer.is_empty() {
+        let line = line_buffer.trim_end_matches('\r').to_string();
+        line_buffer.clear();
+        if !line.is_empty() {
+            if let Some(data_line) = line.strip_prefix("data:") {
+                event_lines.push(data_line.trim_start().to_string());
+            }
+        }
+    }
+
+    finalize_conversation_sse_event(
+        app,
+        state,
+        conversation_id,
+        run_id,
+        event_lines,
+        reasoning_output,
+        content_output,
+    )
+}
+
+async fn send_ai_request_conversation_streaming(
+    app: &AppHandle,
+    runtime_state: &AiConversationRuntimeState,
+    endpoint: &str,
+    token: &str,
+    payload: Value,
+    context: &str,
+    endpoint_host: &str,
+    conversation_id: &str,
+    run_id: &str,
+) -> Result<(String, String), ConversationStreamFailure> {
+    let client = ai_stream_http_client().map_err(|error| ConversationStreamFailure {
+        message: log_ai_error(&format!("{context}.client"), error),
+        reasoning_output: String::new(),
+        partial_output: String::new(),
+        cancelled: false,
+    })?;
+
+    let response = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|error| ConversationStreamFailure {
+            message: log_ai_error(
+                &format!("{context}.http"),
+                format!("AI request failed: {error}"),
+            ),
+            reasoning_output: String::new(),
+            partial_output: String::new(),
+            cancelled: false,
+        })?;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let transfer_encoding = response
+        .headers()
+        .get(reqwest::header::TRANSFER_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if !status.is_success() {
+        let body = response.text().await.map_err(|error| ConversationStreamFailure {
+            message: log_ai_error(
+                &format!("{context}.read_body"),
+                format!("Failed to read AI response: {error}"),
+            ),
+            reasoning_output: String::new(),
+            partial_output: String::new(),
+            cancelled: false,
+        })?;
+        return Err(ConversationStreamFailure {
+            message: log_ai_error(
+                &format!("{context}.http_status"),
+                extract_http_error_message(status, &body),
+            ),
+            reasoning_output: String::new(),
+            partial_output: String::new(),
+            cancelled: false,
+        });
+    }
+
+    if !content_type.contains("text/event-stream") {
+        let body = response.text().await.map_err(|error| ConversationStreamFailure {
+            message: log_ai_error(
+                &format!("{context}.read_body"),
+                format!("Failed to read AI response: {error}"),
+            ),
+            reasoning_output: String::new(),
+            partial_output: String::new(),
+            cancelled: false,
+        })?;
+        let response_json: Value =
+            serde_json::from_str(&body).map_err(|error| ConversationStreamFailure {
+                message: log_ai_error(
+                    &format!("{context}.parse_json"),
+                    format!("Failed to parse AI response JSON: {error}"),
+                ),
+                reasoning_output: String::new(),
+                partial_output: body.clone(),
+                cancelled: false,
+            })?;
+        let content =
+            extract_response_content(&response_json).map_err(|error| ConversationStreamFailure {
+                message: log_ai_error(&format!("{context}.extract_content"), error),
+                reasoning_output: String::new(),
+                partial_output: body,
+                cancelled: false,
+            })?;
+        emit_ai_conversation_event(
+            app,
+            runtime_state,
+            conversation_id,
+            run_id,
+            "delta_content",
+            Some(&content),
+            None,
+            None,
+            None,
+        )
+        .map_err(|error| ConversationStreamFailure {
+            message: error,
+            reasoning_output: String::new(),
+            partial_output: content.clone(),
+            cancelled: false,
+        })?;
+        return Ok((String::new(), content));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut pending_utf8 = Vec::new();
+    let mut line_buffer = String::new();
+    let mut event_lines = Vec::new();
+    let mut reasoning_output = String::new();
+    let mut content_output = String::new();
+    let mut done = false;
+    let mut stream_failure: Option<String> = None;
+
+    while let Some(next_chunk) = stream.next().await {
+        if is_run_cancelled(runtime_state, run_id).map_err(|error| ConversationStreamFailure {
+            message: error,
+            reasoning_output: reasoning_output.clone(),
+            partial_output: content_output.clone(),
+            cancelled: false,
+        })? {
+            return Err(ConversationStreamFailure {
+                message: "AI run was cancelled.".into(),
+                reasoning_output,
+                partial_output: content_output,
+                cancelled: true,
+            });
+        }
+
+        let chunk = match next_chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                stream_failure = Some(format!(
+                    "Failed to read AI stream chunk: {error} (host={endpoint_host}; content-type={content_type}; content-encoding={content_encoding}; transfer-encoding={transfer_encoding})"
+                ));
+                break;
+            }
+        };
+        pending_utf8.extend_from_slice(&chunk);
+        if let Err(error) = decode_stream_utf8(&mut pending_utf8, &mut line_buffer) {
+            stream_failure = Some(error);
+            break;
+        }
+
+        match process_conversation_sse_lines(
+            app,
+            runtime_state,
+            conversation_id,
+            run_id,
+            &mut line_buffer,
+            &mut event_lines,
+            &mut reasoning_output,
+            &mut content_output,
+        ) {
+            Ok(true) => {
+                done = true;
+                break;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                stream_failure = Some(error);
+                break;
+            }
+        }
+    }
+
+    if !done {
+        if let Err(error) = finalize_conversation_sse_buffers(
+            app,
+            runtime_state,
+            conversation_id,
+            run_id,
+            &mut pending_utf8,
+            &mut line_buffer,
+            &mut event_lines,
+            &mut reasoning_output,
+            &mut content_output,
+        ) {
+            if stream_failure.is_none() {
+                stream_failure = Some(error);
+            } else {
+                stream_failure = Some(format!(
+                    "{}; failed to finalize buffered SSE data: {}",
+                    stream_failure.unwrap_or_default(),
+                    error
+                ));
+            }
+        }
+    }
+
+    if let Some(error) = stream_failure {
+        match send_ai_request_stream_fallback(endpoint, token, &payload, context, endpoint_host).await
+        {
+            Ok(content) => {
+                emit_ai_conversation_event(
+                    app,
+                    runtime_state,
+                    conversation_id,
+                    run_id,
+                    "delta_content",
+                    Some(&content),
+                    None,
+                    None,
+                    None,
+                )
+                .map_err(|emit_error| ConversationStreamFailure {
+                    message: emit_error,
+                    reasoning_output: reasoning_output.clone(),
+                    partial_output: content.clone(),
+                    cancelled: false,
+                })?;
+                return Ok((reasoning_output, content));
+            }
+            Err(fallback_error) => {
+                return Err(ConversationStreamFailure {
+                    message: log_ai_error(
+                        &format!("{context}.stream_fallback"),
+                        format!(
+                            "Streaming failed and non-streaming fallback also failed. stream_error={error}; fallback_error={fallback_error}"
+                        ),
+                    ),
+                    reasoning_output,
+                    partial_output: content_output,
+                    cancelled: false,
+                });
+            }
+        }
+    }
+
+    Ok((reasoning_output, content_output))
 }
 
 fn normalize_base_url(value: &str) -> String {

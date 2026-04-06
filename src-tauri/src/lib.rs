@@ -138,6 +138,8 @@ pub fn run() {
             app.manage(WindowRoutingState::default());
             app.manage(ai::AiInputCacheState::default());
             app.manage(ai::AiExecutionPlanState::default());
+            app.manage(ai::AiConversationStoreState::default());
+            app.manage(ai::AiConversationRuntimeState::default());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -176,6 +178,19 @@ pub fn run() {
             ai::prepare_ai_binary_sources,
             ai::prepare_ai_url_source,
             ai::release_ai_input_sources,
+            ai::list_ai_conversations,
+            ai::create_ai_conversation,
+            ai::set_ai_conversation_active,
+            ai::rename_ai_conversation,
+            ai::archive_ai_conversation,
+            ai::get_ai_conversation,
+            ai::append_ai_message,
+            ai::start_ai_run,
+            ai::cancel_ai_run,
+            ai::finalize_ai_artifact,
+            ai::list_ai_versions,
+            ai::restore_ai_version,
+            ai::delete_ai_attachment,
             ai::list_ai_shape_library_packs,
             ai::list_ai_skills,
             ai::import_ai_skill_package,

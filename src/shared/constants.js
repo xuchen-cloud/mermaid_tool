@@ -24,7 +24,11 @@ export const workspaceSidebarWidthStorageKey = "mermaid-tool.workspace-sidebar-w
 export const editorPaneWidthStorageKey = "mermaid-tool.editor-pane-width";
 export const mindmapInspectorOpenStorageKey = "mermaid-tool.mindmap-inspector-open";
 export const mindmapInspectorWidthStorageKey = "mermaid-tool.mindmap-inspector-width";
+export const aiDockOpenStorageKey = "mermaid-tool.ai-dock-open";
+export const aiDockWidthStorageKey = "mermaid-tool.ai-dock-width";
+export const aiActiveConversationStorageKey = "mermaid-tool.ai-active-conversations";
 export const aiStreamEventName = "ai://generate-chunk";
+export const aiConversationEventName = "ai://conversation-event";
 
 export const defaultAiSystemPromptTemplate = `You generate Mermaid code for desktop diagram authoring.
 Return one complete Mermaid document only.

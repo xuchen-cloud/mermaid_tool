@@ -2,11 +2,15 @@ import { ref } from "vue";
 import { defineStore } from "pinia";
 
 import {
+  loadAiDockOpen,
+  loadAiDockWidth,
   loadEditorPaneWidth,
   loadSettingsSection,
   loadUiLanguagePreference,
   loadSidebarCollapsed,
   loadWorkspaceSidebarWidth,
+  saveAiDockOpen,
+  saveAiDockWidth,
   saveEditorPaneWidth,
   saveSettingsSection,
   saveWorkspaceSidebarWidth,
@@ -23,6 +27,8 @@ export const useUiStore = defineStore("ui", () => {
   const settingsOpen = ref(false);
   const lastSettingsSection = ref<SettingsSectionId>(loadSettingsSection());
   const aiPanelOpen = ref(false);
+  const aiDockOpen = ref(loadAiDockOpen());
+  const aiDockWidth = ref(loadAiDockWidth());
   const editorPaneWidth = ref(loadEditorPaneWidth());
   const workbenchMainMode = ref<"default" | "create">("default");
 
@@ -54,6 +60,16 @@ export const useUiStore = defineStore("ui", () => {
     aiPanelOpen.value = nextValue;
   }
 
+  function setAiDockOpen(nextValue: boolean) {
+    aiDockOpen.value = nextValue;
+    saveAiDockOpen(nextValue);
+  }
+
+  function setAiDockWidth(nextWidth: number) {
+    aiDockWidth.value = Math.max(320, Math.min(520, Math.round(nextWidth)));
+    saveAiDockWidth(aiDockWidth.value);
+  }
+
   function setEditorPaneWidth(nextWidth: number) {
     editorPaneWidth.value = Math.max(400, Math.min(900, Math.round(nextWidth)));
     saveEditorPaneWidth(editorPaneWidth.value);
@@ -77,6 +93,8 @@ export const useUiStore = defineStore("ui", () => {
     settingsOpen,
     lastSettingsSection,
     aiPanelOpen,
+    aiDockOpen,
+    aiDockWidth,
     editorPaneWidth,
     workbenchMainMode,
     t,
@@ -86,6 +104,8 @@ export const useUiStore = defineStore("ui", () => {
     setSettingsOpen,
     setLastSettingsSection,
     setAiPanelOpen,
+    setAiDockOpen,
+    setAiDockWidth,
     setEditorPaneWidth,
     setWorkbenchMainMode,
     setUiLanguage

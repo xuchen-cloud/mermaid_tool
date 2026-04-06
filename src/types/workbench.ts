@@ -22,6 +22,7 @@ export type AiTool = "mermaid" | "drawio" | "mindmap";
 export type AiExecutionStage = "generate" | "repair";
 export type AiExecutionSelectionMode = "manual" | "auto" | "none";
 export type AiSkillSource = "builtin" | "local";
+export type AiShellMode = "floating" | "copilot";
 export type AiSessionStage =
   | "idle"
   | "drafting"
@@ -29,6 +30,14 @@ export type AiSessionStage =
   | "completed-success"
   | "completed-error";
 export type AiTriggerState = "idle" | "running" | "success" | "error";
+export type AiConversationEventType =
+  | "run_started"
+  | "delta_reasoning"
+  | "delta_content"
+  | "artifact_candidate"
+  | "run_completed"
+  | "run_failed"
+  | "run_cancelled";
 
 export interface WorkspaceNode {
   type: WorkspaceNodeType;
@@ -528,6 +537,182 @@ export interface GenerateAiMindmapResult {
   model: string;
 }
 
+export interface AiConversationSummary {
+  id: string;
+  title: string;
+  tool: AiTool;
+  documentKind: string;
+  filePath: string;
+  active: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastMessageAt?: number | null;
+}
+
+export interface AiAttachment {
+  id: string;
+  messageId: string;
+  kind: AiInputSourceKind;
+  name: string;
+  mimeType?: string | null;
+  sourceUri?: string | null;
+  charCount?: number | null;
+  sha256: string;
+  filePath: string;
+  createdAt: number;
+}
+
+export interface AiConversationMessage {
+  id: string;
+  conversationId: string;
+  runId?: string | null;
+  role: "system" | "user" | "assistant";
+  text: string;
+  reasoning: string;
+  error: string;
+  attachments: AiAttachment[];
+  createdAt: number;
+}
+
+export interface AiRun {
+  id: string;
+  conversationId: string;
+  userMessageId?: string | null;
+  assistantMessageId?: string | null;
+  tool: AiTool;
+  providerHost: string;
+  model: string;
+  stage: AiExecutionStage | string;
+  shellMode: AiShellMode;
+  status: string;
+  requestMeta?: Record<string, unknown> | null;
+  promptTemplateSnapshot?: Record<string, unknown> | null;
+  executionPlanSnapshot?: Record<string, unknown> | null;
+  validationErrors?: Record<string, unknown> | null;
+  partialOutput: string;
+  reasoningOutput: string;
+  artifactCandidate: string;
+  repairAttempted: boolean;
+  artifactApplied: boolean;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number | null;
+}
+
+export interface AiArtifactVersion {
+  id: string;
+  conversationId: string;
+  runId?: string | null;
+  tool: AiTool;
+  content: string;
+  canonicalContent: string;
+  valid: boolean;
+  validationError: string;
+  applied: boolean;
+  createdAt: number;
+}
+
+export interface AiConversationDetail {
+  conversation: AiConversationSummary;
+  messages: AiConversationMessage[];
+  runs: AiRun[];
+  versions: AiArtifactVersion[];
+}
+
+export interface AiConversationEvent {
+  conversationId: string;
+  runId: string;
+  sequence: number;
+  createdAt: number;
+  eventType: AiConversationEventType;
+  text?: string | null;
+  error?: string | null;
+  artifact?: string | null;
+  status?: string | null;
+}
+
+export interface ListAiConversationsPayload {
+  filePath: string;
+  tool: AiTool;
+  includeArchived?: boolean;
+}
+
+export interface CreateAiConversationPayload {
+  filePath: string;
+  documentKind: string;
+  tool: AiTool;
+  title?: string | null;
+}
+
+export interface SetActiveAiConversationPayload {
+  conversationId: string;
+}
+
+export interface RenameAiConversationPayload {
+  conversationId: string;
+  title: string;
+}
+
+export interface ArchiveAiConversationPayload {
+  conversationId: string;
+}
+
+export interface GetAiConversationPayload {
+  conversationId: string;
+}
+
+export interface AppendAiMessagePayload {
+  conversationId: string;
+  role?: "system" | "user" | "assistant" | null;
+  text: string;
+  inputSourceIds?: string[] | null;
+}
+
+export interface StartAiRunPayload {
+  conversationId: string;
+  userMessageId: string;
+  mergeMode?: boolean | null;
+  currentContent?: string | null;
+  previousContent?: string | null;
+  validationError?: string | null;
+  shellMode?: AiShellMode | null;
+  executionPlanId?: string | null;
+  executionSnapshotHash?: string | null;
+  executionStage?: AiExecutionStage | null;
+}
+
+export interface CancelAiRunPayload {
+  runId: string;
+}
+
+export interface FinalizeAiArtifactPayload {
+  conversationId: string;
+  runId: string;
+  content: string;
+  canonicalContent?: string | null;
+  valid: boolean;
+  validationError?: string | null;
+  apply?: boolean | null;
+}
+
+export interface ListAiVersionsPayload {
+  conversationId: string;
+}
+
+export interface RestoreAiVersionPayload {
+  versionId: string;
+}
+
+export interface RestoreAiVersionResult {
+  version: AiArtifactVersion;
+}
+
+export interface DeleteAiAttachmentPayload {
+  attachmentId: string;
+}
+
 export interface AiSessionInputState {
   inputSources: AiInputSourceSummary[];
   inputBusy: boolean;
@@ -696,6 +881,19 @@ export interface DesktopApi {
   prepareAiBinarySources(options: PrepareAiBinarySourcesPayload): Promise<PrepareAiBinarySourcesResult>;
   prepareAiUrlSource(options: PrepareAiUrlSourcePayload): Promise<AiInputSourceSummary>;
   releaseAiInputSources(options: ReleaseAiInputSourcesPayload): Promise<boolean>;
+  listAiConversations(options: ListAiConversationsPayload): Promise<AiConversationSummary[]>;
+  createAiConversation(options: CreateAiConversationPayload): Promise<AiConversationSummary>;
+  setAiConversationActive(options: SetActiveAiConversationPayload): Promise<AiConversationSummary>;
+  renameAiConversation(options: RenameAiConversationPayload): Promise<AiConversationSummary>;
+  archiveAiConversation(options: ArchiveAiConversationPayload): Promise<AiConversationSummary>;
+  getAiConversation(options: GetAiConversationPayload): Promise<AiConversationDetail>;
+  appendAiMessage(options: AppendAiMessagePayload): Promise<AiConversationMessage>;
+  startAiRun(options: StartAiRunPayload): Promise<AiRun>;
+  cancelAiRun(options: CancelAiRunPayload): Promise<boolean>;
+  finalizeAiArtifact(options: FinalizeAiArtifactPayload): Promise<AiArtifactVersion>;
+  listAiVersions(options: ListAiVersionsPayload): Promise<AiArtifactVersion[]>;
+  restoreAiVersion(options: RestoreAiVersionPayload): Promise<RestoreAiVersionResult>;
+  deleteAiAttachment(options: DeleteAiAttachmentPayload): Promise<boolean>;
   listAiShapeLibraryPacks(options?: ListAiShapeLibraryPacksPayload): Promise<ShapeLibraryPack[]>;
   listAiSkills(options?: ListAiSkillsPayload): Promise<AiSkillDescriptor[]>;
   importAiSkillPackage(options: ImportAiSkillPackagePayload): Promise<AiSkillDescriptor>;

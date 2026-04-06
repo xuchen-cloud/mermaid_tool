@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 
+import AiConversationDock from "@/features/ai/AiConversationDock.vue";
 import { useUiStore } from "@/stores/ui";
 import PreviewPane from "@/features/preview/PreviewPane.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
@@ -10,6 +11,8 @@ import WorkbenchEmptyState from "@/features/workbench/WorkbenchEmptyState.vue";
 import StatusBadge from "@/ui/components/StatusBadge.vue";
 import SplitPaneHandle from "@/ui/components/SplitPaneHandle.vue";
 import { t } from "@/services/i18n";
+import { useAiConversationStore } from "@/stores/aiConversation";
+import { useAiStore } from "@/stores/ai";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -18,13 +21,15 @@ import { useWindowSessionStore } from "@/stores/windowSession";
 const SettingsPanel = defineAsyncComponent(() => import("@/features/settings/SettingsPanel.vue"));
 
 const uiStore = useUiStore();
+const aiStore = useAiStore();
+const aiConversationStore = useAiConversationStore();
 const appStore = useAppStore();
 const documentStore = useDocumentStore();
 const workspaceStore = useWorkspaceStore();
 const windowSessionStore = useWindowSessionStore();
 
 const shellRef = ref<HTMLElement | null>(null);
-const resizing = ref(false);
+const resizeTarget = ref<"editor" | "dock" | null>(null);
 const showWorkbenchGuide = computed(() =>
   workspaceStore.hasWorkspace &&
   (uiStore.workbenchMainMode === "create" || !documentStore.hasActiveFile)
@@ -32,34 +37,61 @@ const showWorkbenchGuide = computed(() =>
 const showPreviewPane = computed(() =>
   !showWorkbenchGuide.value && documentStore.isMermaidDocument
 );
+const showAiDock = computed(() =>
+  !showWorkbenchGuide.value &&
+  uiStore.aiDockOpen &&
+  aiStore.isConfigured &&
+  aiConversationStore.supported
+);
+const resizingEditor = computed(() => resizeTarget.value === "editor");
+const resizingDock = computed(() => resizeTarget.value === "dock");
 
 const layoutStyle = computed(() => ({
   gridTemplateColumns: showPreviewPane.value
-    ? `minmax(420px, ${uiStore.editorPaneWidth}px) minmax(380px, 1fr)`
-    : `minmax(640px, 1fr)`
+    ? showAiDock.value
+      ? `minmax(420px, ${uiStore.editorPaneWidth}px) minmax(380px, 1fr) minmax(320px, ${uiStore.aiDockWidth}px)`
+      : `minmax(420px, ${uiStore.editorPaneWidth}px) minmax(380px, 1fr)`
+    : showAiDock.value
+      ? `minmax(640px, 1fr) minmax(320px, ${uiStore.aiDockWidth}px)`
+      : `minmax(640px, 1fr)`
 }));
 
 function handlePointerMove(event: PointerEvent) {
-  if (!resizing.value || !shellRef.value) {
+  if (!resizeTarget.value || !shellRef.value) {
     return;
   }
 
   const rect = shellRef.value.getBoundingClientRect();
-  const maxEditorWidth = showPreviewPane.value
-    ? rect.width - 380
-    : rect.width;
-  const nextWidth = event.clientX - rect.left;
-  uiStore.setEditorPaneWidth(Math.min(nextWidth, maxEditorWidth));
+
+  if (resizeTarget.value === "editor") {
+    const reservedPreviewWidth = showPreviewPane.value ? 380 : 0;
+    const reservedDockWidth = showAiDock.value ? uiStore.aiDockWidth : 0;
+    const maxEditorWidth = Math.max(400, rect.width - reservedPreviewWidth - reservedDockWidth);
+    const nextWidth = event.clientX - rect.left;
+    uiStore.setEditorPaneWidth(Math.min(nextWidth, maxEditorWidth));
+    return;
+  }
+
+  const reservedMainWidth = showPreviewPane.value ? 420 + 380 : 640;
+  const maxDockWidth = Math.max(320, rect.width - reservedMainWidth);
+  const nextWidth = rect.right - event.clientX;
+  uiStore.setAiDockWidth(Math.min(nextWidth, maxDockWidth));
 }
 
 function stopResize() {
-  resizing.value = false;
+  resizeTarget.value = null;
   document.body.style.cursor = "";
   document.body.style.userSelect = "";
 }
 
-function startResize() {
-  resizing.value = true;
+function startEditorResize() {
+  resizeTarget.value = "editor";
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+}
+
+function startDockResize() {
+  resizeTarget.value = "dock";
   document.body.style.cursor = "col-resize";
   document.body.style.userSelect = "none";
 }
@@ -102,16 +134,31 @@ onBeforeUnmount(() => {
         <SplitPaneHandle
           v-if="showPreviewPane"
           class="col-start-2 row-start-1 row-end-2 justify-self-start"
-          :active="resizing"
+          :active="resizingEditor"
           :label="t('preview.resizeAria')"
           edge="center"
           mode="resize"
-          @pointerdown.prevent="startResize"
+          @pointerdown.prevent="startEditorResize"
         />
 
         <PreviewPane
           v-if="showPreviewPane"
           class="col-start-2 row-start-1 row-end-2"
+        />
+
+        <SplitPaneHandle
+          v-if="showAiDock"
+          :class="showPreviewPane ? 'col-start-3 row-start-1 row-end-2 justify-self-start' : 'col-start-2 row-start-1 row-end-2 justify-self-start'"
+          :active="resizingDock"
+          :label="'Resize AI dock'"
+          edge="center"
+          mode="resize"
+          @pointerdown.prevent="startDockResize"
+        />
+
+        <AiConversationDock
+          v-if="showAiDock"
+          :class="showPreviewPane ? 'col-start-3 row-start-1 row-end-2' : 'col-start-2 row-start-1 row-end-2'"
         />
       </div>
 

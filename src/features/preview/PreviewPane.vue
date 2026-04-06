@@ -20,6 +20,7 @@ import { useAiStore } from "@/stores/ai";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { usePreviewStore } from "@/stores/preview";
+import { useUiStore } from "@/stores/ui";
 import { useWorkspaceStore } from "@/stores/workspace";
 import {
   copyRasterToClipboard,
@@ -35,6 +36,7 @@ const aiStore = useAiStore();
 const previewStore = usePreviewStore();
 const documentStore = useDocumentStore();
 const appStore = useAppStore();
+const uiStore = useUiStore();
 const workspaceStore = useWorkspaceStore();
 const PREVIEW_SURFACE_BACKGROUND = "var(--color-canvas)";
 const PREVIEW_SURFACE_BACKGROUND_FALLBACK = "#f5f5f4";
@@ -290,7 +292,7 @@ async function copyPreview() {
         :min-scale="previewStore.viewport.minScale"
         :max-scale="previewStore.viewport.maxScale"
         :source-map="previewStore.sourceMap"
-        :selection-enabled="!aiStore.mermaidSession.open"
+        :selection-enabled="!uiStore.aiPanelOpen"
         @set-scale="previewStore.setScale($event)"
         @set-fit-scale="previewStore.setFitScale($event)"
         @apply-selection="applyPreviewSelection"
@@ -298,7 +300,7 @@ async function copyPreview() {
       />
 
       <CanvasAiFloatingPanel
-        v-if="aiStore.isConfigured && aiStore.mermaidSession.open"
+        v-if="aiStore.isConfigured && uiStore.aiPanelOpen"
       />
     </div>
   </section>

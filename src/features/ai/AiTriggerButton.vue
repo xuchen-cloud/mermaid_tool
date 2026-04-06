@@ -3,21 +3,27 @@ import { computed } from "vue";
 import { Bot, Check, LoaderCircle, X } from "@lucide/vue";
 
 import { t } from "@/services/i18n";
+import { useAiConversationStore } from "@/stores/aiConversation";
+import { useAiRuntimeStore } from "@/stores/aiRuntime";
 import { useAiStore } from "@/stores/ai";
+import { useUiStore } from "@/stores/ui";
 import Button from "@/ui/components/Button.vue";
 
 const aiStore = useAiStore();
+const uiStore = useUiStore();
+const conversationStore = useAiConversationStore();
+const runtimeStore = useAiRuntimeStore();
 
 const triggerAriaLabel = computed(() => {
-  if (aiStore.activeAiTriggerState === "running") {
+  if (runtimeStore.activeTriggerState === "running") {
     return t("ai.trigger.running");
   }
 
-  if (aiStore.activeAiTriggerState === "success") {
+  if (runtimeStore.activeTriggerState === "success") {
     return t("ai.trigger.success");
   }
 
-  if (aiStore.activeAiTriggerState === "error") {
+  if (runtimeStore.activeTriggerState === "error") {
     return t("ai.trigger.error");
   }
 
@@ -25,15 +31,15 @@ const triggerAriaLabel = computed(() => {
 });
 
 const iconComponent = computed(() => {
-  if (aiStore.activeAiTriggerState === "running") {
+  if (runtimeStore.activeTriggerState === "running") {
     return LoaderCircle;
   }
 
-  if (aiStore.activeAiTriggerState === "success") {
+  if (runtimeStore.activeTriggerState === "success") {
     return Check;
   }
 
-  if (aiStore.activeAiTriggerState === "error") {
+  if (runtimeStore.activeTriggerState === "error") {
     return X;
   }
 
@@ -41,7 +47,13 @@ const iconComponent = computed(() => {
 });
 
 async function handleClick() {
-  await aiStore.openActiveContextualAi();
+  if (!aiStore.isConfigured || !conversationStore.supported) {
+    return;
+  }
+
+  await runtimeStore.ensureEventListener();
+  await conversationStore.ensureActiveFileConversations();
+  uiStore.setAiPanelOpen(true);
 }
 </script>
 
@@ -50,7 +62,7 @@ async function handleClick() {
     variant="secondary"
     size="sm"
     class="ai-trigger-button"
-    :data-state="aiStore.activeAiTriggerState"
+    :data-state="runtimeStore.activeTriggerState"
     data-ai-trigger="true"
     :aria-label="triggerAriaLabel"
     @click="handleClick"
@@ -62,9 +74,9 @@ async function handleClick() {
       >
         <component
           :is="iconComponent"
-          :key="aiStore.activeAiTriggerState"
+          :key="runtimeStore.activeTriggerState"
           class="h-4 w-4"
-          :class="{ 'animate-spin': aiStore.activeAiTriggerState === 'running' }"
+          :class="{ 'animate-spin': runtimeStore.activeTriggerState === 'running' }"
         />
       </Transition>
     </span>

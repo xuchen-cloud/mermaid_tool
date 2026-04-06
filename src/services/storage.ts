@@ -1,4 +1,7 @@
 import {
+  aiActiveConversationStorageKey,
+  aiDockOpenStorageKey,
+  aiDockWidthStorageKey,
   clipboardFormatStorageKey,
   editorFontSizeStorageKey,
   editorPaneWidthStorageKey,
@@ -36,6 +39,9 @@ export const storageKeys = {
   mindmapInspectorWidth: mindmapInspectorWidthStorageKey,
   mermaidConfig: mermaidConfigStorageKey,
   mermaidThemeMode: mermaidThemeModeStorageKey,
+  aiDockOpen: aiDockOpenStorageKey,
+  aiDockWidth: aiDockWidthStorageKey,
+  aiActiveConversations: aiActiveConversationStorageKey,
   mindmapThemePreset: mindmapThemePresetStorageKey,
   recentWorkspaces: recentWorkspacesStorageKey,
   settingsSection: settingsSectionStorageKey,
@@ -152,6 +158,55 @@ export function loadEditorPaneWidth() {
 
 export function saveEditorPaneWidth(width: number) {
   window.localStorage.setItem(storageKeys.editorPaneWidth, String(width));
+}
+
+export function loadAiDockOpen() {
+  return window.localStorage.getItem(storageKeys.aiDockOpen) === "true";
+}
+
+export function saveAiDockOpen(open: boolean) {
+  window.localStorage.setItem(storageKeys.aiDockOpen, String(open));
+}
+
+export function loadAiDockWidth() {
+  const value = Number.parseInt(
+    window.localStorage.getItem(storageKeys.aiDockWidth) ?? "",
+    10
+  );
+  return Number.isFinite(value) ? Math.max(320, Math.min(520, value)) : 380;
+}
+
+export function saveAiDockWidth(width: number) {
+  window.localStorage.setItem(storageKeys.aiDockWidth, String(width));
+}
+
+export function loadAiActiveConversationMap(): Record<string, string> {
+  const raw = window.localStorage.getItem(storageKeys.aiActiveConversations);
+  if (!raw) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+
+    return Object.entries(parsed).reduce<Record<string, string>>((accumulator, [key, value]) => {
+      const normalizedKey = String(key ?? "").trim();
+      const normalizedValue = String(value ?? "").trim();
+      if (normalizedKey && normalizedValue) {
+        accumulator[normalizedKey] = normalizedValue;
+      }
+      return accumulator;
+    }, {});
+  } catch {
+    return {};
+  }
+}
+
+export function saveAiActiveConversationMap(map: Record<string, string>) {
+  window.localStorage.setItem(storageKeys.aiActiveConversations, JSON.stringify(map));
 }
 
 export function loadMindmapInspectorOpen() {
