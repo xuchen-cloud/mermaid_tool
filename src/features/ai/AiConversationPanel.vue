@@ -345,33 +345,33 @@ watch(
 <template>
   <section
     :class="[
-      'flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg',
+      'flex min-h-0 min-w-0 flex-col overflow-hidden bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_70%,var(--color-bg))]',
       props.mode === 'floating'
         ? 'h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] rounded-[var(--radius-12)] border border-border shadow-lg'
         : 'h-full w-full'
     ]"
   >
-    <header class="flex items-center justify-between gap-3 border-b border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_78%,var(--color-bg))] px-4 py-3">
+    <header class="flex items-start justify-between gap-3 border-b border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_88%,var(--color-bg))] px-3 py-2.5">
       <div class="min-w-0">
         <p class="text-caption uppercase tracking-[0.14em] text-text-soft">
           {{ props.mode === "dock" ? "AI Copilot" : "AI Assistant" }}
         </p>
-        <p class="truncate text-ui font-medium text-text">{{ titleText }}</p>
-        <p class="truncate text-[11px] text-text-soft">{{ subtitleText }}</p>
+        <p class="truncate text-[15px] font-semibold leading-5 text-text">{{ titleText }}</p>
+        <p class="truncate text-[11px] leading-4 text-text-soft">{{ subtitleText }}</p>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex shrink-0 items-center gap-2">
         <div
           v-if="props.mode === 'dock'"
-          class="inline-flex rounded-[var(--radius-10)] border border-border bg-bg p-1"
+          class="inline-flex rounded-[var(--radius-8)] border border-border bg-bg p-0.5"
         >
           <button
             type="button"
             :class="[
-              'inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] px-3 text-ui transition',
+              'inline-flex h-7 items-center justify-center rounded-[var(--radius-6)] px-3 text-ui font-medium transition',
               panelView === 'dialogue'
-                ? 'bg-[color:color-mix(in_srgb,var(--color-accent)_12%,var(--color-bg))] text-text'
-                : 'text-text-soft hover:text-text'
+                ? 'border border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_10%,var(--color-bg))] text-text'
+                : 'border border-transparent text-text-soft hover:bg-bg-subtle hover:text-text'
             ]"
             @click="panelView = 'dialogue'"
           >
@@ -380,10 +380,10 @@ watch(
           <button
             type="button"
             :class="[
-              'inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] px-3 text-ui transition',
+              'inline-flex h-7 items-center justify-center rounded-[var(--radius-6)] px-3 text-ui font-medium transition',
               panelView === 'versions'
-                ? 'bg-[color:color-mix(in_srgb,var(--color-accent)_12%,var(--color-bg))] text-text'
-                : 'text-text-soft hover:text-text'
+                ? 'border border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_10%,var(--color-bg))] text-text'
+                : 'border border-transparent text-text-soft hover:bg-bg-subtle hover:text-text'
             ]"
             @click="panelView = 'versions'"
           >
@@ -394,7 +394,7 @@ watch(
         <button
           v-if="props.mode === 'dock'"
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:text-text"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:bg-bg-subtle hover:text-text"
           title="Open floating assistant"
           @click="openFloating"
         >
@@ -403,7 +403,7 @@ watch(
 
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:text-text"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:bg-bg-subtle hover:text-text"
           :title="props.mode === 'dock' ? 'Close copilot dock' : 'Close'"
           @click="props.mode === 'dock' ? closeDock() : closeFloating()"
         >
@@ -415,11 +415,16 @@ watch(
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         v-if="runtimeStore.activeRestoreUndo"
-        class="flex items-center justify-between gap-3 border-b border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_8%,var(--color-bg))] px-4 py-2"
+        class="flex items-center justify-between gap-3 border-b border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_6%,var(--color-bg))] px-3 py-2"
       >
-        <div class="min-w-0">
-          <p class="text-ui font-medium text-text">Version restored to the current canvas</p>
-          <p class="truncate text-[11px] text-text-soft">You can undo this restore once before making more changes.</p>
+        <div class="flex min-w-0 items-center gap-3">
+          <div class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-bg text-text-soft">
+            <Undo2 class="h-4 w-4" />
+          </div>
+          <div class="min-w-0">
+            <p class="truncate text-ui font-medium text-text">Restored to the current canvas</p>
+            <p class="truncate text-[11px] text-text-soft">Undo stays available until your next edit.</p>
+          </div>
         </div>
         <Button
           variant="ghost"
@@ -433,7 +438,7 @@ watch(
 
       <div
         v-if="previewNotice"
-        class="border-b border-border bg-[color:color-mix(in_srgb,var(--color-warning)_10%,var(--color-bg))] px-4 py-2 text-ui text-text"
+        class="border-b border-border bg-[color:color-mix(in_srgb,var(--color-warning)_8%,var(--color-bg))] px-3 py-2 text-[12px] leading-5 text-text"
       >
         {{ previewNotice }}
       </div>
@@ -442,7 +447,7 @@ watch(
         <div class="relative min-h-0 flex-1 overflow-hidden">
           <div
             ref="timelineRef"
-            class="h-full space-y-4 overflow-y-auto px-4 py-4"
+            class="h-full space-y-3 overflow-y-auto px-3 py-3"
             @scroll="handleTimelineScroll"
           >
             <template v-if="visibleMessages.length || liveRunVisible">
@@ -452,11 +457,13 @@ watch(
               >
                 <div
                   v-if="isSystemMessage(message)"
-                  class="flex justify-center"
+                  class="flex items-center gap-2 py-0.5"
                 >
-                  <div class="rounded-full border border-border bg-bg px-3 py-1 text-[11px] text-text-soft">
+                  <div class="h-px flex-1 bg-border" />
+                  <div class="max-w-[78%] truncate rounded-full border border-border bg-bg px-2.5 py-1 text-[11px] text-text-soft">
                     {{ formatSystemMessage(message) }}
                   </div>
+                  <div class="h-px flex-1 bg-border" />
                 </div>
 
                 <div
@@ -466,14 +473,14 @@ watch(
                 >
                   <article
                     :class="[
-                      'max-w-[92%] min-w-0 rounded-[var(--radius-12)] border px-3 py-3 shadow-sm',
+                      'max-w-[84%] min-w-0 rounded-[14px] border px-3 py-2.5',
                       isUserMessage(message)
-                        ? 'border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_8%,var(--color-bg))]'
+                        ? 'border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_6%,var(--color-bg))]'
                         : 'border-border bg-bg'
                     ]"
                   >
                     <div class="flex items-center justify-between gap-3">
-                      <p class="text-[11px] font-medium uppercase tracking-[0.08em] text-text-soft">
+                      <p class="text-[11px] font-medium tracking-[0.08em] text-text-soft">
                         {{ isUserMessage(message) ? "You" : "AI" }}
                       </p>
                       <p class="text-[11px] text-text-soft">{{ formatTimestamp(message.createdAt) }}</p>
@@ -481,7 +488,7 @@ watch(
 
                     <p
                       v-if="isUserMessage(message)"
-                      class="mt-2 whitespace-pre-wrap break-words text-ui leading-6 text-text"
+                      class="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-6 text-text"
                     >
                       {{ message.text }}
                     </p>
@@ -491,27 +498,27 @@ watch(
                       class="mt-2 space-y-2"
                     >
                       <div class="flex items-center justify-between gap-2">
-                        <p class="text-ui font-medium text-text">{{ getAssistantTitle() }}</p>
+                        <p class="text-[12px] font-medium text-text">{{ getAssistantTitle() }}</p>
                         <button
                           type="button"
-                          class="inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border px-2 text-[11px] text-text-soft transition hover:text-text"
+                          class="inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg px-2 text-[11px] text-text-soft transition hover:bg-bg-subtle hover:text-text"
                           @click="copyText(`message:${message.id}`, message.text)"
                         >
                           <Copy class="mr-1 h-3.5 w-3.5" />
                           {{ copiedTarget === `message:${message.id}` ? "Copied" : "Copy" }}
                         </button>
                       </div>
-                      <pre class="scrollbar-subtle max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text">{{ message.text }}</pre>
+                      <pre class="scrollbar-subtle max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-text">{{ message.text }}</pre>
                     </div>
 
                     <pre
                       v-if="message.error"
-                      class="mt-2 scrollbar-subtle max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-3 font-mono text-[12px] leading-5 text-danger"
+                      class="mt-2 scrollbar-subtle max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_16%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_6%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-danger"
                     >{{ message.error }}</pre>
 
                     <div
                       v-if="message.attachments.length"
-                      class="mt-3 flex flex-wrap gap-2"
+                      class="mt-2.5 flex flex-wrap gap-2"
                     >
                       <span
                         v-for="attachment in message.attachments"
@@ -530,10 +537,12 @@ watch(
                 v-if="liveRunVisible"
                 class="flex justify-start"
               >
-                <article class="max-w-[92%] min-w-0 rounded-[var(--radius-12)] border border-border bg-bg px-3 py-3 shadow-sm">
+                <article class="max-w-[84%] min-w-0 rounded-[14px] border border-border bg-bg px-3 py-2.5">
                   <div class="flex items-center justify-between gap-3">
-                    <p class="text-[11px] font-medium uppercase tracking-[0.08em] text-text-soft">AI</p>
-                    <p class="text-[11px] text-text-soft">{{ runtimeStore.activeRuntime.status }}</p>
+                    <p class="text-[11px] font-medium tracking-[0.08em] text-text-soft">AI</p>
+                    <p class="rounded-full border border-border bg-bg-subtle px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-text-soft">
+                      {{ runtimeStore.activeRuntime.status }}
+                    </p>
                   </div>
 
                   <div
@@ -543,15 +552,15 @@ watch(
                   >
                     <pre
                       v-if="runtimeStore.activeRuntime.reasoning"
-                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[11px] leading-5 text-text-soft"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-text-soft"
                     >{{ runtimeStore.activeRuntime.reasoning }}</pre>
                     <pre
                       v-if="liveRunText"
-                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-text"
                     >{{ liveRunText }}</pre>
                     <pre
                       v-if="liveRunError"
-                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-3 font-mono text-[12px] leading-5 text-danger"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_16%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_6%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-danger"
                     >{{ liveRunError }}</pre>
                   </div>
                 </article>
@@ -565,7 +574,7 @@ watch(
               <div class="max-w-sm space-y-2 text-center">
                 <Bot class="mx-auto h-5 w-5 text-text-soft" />
                 <p class="text-body text-text">Ask Copilot to draft, repair, or refine this file.</p>
-                <p class="text-ui text-text-soft">Your messages and accepted versions stay attached to the current file.</p>
+                <p class="text-ui text-text-soft">Messages and accepted versions stay attached to the current file.</p>
               </div>
             </div>
           </div>
@@ -573,7 +582,7 @@ watch(
           <button
             v-if="hasUnseenLatest"
             type="button"
-            class="absolute bottom-4 right-4 inline-flex items-center gap-2 rounded-full border border-border bg-bg px-3 py-2 text-ui text-text shadow-sm transition hover:bg-bg-hover"
+            class="absolute bottom-3 right-3 inline-flex items-center gap-2 rounded-full border border-border bg-bg px-3 py-1.5 text-ui text-text shadow-sm transition hover:bg-bg-hover"
             @click="scrollDialogueToLatest"
           >
             <ArrowDown class="h-4 w-4" />
@@ -581,7 +590,7 @@ watch(
           </button>
         </div>
 
-        <div class="border-t border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-4 py-3">
+        <div class="border-t border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_88%,var(--color-bg))] px-3 py-3">
           <input
             ref="fileInputRef"
             class="hidden"
@@ -593,7 +602,7 @@ watch(
 
           <div
             v-if="composerStore.inputSources.length"
-            class="mb-3 flex flex-wrap gap-2"
+            class="mb-2.5 flex flex-wrap gap-2"
           >
             <span
               v-for="source in composerStore.inputSources"
@@ -615,7 +624,7 @@ watch(
 
           <div
             v-if="showUrlInput"
-            class="mb-3 flex items-center gap-2 rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2"
+            class="mb-2.5 flex items-center gap-2 rounded-[var(--radius-8)] border border-border bg-bg px-3 py-2"
           >
             <Link2 class="h-4 w-4 shrink-0 text-text-soft" />
             <input
@@ -635,23 +644,23 @@ watch(
             </Button>
           </div>
 
-          <div class="rounded-[var(--radius-12)] border border-border bg-bg px-3 py-3">
+          <div class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2.5">
             <textarea
               :value="composerStore.prompt"
-              rows="4"
-              class="min-h-[108px] w-full resize-none bg-transparent text-ui leading-6 text-text outline-none placeholder:text-text-disabled"
-              placeholder="Describe the change you want. Copilot will keep working inside this file's thread."
+              rows="3"
+              class="min-h-[86px] w-full resize-none bg-transparent text-[13px] leading-6 text-text outline-none placeholder:text-text-disabled"
+              placeholder="Describe the change you want for this file."
               @input="composerStore.setPrompt(($event.target as HTMLTextAreaElement).value)"
             />
 
             <div
               v-if="composerStore.inputError"
-              class="mt-2 rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-2 text-ui text-danger"
+              class="mt-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_16%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_6%,var(--color-bg))] px-3 py-2 text-ui text-danger"
             >
               {{ composerStore.inputError }}
             </div>
 
-            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <div class="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
               <Button
                 variant="ghost"
                 size="sm"
@@ -670,8 +679,11 @@ watch(
                 <Link2 class="h-4 w-4" />
                 URL
               </Button>
-              <span class="text-[11px] text-text-soft">
-                {{ composerStore.inputSources.length ? `${composerStore.inputSources.length} source${composerStore.inputSources.length === 1 ? "" : "s"} attached` : "No extra sources attached" }}
+              <span
+                v-if="composerStore.inputSources.length"
+                class="text-[11px] text-text-soft"
+              >
+                {{ `${composerStore.inputSources.length} source${composerStore.inputSources.length === 1 ? "" : "s"} attached` }}
               </span>
 
               <div class="ml-auto flex items-center gap-2">
@@ -710,7 +722,7 @@ watch(
 
       <template v-else>
         <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div class="flex items-center justify-between border-b border-border px-4 py-3">
+          <div class="flex items-center justify-between border-b border-border px-3 py-3">
             <div>
               <p class="text-ui font-medium text-text">Version history</p>
               <p class="text-[11px] text-text-soft">{{ versionCountLabel }}</p>
@@ -724,11 +736,11 @@ watch(
             </Button>
           </div>
 
-          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
             <article
               v-for="version in activeVersions"
               :key="version.id"
-              class="rounded-[var(--radius-12)] border border-border bg-bg px-4 py-4 shadow-sm"
+              class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-3"
             >
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
@@ -745,9 +757,9 @@ watch(
                 </div>
               </div>
 
-              <pre class="scrollbar-subtle mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text">{{ version.validationError || version.canonicalContent || version.content }}</pre>
+              <pre class="scrollbar-subtle mt-2.5 max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] border border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-3 py-2.5 font-mono text-[11px] leading-[1.65] text-text">{{ version.validationError || version.canonicalContent || version.content }}</pre>
 
-              <div class="mt-3 flex flex-wrap items-center gap-2">
+              <div class="mt-2.5 flex flex-wrap items-center gap-2">
                 <Button
                   variant="primary"
                   size="sm"
