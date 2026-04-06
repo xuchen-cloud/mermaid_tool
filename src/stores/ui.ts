@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import {
   loadAiDockOpen,
   loadAiDockWidth,
+  loadAiShellModeMap,
   loadEditorPaneWidth,
   loadSettingsSection,
   loadUiLanguagePreference,
@@ -11,13 +12,14 @@ import {
   loadWorkspaceSidebarWidth,
   saveAiDockOpen,
   saveAiDockWidth,
+  saveAiShellModeMap,
   saveEditorPaneWidth,
   saveSettingsSection,
   saveWorkspaceSidebarWidth,
   saveSidebarCollapsed
 } from "@/services/storage";
 import { currentLanguage, setLanguage, t } from "@/services/i18n";
-import type { SettingsSectionId, UiDensity, UiLanguage } from "@/types/workbench";
+import type { AiShellMode, SettingsSectionId, UiDensity, UiLanguage } from "@/types/workbench";
 
 export const useUiStore = defineStore("ui", () => {
   const density = ref<UiDensity>("compact");
@@ -29,6 +31,7 @@ export const useUiStore = defineStore("ui", () => {
   const aiPanelOpen = ref(false);
   const aiDockOpen = ref(loadAiDockOpen());
   const aiDockWidth = ref(loadAiDockWidth());
+  const aiShellModeByFile = ref<Record<string, AiShellMode>>(loadAiShellModeMap());
   const editorPaneWidth = ref(loadEditorPaneWidth());
   const workbenchMainMode = ref<"default" | "create">("default");
 
@@ -70,6 +73,22 @@ export const useUiStore = defineStore("ui", () => {
     saveAiDockWidth(aiDockWidth.value);
   }
 
+  function getAiShellMode(scopeKey: string) {
+    return aiShellModeByFile.value[scopeKey] ?? "floating";
+  }
+
+  function setAiShellMode(scopeKey: string, mode: AiShellMode) {
+    if (!scopeKey) {
+      return;
+    }
+
+    aiShellModeByFile.value = {
+      ...aiShellModeByFile.value,
+      [scopeKey]: mode
+    };
+    saveAiShellModeMap(aiShellModeByFile.value);
+  }
+
   function setEditorPaneWidth(nextWidth: number) {
     editorPaneWidth.value = Math.max(400, Math.min(900, Math.round(nextWidth)));
     saveEditorPaneWidth(editorPaneWidth.value);
@@ -95,6 +114,7 @@ export const useUiStore = defineStore("ui", () => {
     aiPanelOpen,
     aiDockOpen,
     aiDockWidth,
+    aiShellModeByFile,
     editorPaneWidth,
     workbenchMainMode,
     t,
@@ -106,6 +126,8 @@ export const useUiStore = defineStore("ui", () => {
     setAiPanelOpen,
     setAiDockOpen,
     setAiDockWidth,
+    getAiShellMode,
+    setAiShellMode,
     setEditorPaneWidth,
     setWorkbenchMainMode,
     setUiLanguage

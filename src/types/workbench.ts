@@ -725,6 +725,9 @@ export interface AiSessionInputState {
 export interface MermaidInlineAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
+  conversationId: string;
+  runId: string;
+  userMessageId: string;
   documentPath: string | null;
   documentName: string;
   draft: string;
@@ -753,6 +756,9 @@ export interface MermaidInlineAiSession extends AiSessionInputState {
 export interface DrawioAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
+  conversationId: string;
+  runId: string;
+  userMessageId: string;
   prompt: string;
   panelCollapsed: boolean;
   generating: boolean;
@@ -777,6 +783,9 @@ export interface DrawioAiSession extends AiSessionInputState {
 export interface MindmapAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
+  conversationId: string;
+  runId: string;
+  userMessageId: string;
   prompt: string;
   panelCollapsed: boolean;
   generating: boolean;

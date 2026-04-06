@@ -7,7 +7,6 @@ import { useAiStore } from "@/stores/ai";
 import { useAiComposerStore } from "@/stores/aiComposer";
 import { useAiConversationStore } from "@/stores/aiConversation";
 import { useAiRuntimeStore } from "@/stores/aiRuntime";
-import { useUiStore } from "@/stores/ui";
 import type { AiShellMode } from "@/types/workbench";
 
 const props = defineProps<{
@@ -15,7 +14,6 @@ const props = defineProps<{
 }>();
 
 const aiStore = useAiStore();
-const uiStore = useUiStore();
 const composerStore = useAiComposerStore();
 const conversationStore = useAiConversationStore();
 const runtimeStore = useAiRuntimeStore();
@@ -132,18 +130,19 @@ async function copyText(target: "artifact" | "error", text: string) {
 }
 
 function openDock() {
-  uiStore.setAiDockOpen(true);
-  if (props.mode === "floating") {
-    uiStore.setAiPanelOpen(false);
-  }
+  void aiStore.switchAiShellForCurrentFile("copilot");
 }
 
 function closeFloating() {
-  uiStore.setAiPanelOpen(false);
+  void aiStore.closeFloatingAiForCurrentFile();
 }
 
 function closeDock() {
-  uiStore.setAiDockOpen(false);
+  aiStore.closeDockAiForCurrentFile();
+}
+
+function openFloating() {
+  void aiStore.switchAiShellForCurrentFile("floating");
 }
 </script>
 
@@ -192,6 +191,15 @@ function closeDock() {
           @click="closeFloating"
         >
           <X class="h-4 w-4" />
+        </button>
+        <button
+          v-if="props.mode === 'dock'"
+          type="button"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
+          title="Open floating assistant"
+          @click="openFloating"
+        >
+          <Bot class="h-4 w-4" />
         </button>
         <button
           v-if="props.mode === 'dock'"

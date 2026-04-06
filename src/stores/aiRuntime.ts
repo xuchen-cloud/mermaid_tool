@@ -104,6 +104,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   const runtimeByConversationId = ref<Record<string, RuntimeState>>({});
   const listenerReady = ref(false);
   const drawioPacks = ref<ShapeLibraryPack[]>([]);
+  const managedConversationIds = ref<Record<string, true>>({});
 
   const activeRuntime = computed(() =>
     conversationStore.activeConversationId
@@ -149,6 +150,10 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
 
   async function handleConversationEvent(payload?: AiConversationEvent) {
     if (!payload?.conversationId) {
+      return;
+    }
+
+    if (!managedConversationIds.value[payload.conversationId]) {
       return;
     }
 
@@ -206,6 +211,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         status: payload.status || "completed"
       }));
       await conversationStore.refreshConversationDetail(payload.conversationId);
+      managedConversationIds.value = Object.fromEntries(
+        Object.entries(managedConversationIds.value).filter(([key]) => key !== payload.conversationId)
+      ) as Record<string, true>;
       return;
     }
 
@@ -218,6 +226,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         content: payload.text ?? state.content
       }));
       await conversationStore.refreshConversationDetail(payload.conversationId);
+      managedConversationIds.value = Object.fromEntries(
+        Object.entries(managedConversationIds.value).filter(([key]) => key !== payload.conversationId)
+      ) as Record<string, true>;
     }
   }
 
@@ -408,6 +419,10 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       content: "",
       reasoning: ""
     }));
+    managedConversationIds.value = {
+      ...managedConversationIds.value,
+      [conversationId]: true
+    };
 
     const run = await startAiRun({
       conversationId,

@@ -21,7 +21,6 @@ import { useAiStore } from "@/stores/ai";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
-import { useUiStore } from "@/stores/ui";
 
 const DrawioEditorSurface = defineAsyncComponent(() => import("@/features/editor/DrawioEditorSurface.vue"));
 const MindmapEditorSurface = defineAsyncComponent(() => import("@/features/editor/MindmapEditorSurface.vue"));
@@ -30,7 +29,6 @@ const documentStore = useDocumentStore();
 const aiStore = useAiStore();
 const appStore = useAppStore();
 const editorStore = useEditorStore();
-const uiStore = useUiStore();
 const drawioSurfaceMounted = ref(documentStore.snapshot.kind === "drawio-file");
 const commonExportItems = [
   { key: "svg", label: "SVG", icon: Download },
@@ -98,7 +96,9 @@ watch(
 
 async function copySource() {
   try {
-    const source = documentStore.snapshot.source;
+    const source = documentStore.isMermaidDocument && aiStore.mermaidSession.open
+      ? aiStore.mermaidDisplayedSource
+      : documentStore.snapshot.source;
     await navigator.clipboard.writeText(source);
     appStore.setStatus({
       tone: "success",
@@ -360,7 +360,13 @@ function openDrawioInsertMenu() {
         />
         <MindmapEditorSurface v-if="documentStore.snapshot.kind === 'mindmap-file'" />
         <CanvasAiFloatingPanel
-          v-if="aiStore.isConfigured && uiStore.aiPanelOpen"
+          v-if="
+            aiStore.isConfigured &&
+              (
+                (documentStore.snapshot.kind === 'drawio-file' && aiStore.drawioSession.open) ||
+                  (documentStore.snapshot.kind === 'mindmap-file' && aiStore.mindmapSession.open)
+              )
+          "
         />
       </div>
     </div>

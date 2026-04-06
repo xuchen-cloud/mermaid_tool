@@ -2,6 +2,7 @@ import {
   aiActiveConversationStorageKey,
   aiDockOpenStorageKey,
   aiDockWidthStorageKey,
+  aiShellModeStorageKey,
   clipboardFormatStorageKey,
   editorFontSizeStorageKey,
   editorPaneWidthStorageKey,
@@ -23,6 +24,7 @@ import {
 } from "@/shared/constants.js";
 import { loadUiLanguage, normalizeUiLanguage } from "@/shared/i18n.js";
 import type {
+  AiShellMode,
   RecentWorkspaceEntry,
   SettingsSectionId,
   UiLanguage,
@@ -42,6 +44,7 @@ export const storageKeys = {
   aiDockOpen: aiDockOpenStorageKey,
   aiDockWidth: aiDockWidthStorageKey,
   aiActiveConversations: aiActiveConversationStorageKey,
+  aiShellModes: aiShellModeStorageKey,
   mindmapThemePreset: mindmapThemePresetStorageKey,
   recentWorkspaces: recentWorkspacesStorageKey,
   settingsSection: settingsSectionStorageKey,
@@ -207,6 +210,35 @@ export function loadAiActiveConversationMap(): Record<string, string> {
 
 export function saveAiActiveConversationMap(map: Record<string, string>) {
   window.localStorage.setItem(storageKeys.aiActiveConversations, JSON.stringify(map));
+}
+
+export function loadAiShellModeMap(): Record<string, AiShellMode> {
+  const raw = window.localStorage.getItem(storageKeys.aiShellModes);
+  if (!raw) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+
+    return Object.entries(parsed).reduce<Record<string, AiShellMode>>((accumulator, [key, value]) => {
+      const normalizedKey = String(key ?? "").trim();
+      const normalizedValue = value === "copilot" ? "copilot" : "floating";
+      if (normalizedKey) {
+        accumulator[normalizedKey] = normalizedValue;
+      }
+      return accumulator;
+    }, {});
+  } catch {
+    return {};
+  }
+}
+
+export function saveAiShellModeMap(map: Record<string, AiShellMode>) {
+  window.localStorage.setItem(storageKeys.aiShellModes, JSON.stringify(map));
 }
 
 export function loadMindmapInspectorOpen() {
