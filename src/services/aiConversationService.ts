@@ -4,6 +4,7 @@ import type {
   AiConversationMessage,
   AiConversationSummary,
   AiRun,
+  AttachAiMessageInputSourcesPayload,
   AppendAiMessagePayload,
   ArchiveAiConversationPayload,
   CancelAiRunPayload,
@@ -68,6 +69,13 @@ export async function appendAiMessage(
 ): Promise<AiConversationMessage> {
   const api = getDesktopApi(["appendAiMessage"]);
   return api.appendAiMessage(payload);
+}
+
+export async function attachAiMessageInputSources(
+  payload: AttachAiMessageInputSourcesPayload
+): Promise<AiConversationMessage> {
+  const api = getDesktopApi(["attachAiMessageInputSources"]);
+  return api.attachAiMessageInputSources(payload);
 }
 
 export async function startAiRun(payload: StartAiRunPayload): Promise<AiRun> {

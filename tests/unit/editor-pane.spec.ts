@@ -57,6 +57,35 @@ describe("EditorPane", () => {
     setActivePinia(pinia);
     copyDrawioImageToClipboard.mockClear();
     copyMindmapImageToClipboard.mockClear();
+    window.__MERMAID_TOOL_DESKTOP_API__ = {
+      listAiConversations: vi.fn(async () => [
+        {
+          id: "conversation-1",
+          title: "Mock conversation",
+          tool: "drawio",
+          filePath: "/ws/architecture.drawio",
+          active: true,
+          archivedAt: null,
+          createdAt: "2026-04-06T00:00:00.000Z",
+          updatedAt: "2026-04-06T00:00:00.000Z"
+        }
+      ]),
+      getAiConversation: vi.fn(async () => ({
+        conversation: {
+          id: "conversation-1",
+          title: "Mock conversation",
+          tool: "drawio",
+          filePath: "/ws/architecture.drawio",
+          active: true,
+          archivedAt: null,
+          createdAt: "2026-04-06T00:00:00.000Z",
+          updatedAt: "2026-04-06T00:00:00.000Z"
+        },
+        messages: [],
+        runs: [],
+        versions: []
+      }))
+    };
   });
 
   afterEach(async () => {
@@ -194,13 +223,37 @@ describe("EditorPane", () => {
     wrapper.unmount();
   });
 
-  it("routes draw.io menu and insert actions through the outer editor header", async () => {
+  it("routes draw.io chrome actions through the outer editor header", async () => {
     const documentStore = useDocumentStore();
     const editorStore = useEditorStore();
 
     editorStore.drawioHost = {
-      openMenu: vi.fn(),
-      openInsertMenu: vi.fn()
+      fetchMenuModel: vi.fn(async (menuId: string) => (
+        menuId === "diagram"
+          ? [
+              {
+                kind: "item",
+                label: "Format",
+                commandId: "drawio-format",
+                enabled: true,
+                checked: true,
+                shortcut: "Ctrl+Shift+P"
+              }
+            ]
+          : [
+              {
+                kind: "item",
+                label: "Link...",
+                commandId: "drawio-insert-link",
+                enabled: true,
+                checked: false,
+                shortcut: null
+              }
+            ]
+      )),
+      invokeMenuEntry: vi.fn(),
+      toggleShapesPanel: vi.fn(),
+      toggleFormatPanel: vi.fn()
     };
     Object.assign(documentStore.snapshot, {
       name: "architecture.drawio",
@@ -217,15 +270,44 @@ describe("EditorPane", () => {
 
     const menuButton = wrapper.find('button[aria-label="Open draw.io menu"]');
     const insertButton = wrapper.find('button[aria-label="Insert in draw.io"]');
+    const shapesButton = wrapper.find('button[aria-label="Toggle draw.io shapes panel"]');
+    const formatButton = wrapper.find('button[aria-label="Toggle draw.io format panel"]');
 
     expect(menuButton.exists()).toBe(true);
     expect(insertButton.exists()).toBe(true);
+    expect(shapesButton.exists()).toBe(true);
+    expect(formatButton.exists()).toBe(true);
 
     await menuButton.trigger("click");
-    await insertButton.trigger("click");
+    await flushPromises();
 
-    expect(editorStore.drawioHost.openMenu).toHaveBeenCalledTimes(1);
-    expect(editorStore.drawioHost.openInsertMenu).toHaveBeenCalledTimes(1);
+    expect(editorStore.drawioHost.fetchMenuModel).toHaveBeenCalledWith("diagram");
+    expect(wrapper.text()).toContain("Format");
+
+    const formatMenuItem = wrapper.findAll('[role="menuitem"]').find((item) => item.text().includes("Format"));
+    expect(formatMenuItem).toBeTruthy();
+
+    await formatMenuItem!.trigger("click");
+    await flushPromises();
+
+    expect(editorStore.drawioHost.invokeMenuEntry).toHaveBeenCalledWith("drawio-format");
+
+    await insertButton.trigger("click");
+    await flushPromises();
+
+    expect(editorStore.drawioHost.fetchMenuModel).toHaveBeenCalledWith("insert");
+    expect(wrapper.text()).toContain("Link...");
+
+    const insertMenuItem = wrapper.findAll('[role="menuitem"]').find((item) => item.text().includes("Link..."));
+    expect(insertMenuItem).toBeTruthy();
+
+    await insertMenuItem!.trigger("click");
+    await shapesButton.trigger("click");
+    await formatButton.trigger("click");
+
+    expect(editorStore.drawioHost.invokeMenuEntry).toHaveBeenCalledWith("drawio-insert-link");
+    expect(editorStore.drawioHost.toggleShapesPanel).toHaveBeenCalledTimes(1);
+    expect(editorStore.drawioHost.toggleFormatPanel).toHaveBeenCalledTimes(1);
 
     wrapper.unmount();
   });

@@ -18,6 +18,7 @@ import { useDocumentStore } from "@/stores/document";
 import type {
   AiArtifactVersion,
   AiConversationDetail,
+  AiConversationMessage,
   AiConversationSummary,
   AiTool,
   DocumentKind
@@ -45,6 +46,14 @@ function buildConversationScopeKey(tool: AiTool | null, path: string | null) {
   }
 
   return `${tool}:${path || "__temporary__"}`;
+}
+
+function isUnavailableDesktopApiError(error: unknown) {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  return error.message.includes("Desktop API is unavailable");
 }
 
 export const useAiConversationStore = defineStore("aiConversation", () => {
@@ -261,10 +270,34 @@ export const useAiConversationStore = defineStore("aiConversation", () => {
     };
   }
 
+  function upsertConversationMessage(message: AiConversationMessage) {
+    const currentDetail = conversationDetails.value[message.conversationId];
+    if (!currentDetail) {
+      return;
+    }
+
+    conversationDetails.value = {
+      ...conversationDetails.value,
+      [message.conversationId]: {
+        ...currentDetail,
+        messages: currentDetail.messages.some((entry) => entry.id === message.id)
+          ? currentDetail.messages.map((entry) => (entry.id === message.id ? message : entry))
+          : [...currentDetail.messages, message]
+      }
+    };
+  }
+
   watch(
     () => [documentStore.snapshot.kind, documentStore.snapshot.path],
     () => {
-      void ensureActiveFileConversations();
+      void ensureActiveFileConversations().catch((error) => {
+        if (isUnavailableDesktopApiError(error)) {
+          return null;
+        }
+
+        console.error("ensureActiveFileConversations failed", error);
+        return null;
+      });
     },
     { immediate: true }
   );
@@ -289,6 +322,7 @@ export const useAiConversationStore = defineStore("aiConversation", () => {
     refreshConversationDetail,
     restoreVersion,
     upsertConversationDetail,
+    upsertConversationMessage,
     getConversationDetailById,
     getConversationSummaryById,
     prependOptimisticVersion

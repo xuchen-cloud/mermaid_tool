@@ -1,7 +1,8 @@
 use tauri::AppHandle;
 
 use super::builtins::builtin_shape_library_packs;
-use super::capability::{AiExecutionPlanSnapshot, AiExecutionStage, AiTool, ShapeLibraryPack};
+use super::capability::{AiExecutionPlanSnapshot, AiExecutionStage, AiTool};
+use super::shape_library::{hydrate_shape_library_pack, summarize_shape_library_matches};
 use super::skills::list_skill_descriptors;
 
 const DRAWIO_PROTOCOL_RULES: &str = "FlowDesk draw.io protocol rules:\n- Only use registered draw.io library syntax from the selected libraries.\n- Do not guess `shape=` prefixes, `resIcon=`, `prIcon=`, or `image=img/lib/...` paths.\n- Prefer the safest built-in shapes first: rectangle, rounded box, ellipse, rhombus, container, or swimlane.\n- Do not use experimental or nonessential style keys such as `animation`, `glass`, `sketch`, undocumented image settings, or decorative flags unless they are explicitly required and known to work.\n- If exact vendor syntax is uncertain, degrade to a standard rectangle, rounded box, container, or swimlane with a visible label.\n- A label may contain line breaks only when the cell style includes `html=1`. Otherwise keep the label plain text without literal `<br>` tags.\n- Keep the output to one complete mxfile document with visible content.\n- During repair, if the previous draft may have loaded but ended up blank or empty after import/export, simplify styles aggressively before changing layout.";
@@ -21,6 +22,7 @@ pub fn compile_system_prompt(
 pub fn compile_user_prompt(
     app: &AppHandle,
     rendered_user_prompt: String,
+    query_text: &str,
     execution_plan: Option<&AiExecutionPlanSnapshot>,
 ) -> Result<String, String> {
     let Some(execution_plan) = execution_plan else {
@@ -48,8 +50,8 @@ pub fn compile_user_prompt(
                 .iter()
                 .any(|library_id| library_id == &pack.id)
         })
-        .cloned()
-        .collect::<Vec<_>>();
+        .map(hydrate_shape_library_pack)
+        .collect::<Result<Vec<_>, _>>()?;
 
     let stage_key = match execution_plan.stage {
         AiExecutionStage::Generate => "generate",
@@ -86,7 +88,10 @@ pub fn compile_user_prompt(
             })
             .collect::<Vec<_>>();
         if !fragments.is_empty() {
-            sections.push(format!("Selected skill guidance:\n- {}", fragments.join("\n- ")));
+            sections.push(format!(
+                "Selected skill guidance:\n- {}",
+                fragments.join("\n- ")
+            ));
         }
 
         let protocol_rules = selected_skills
@@ -94,7 +99,10 @@ pub fn compile_user_prompt(
             .flat_map(|skill| skill.manifest.protocol_rules.clone())
             .collect::<Vec<_>>();
         if !protocol_rules.is_empty() {
-            sections.push(format!("Skill protocol rules:\n- {}", protocol_rules.join("\n- ")));
+            sections.push(format!(
+                "Skill protocol rules:\n- {}",
+                protocol_rules.join("\n- ")
+            ));
         }
     }
 
@@ -104,47 +112,25 @@ pub fn compile_user_prompt(
             .filter_map(|pack| pack.snippet_templates.get(stage_key).cloned())
             .collect::<Vec<_>>();
         if !snippets.is_empty() {
-            sections.push(format!("Selected library guidance:\n- {}", snippets.join("\n- ")));
+            sections.push(format!(
+                "Selected library guidance:\n- {}",
+                snippets.join("\n- ")
+            ));
         }
 
-        let usage_hints = selected_libraries
+        let match_summaries = selected_libraries
             .iter()
-            .flat_map(|pack| summarize_library_constraints(pack))
+            .flat_map(|pack| {
+                summarize_shape_library_matches(pack, query_text, 10).unwrap_or_default()
+            })
             .collect::<Vec<_>>();
-        if !usage_hints.is_empty() {
-            sections.push(format!("Allowed library syntax summary:\n- {}", usage_hints.join("\n- ")));
+        if !match_summaries.is_empty() {
+            sections.push(format!(
+                "Matched library tokens:\n- {}",
+                match_summaries.join("\n- ")
+            ));
         }
     }
 
     Ok(sections.join("\n\n").trim().to_string())
-}
-
-fn summarize_library_constraints(pack: &ShapeLibraryPack) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !pack.style_prefixes.is_empty() {
-        lines.push(format!("{} prefixes: {}", pack.id, pack.style_prefixes.join(", ")));
-    }
-    if !pack.allowed_shapes.is_empty() {
-        lines.push(format!(
-            "{} shapes: {}",
-            pack.id,
-            pack.allowed_shapes.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
-        ));
-    }
-    if !pack.allowed_params.is_empty() {
-        for (key, values) in &pack.allowed_params {
-            if !values.is_empty() {
-                lines.push(format!(
-                    "{} {}: {}",
-                    pack.id,
-                    key,
-                    values.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
-                ));
-            }
-        }
-    }
-    if !pack.degrade_to.is_empty() {
-        lines.push(format!("{} fallback: {}", pack.id, pack.degrade_to.join(", ")));
-    }
-    lines
 }

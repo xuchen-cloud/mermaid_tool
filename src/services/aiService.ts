@@ -1,7 +1,10 @@
 import type {
   AiSkillDescriptor,
+  AiSemanticValidationResult,
   AiInputSourceSummary,
   AiSettingsSnapshot,
+  GetAiShapeLibraryDetailPayload,
+  GetAiShapeLibraryDetailResult,
   ImportAiSkillPackagePayload,
   ListAiShapeLibraryPacksPayload,
   ListAiSkillsPayload,
@@ -14,6 +17,7 @@ import type {
   ResolveAiExecutionPlanResult,
   SetAiSkillEnabledPayload,
   ShapeLibraryPack,
+  ValidateAiDrawioSemanticsPayload,
   GenerateAiDrawioPayload,
   GenerateAiMindmapPayload,
   GenerateAiMermaidPayload,
@@ -61,6 +65,13 @@ export async function listAiShapeLibraryPacks(
   return api.listAiShapeLibraryPacks(payload);
 }
 
+export async function getAiShapeLibraryDetail(
+  payload: GetAiShapeLibraryDetailPayload
+): Promise<GetAiShapeLibraryDetailResult> {
+  const api = getDesktopApi(["getAiShapeLibraryDetail"]);
+  return api.getAiShapeLibraryDetail(payload);
+}
+
 export async function listAiSkills(
   payload: ListAiSkillsPayload = {}
 ): Promise<AiSkillDescriptor[]> {
@@ -92,6 +103,13 @@ export async function resolveAiExecutionPlan(
 ): Promise<ResolveAiExecutionPlanResult> {
   const api = getDesktopApi(["resolveAiExecutionPlan"]);
   return api.resolveAiExecutionPlan(payload);
+}
+
+export async function validateAiDrawioSemantics(
+  payload: ValidateAiDrawioSemanticsPayload
+): Promise<AiSemanticValidationResult> {
+  const api = getDesktopApi(["validateAiDrawioSemantics"]);
+  return api.validateAiDrawioSemantics(payload);
 }
 
 export async function generateAiMermaid(payload: GenerateAiMermaidPayload) {

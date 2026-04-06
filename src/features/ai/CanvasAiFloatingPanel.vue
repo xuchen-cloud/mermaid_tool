@@ -7,17 +7,14 @@ import {
   FileImage,
   FileText,
   Globe,
-  Link2,
   ListTree,
   PanelRight,
-  Paperclip,
   RefreshCw,
   Sparkles,
   X
 } from "@lucide/vue";
 
 import Button from "@/ui/components/Button.vue";
-import InputField from "@/ui/components/InputField.vue";
 import TextAreaField from "@/ui/components/TextAreaField.vue";
 import { applySlashSkillSelection as applySlashSkillSelectionToPrompt } from "@/services/aiCapabilityService";
 import { t } from "@/services/i18n";
@@ -36,9 +33,6 @@ const documentStore = useDocumentStore();
 
 const thinkingRef = ref<HTMLElement | null>(null);
 const panelRef = ref<HTMLElement | null>(null);
-const fileInputRef = ref<HTMLInputElement | null>(null);
-const urlDraft = ref("");
-const showUrlInput = ref(false);
 const dragDepth = ref(0);
 const copiedTarget = ref<"result" | "error" | null>(null);
 let copiedTargetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -145,6 +139,10 @@ const canGenerate = computed(() =>
   )
 );
 
+const adjustingPending = computed(() =>
+  Boolean(currentSession.value && currentSession.value.composerMode === "adjust-pending")
+);
+
 const promptDisabled = computed(() =>
   Boolean(
     currentSession.value &&
@@ -152,7 +150,8 @@ const promptDisabled = computed(() =>
         currentSession.value.generating ||
         (!isMermaidSession.value &&
           "previewApplied" in currentSession.value &&
-          currentSession.value.previewApplied)
+          currentSession.value.previewApplied &&
+          !adjustingPending.value)
       )
   )
 );
@@ -164,19 +163,14 @@ const canManageInputs = computed(() =>
       !(
         !isMermaidSession.value &&
         "previewApplied" in currentSession.value &&
-        currentSession.value.previewApplied
+        currentSession.value.previewApplied &&
+        !adjustingPending.value
       )
   )
 );
 
-const sourceCount = computed(() => currentSession.value?.inputSources.length ?? 0);
 const dragOverlayVisible = computed(() =>
   Boolean(currentSession.value?.inputDragActive && canManageInputs.value)
-);
-const composerMetaText = computed(() =>
-  sourceCount.value
-    ? t("ai.input.readyCount", { count: sourceCount.value })
-    : t("ai.input.helper")
 );
 
 const showThinking = computed(() =>
@@ -204,6 +198,10 @@ const isInlineInputError = computed(() =>
       currentSession.value &&
       currentSession.value.requestToken === 0
   )
+);
+
+const showAdjustComposer = computed(() =>
+  Boolean(viewStage.value === "confirm" && currentSession.value?.composerMode === "adjust-pending")
 );
 
 const viewStage = computed<PanelStage>(() => {
@@ -393,6 +391,21 @@ const drawioPlanReasonText = computed(() => {
   return reason.map((entry) => entry.value).join(" · ");
 });
 
+function resolveDrawioExecutionPlanSkills(skillIds: string[]) {
+  const order = new Map(skillIds.map((skillId, index) => [skillId, index]));
+  return aiStore.drawioAvailableSkills
+    .filter((skill) => order.has(skill.id))
+    .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
+}
+
+const drawioPrimarySkillDescriptors = computed(() =>
+  resolveDrawioExecutionPlanSkills(aiStore.drawioSession.executionPlan?.selectedPrimarySkillIds ?? [])
+);
+
+const drawioAuxiliarySkillDescriptors = computed(() =>
+  resolveDrawioExecutionPlanSkills(aiStore.drawioSession.executionPlan?.selectedAuxiliarySkillIds ?? [])
+);
+
 watch(
   () => [showThinking.value, currentSession.value?.thinkingText ?? ""],
   async ([nextVisible]) => {
@@ -458,53 +471,10 @@ watch(
   () => currentSession.value?.open,
   (nextOpen) => {
     if (!nextOpen) {
-      showUrlInput.value = false;
-      urlDraft.value = "";
       dragDepth.value = 0;
     }
   }
 );
-
-function openFilePicker() {
-  if (!canManageInputs.value) {
-    return;
-  }
-
-  fileInputRef.value?.click();
-}
-
-async function handleFileSelection(event: Event) {
-  const input = event.target as HTMLInputElement | null;
-  const files = Array.from(input?.files ?? []);
-  if (files.length) {
-    await aiStore.addActiveInputFiles(files);
-  }
-
-  if (input) {
-    input.value = "";
-  }
-}
-
-function toggleUrlInput() {
-  if (!canManageInputs.value) {
-    return;
-  }
-
-  showUrlInput.value = !showUrlInput.value;
-  if (!showUrlInput.value) {
-    urlDraft.value = "";
-  }
-}
-
-async function importUrl() {
-  const imported = await aiStore.addActiveInputUrl(urlDraft.value);
-  if (!imported) {
-    return;
-  }
-
-  urlDraft.value = "";
-  showUrlInput.value = false;
-}
 
 async function removeInputSource(sourceId: string) {
   await aiStore.removeActiveInputSource(sourceId);
@@ -712,6 +682,22 @@ async function repair() {
   }
 }
 
+function adjust() {
+  if (activeKind.value === "mermaid-file") {
+    aiStore.reopenMermaidInlinePrompt();
+    return;
+  }
+
+  if (activeKind.value === "drawio-file") {
+    aiStore.reopenDrawioSessionPrompt();
+    return;
+  }
+
+  if (activeKind.value === "mindmap-file") {
+    aiStore.reopenMindmapSessionPrompt();
+  }
+}
+
 async function toggleCompare() {
   if (activeKind.value === "mermaid-file") {
     await aiStore.toggleMermaidComparePreview();
@@ -733,7 +719,11 @@ function applyDrawioSkill(skill: AiSkillDescriptor) {
     return;
   }
 
-  const next = applySlashSkillSelectionToPrompt(currentSession.value.prompt, skill);
+  const next = applySlashSkillSelectionToPrompt(
+    currentSession.value.prompt,
+    skill,
+    currentSession.value.manualSkillIds
+  );
   currentSession.value.prompt = next.prompt;
   aiStore.setDrawioManualSkills(next.manualSkillIds);
 }
@@ -836,20 +826,12 @@ async function copyErrorDetails() {
             @click="openDock"
           >
             <PanelRight class="h-4 w-4" />
-            Copilot
+            {{ t("ai.copilot.openDock") }}
           </Button>
         </div>
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4">
-        <input
-          ref="fileInputRef"
-          class="hidden"
-          type="file"
-          multiple
-          accept="image/*,.pdf,.txt,.md,.markdown,.mmd,.drawio,.mindmap,.json,.csv,.yaml,.yml,.xml"
-          @change="handleFileSelection"
-        >
         <div
           v-if="showDrawioExecutionPlan"
           class="space-y-2 rounded-[var(--radius-8)] border border-border bg-bg-subtle px-3 py-3"
@@ -862,11 +844,18 @@ async function copyErrorDetails() {
           </div>
           <div class="flex flex-wrap gap-2">
             <span
-              v-for="skill in aiStore.drawioAppliedSkillDescriptors"
+              v-for="skill in drawioPrimarySkillDescriptors"
               :key="skill.id"
               class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text"
             >
-              /{{ skill.id }}
+              primary · /{{ skill.id }}
+            </span>
+            <span
+              v-for="skill in drawioAuxiliarySkillDescriptors"
+              :key="skill.id"
+              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
+            >
+              aux · /{{ skill.id }}
             </span>
             <span
               v-for="pack in aiStore.drawioAppliedLibraries"
@@ -895,7 +884,23 @@ async function copyErrorDetails() {
             </Button>
           </div>
         </div>
-        <template v-if="viewStage === 'idle' || isInlineInputError">
+        <template v-if="viewStage === 'idle' || isInlineInputError || showAdjustComposer">
+          <div
+            v-if="showAdjustComposer"
+            class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-success)_24%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-success)_10%,transparent)] px-3 py-3"
+          >
+            <p class="text-ui font-medium text-[var(--color-success)]">{{ t(currentSession.statusKey) }}</p>
+            <p class="text-ui text-text">{{ confirmMessage }}</p>
+          </div>
+
+          <div
+            v-if="showAdjustComposer && currentSession.adjustmentError"
+            class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-3"
+          >
+            <p class="text-ui font-medium text-danger">{{ t("ai.inline.adjust") }}</p>
+            <p class="text-ui text-danger">{{ currentSession.adjustmentError }}</p>
+          </div>
+
           <div
             v-if="isInlineInputError"
             class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-3"
@@ -943,28 +948,6 @@ async function copyErrorDetails() {
                   <X class="h-3.5 w-3.5" />
                 </button>
               </div>
-            </div>
-
-            <div
-              v-if="showUrlInput"
-              class="flex items-center gap-2 border-b border-border px-3 py-2"
-            >
-              <Link2 class="h-4 w-4 shrink-0 text-text-soft" />
-              <InputField
-                v-model="urlDraft"
-                class="border-0 bg-transparent px-0"
-                :disabled="currentSession.inputBusy"
-                :placeholder="t('ai.input.urlPlaceholder')"
-                @keydown.enter.prevent="importUrl"
-              />
-              <Button
-                variant="primary"
-                size="sm"
-                :disabled="currentSession.inputBusy || !urlDraft.trim()"
-                @click="importUrl"
-              >
-                {{ t("ai.input.urlImport") }}
-              </Button>
             </div>
 
             <div
@@ -1025,38 +1008,40 @@ async function copyErrorDetails() {
             </div>
 
             <div class="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  :disabled="!canManageInputs || currentSession.inputBusy"
-                  @click="openFilePicker"
-                >
-                  <Paperclip class="h-4 w-4" />
-                  {{ t("ai.input.upload") }}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  :disabled="!canManageInputs || currentSession.inputBusy"
-                  @click="toggleUrlInput"
-                >
-                  <Link2 class="h-4 w-4" />
-                  {{ t(showUrlInput ? "ai.input.urlClose" : "ai.input.url") }}
-                </Button>
-                <span class="text-ui text-text-soft">
-                  {{ composerMetaText }}
-                </span>
-              </div>
-
               <div class="ml-auto flex flex-wrap items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="md"
-                  @click="reject"
-                >
-                  {{ t("ai.inline.reject") }}
-                </Button>
+                <template v-if="showAdjustComposer">
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    @click="accept"
+                  >
+                    {{ t("ai.inline.accept") }}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="md"
+                    @click="reject"
+                  >
+                    {{ t("ai.inline.cancel") }}
+                  </Button>
+                  <Button
+                    v-if="canCompare"
+                    :variant="currentSession.compareShowingOriginal ? 'subtle' : 'ghost'"
+                    size="md"
+                    @click="toggleCompare"
+                  >
+                    {{ compareLabel }}
+                  </Button>
+                </template>
+                <template v-else>
+                  <Button
+                    variant="ghost"
+                    size="md"
+                    @click="reject"
+                  >
+                    {{ t("ai.inline.reject") }}
+                  </Button>
+                </template>
                 <Button
                   variant="primary"
                   size="md"
@@ -1158,6 +1143,13 @@ async function copyErrorDetails() {
               @click="accept"
             >
               {{ t("ai.inline.accept") }}
+            </Button>
+            <Button
+              variant="ghost"
+              size="md"
+              @click="adjust"
+            >
+              {{ t("ai.inline.adjust") }}
             </Button>
             <Button
               variant="ghost"

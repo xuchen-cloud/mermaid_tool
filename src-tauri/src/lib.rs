@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{Emitter, Manager, RunEvent, WebviewWindowBuilder};
 use tauri::webview::WebviewWindow;
+use tauri::{Emitter, Manager, RunEvent, WebviewWindowBuilder};
 use tauri_plugin_single_instance::init as single_instance;
 
 #[derive(Debug, Clone, Default)]
@@ -77,38 +77,41 @@ impl WindowRoutingState {
 
     fn find_window_for_open_file(&self, file_path: &str) -> Option<String> {
         let normalized_file_path = normalize_path(file_path);
-        self.window_contexts.lock().ok().and_then(|window_contexts| {
-            window_contexts
-                .iter()
-                .find(|(_, context)| {
-                    context
-                        .active_file_path
-                        .as_deref()
-                        .map(normalize_path)
-                        == Some(normalized_file_path.clone())
-                        || context
-                            .open_tabs
-                            .iter()
-                            .any(|path| normalize_path(path) == normalized_file_path)
-                })
-                .map(|(label, _)| label.clone())
-        })
+        self.window_contexts
+            .lock()
+            .ok()
+            .and_then(|window_contexts| {
+                window_contexts
+                    .iter()
+                    .find(|(_, context)| {
+                        context.active_file_path.as_deref().map(normalize_path)
+                            == Some(normalized_file_path.clone())
+                            || context
+                                .open_tabs
+                                .iter()
+                                .any(|path| normalize_path(path) == normalized_file_path)
+                    })
+                    .map(|(label, _)| label.clone())
+            })
     }
 
     fn find_window_for_workspace_file(&self, file_path: &str) -> Option<String> {
         let normalized_file_path = normalize_path(file_path);
-        self.window_contexts.lock().ok().and_then(|window_contexts| {
-            window_contexts
-                .iter()
-                .find(|(_, context)| {
-                    context
-                        .workspace_root
-                        .as_deref()
-                        .map(|root| is_same_or_descendant_path(root, &normalized_file_path))
-                        .unwrap_or(false)
-                })
-                .map(|(label, _)| label.clone())
-        })
+        self.window_contexts
+            .lock()
+            .ok()
+            .and_then(|window_contexts| {
+                window_contexts
+                    .iter()
+                    .find(|(_, context)| {
+                        context
+                            .workspace_root
+                            .as_deref()
+                            .map(|root| is_same_or_descendant_path(root, &normalized_file_path))
+                            .unwrap_or(false)
+                    })
+                    .map(|(label, _)| label.clone())
+            })
     }
 
     fn has_registered_contexts(&self) -> bool {
@@ -149,7 +152,8 @@ pub fn run() {
                 )?;
             }
 
-            let startup_paths = collect_external_paths(std::env::args().collect(), current_working_directory());
+            let startup_paths =
+                collect_external_paths(std::env::args().collect(), current_working_directory());
             let state = app.state::<WindowRoutingState>();
             route_external_open_paths(app.handle(), &state, startup_paths, true);
 
@@ -185,6 +189,7 @@ pub fn run() {
             ai::archive_ai_conversation,
             ai::get_ai_conversation,
             ai::append_ai_message,
+            ai::attach_ai_message_input_sources,
             ai::start_ai_run,
             ai::cancel_ai_run,
             ai::finalize_ai_artifact,
@@ -192,11 +197,13 @@ pub fn run() {
             ai::restore_ai_version,
             ai::delete_ai_attachment,
             ai::list_ai_shape_library_packs,
+            ai::get_ai_shape_library_detail,
             ai::list_ai_skills,
             ai::import_ai_skill_package,
             ai::remove_ai_skill,
             ai::set_ai_skill_enabled,
             ai::resolve_ai_execution_plan,
+            ai::validate_ai_drawio_semantics,
             ai::generate_ai_mermaid,
             ai::generate_ai_mermaid_stream,
             ai::generate_ai_mindmap,
@@ -284,9 +291,7 @@ fn resolve_workspace_file_type_from_path(path: &Path) -> Option<&'static str> {
 fn build_pending_external_open_payload(
     path: &Path,
 ) -> Result<commands::PendingExternalOpenPayload, String> {
-    let source_path = path
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let source_path = path.canonicalize().map_err(|error| error.to_string())?;
     let file_type = resolve_workspace_file_type_from_path(&source_path)
         .ok_or_else(|| "Unsupported external file type.".to_string())?;
     let source = fs::read_to_string(&source_path).map_err(|error| error.to_string())?;
@@ -387,10 +392,7 @@ fn focus_and_route_existing_window<R: tauri::Runtime>(
     focus_window(app, label)
 }
 
-fn focus_window<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    label: &str,
-) -> Result<(), String> {
+fn focus_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) -> Result<(), String> {
     let window = app
         .get_webview_window(label)
         .ok_or_else(|| format!("Window \"{label}\" not found."))?;

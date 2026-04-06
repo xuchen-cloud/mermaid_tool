@@ -375,6 +375,44 @@ test("lets you type a new file name immediately after choosing a file type", asy
   await expect(page.getByText("untitledrelease-plan.drawio", { exact: true })).toHaveCount(0);
 });
 
+test("keeps the quick-create dropdown aligned to the new-file trigger", async ({ page }) => {
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  const createTrigger = page.getByTestId("workspace-create-menu-trigger");
+  await createTrigger.click();
+  await expect(page.getByRole("menuitem", { name: "New Mermaid file" })).toBeVisible();
+
+  const alignment = await page.evaluate(() => {
+    const trigger = document.querySelector("[data-testid='workspace-create-menu-trigger']");
+    const menu = Array.from(document.querySelectorAll("[role='menu']")).find(
+      (node) =>
+        node.textContent?.includes("New Mermaid file")
+        && !node.textContent?.includes("New folder")
+    );
+
+    if (!trigger || !menu) {
+      return null;
+    }
+
+    const triggerBox = trigger.getBoundingClientRect();
+    const menuBox = menu.getBoundingClientRect();
+
+    return {
+      leftDelta: Math.abs(menuBox.left - triggerBox.left),
+      widthDelta: Math.abs(menuBox.width - triggerBox.width),
+      verticalGap: menuBox.top - triggerBox.bottom
+    };
+  });
+
+  expect(alignment).not.toBeNull();
+  expect(alignment?.leftDelta ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(1);
+  expect(alignment?.widthDelta ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(1);
+  expect(alignment?.verticalGap ?? Number.NEGATIVE_INFINITY).toBeGreaterThanOrEqual(4);
+});
+
 test("opens multiple workspace files as editor tabs and switches between them from the tab bar", async ({ page }) => {
   await page.goto("/#/welcome");
 
@@ -433,7 +471,7 @@ test("opens multiple workspace files as editor tabs and switches between them fr
   await expectActiveTab(page, "/workspace/diagram.mmd", "diagram.mmd");
 });
 
-test("removes the inner draw.io zoom controls while keeping the page actions available", async ({ page }) => {
+test("keeps draw.io page actions and panel toggles available from the outer editor chrome", async ({ page }) => {
   await page.goto("/#/welcome");
 
   await page.getByRole("button", { name: "Open Workspace" }).click();
@@ -453,16 +491,100 @@ test("removes the inner draw.io zoom controls while keeping the page actions ava
   await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
   const outerMenuButton = page.getByRole("button", { name: "Open draw.io menu" });
   const outerInsertButton = page.getByRole("button", { name: "Insert in draw.io" });
+  const outerShapesButton = page.getByRole("button", { name: "Toggle draw.io shapes panel" });
+  const outerFormatButton = page.getByRole("button", { name: "Toggle draw.io format panel" });
   await expect(outerMenuButton).toBeVisible();
   await expect(outerInsertButton).toBeVisible();
+  await expect(outerShapesButton).toBeVisible();
+  await expect(outerFormatButton).toBeVisible();
+  const shapesPanelToggle = drawioFrame.locator(
+    '[data-mermaid-role="panel-header-toggle"][data-panel-role="shapes"]'
+  );
+  const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+  const formatPanelToggle = drawioFrame.locator(
+    '[data-mermaid-role="panel-header-toggle"][data-panel-role="format"]'
+  );
+  const formatRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="format"]');
 
   await outerMenuButton.click();
-  await expect(drawioFrame.locator(".mxPopupMenu:visible").first()).toBeVisible();
-  await page.keyboard.press("Escape");
+  const formatMenuItem = page.getByRole("menuitem", { name: /^Format/ });
+  await expect(formatMenuItem).toBeVisible();
+  await expect(drawioFrame.locator(".mxPopupMenu:visible")).toHaveCount(0);
+  await expect(formatMenuItem.locator("svg")).toHaveCount(1);
+
+  const menuAlignment = await page.evaluate(() => {
+    const trigger = document.querySelector("[data-testid='drawio-menu-trigger']");
+    const menu = Array.from(document.querySelectorAll("[role='menu']")).find(
+      (node) =>
+        node.textContent?.includes("Format")
+        && node.textContent?.includes("Help")
+    );
+
+    if (!trigger || !menu) {
+      return null;
+    }
+
+    const triggerBox = trigger.getBoundingClientRect();
+    const menuBox = menu.getBoundingClientRect();
+
+    return {
+      leftDelta: Math.abs(menuBox.left - triggerBox.left),
+      verticalGap: menuBox.top - triggerBox.bottom
+    };
+  });
+
+  expect(menuAlignment).not.toBeNull();
+  expect(menuAlignment?.leftDelta ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(1);
+  expect(menuAlignment?.verticalGap ?? Number.NEGATIVE_INFINITY).toBeGreaterThanOrEqual(4);
+
+  await formatMenuItem.click();
+  await expect(formatPanelToggle).toBeHidden();
+  await expect(formatRail).toHaveAttribute("data-state", "collapsed");
+
+  await outerMenuButton.click();
+  await page.getByRole("menuitem", { name: /^Format/ }).click();
+  await expect(formatPanelToggle).toBeVisible();
+  await expect(formatRail).toHaveAttribute("data-state", "expanded");
+
+  await outerMenuButton.click();
+  await page.getByRole("menuitem", { name: "File" }).hover();
+  const pageSetupMenuItem = page.getByRole("menuitem", { name: /Page Setup/i });
+  await expect(pageSetupMenuItem).toBeVisible();
+  await pageSetupMenuItem.click();
+  await expect(pageSetupMenuItem).toBeHidden();
 
   await outerInsertButton.click();
-  await expect(drawioFrame.locator(".mxPopupMenu:visible").first()).toBeVisible();
-  await page.keyboard.press("Escape");
+  const insertLinkMenuItem = page.getByRole("menuitem", { name: /Link/i });
+  await expect(insertLinkMenuItem).toBeVisible();
+
+  const insertAlignment = await page.evaluate(() => {
+    const trigger = document.querySelector("[data-testid='drawio-insert-trigger']");
+    const menu = Array.from(document.querySelectorAll("[role='menu']")).find(
+      (node) =>
+        node.textContent?.includes("Link")
+        && node.textContent?.includes("Image")
+    );
+
+    if (!trigger || !menu) {
+      return null;
+    }
+
+    const triggerBox = trigger.getBoundingClientRect();
+    const menuBox = menu.getBoundingClientRect();
+
+    return {
+      leftDelta: Math.abs(menuBox.left - triggerBox.left),
+      verticalGap: menuBox.top - triggerBox.bottom
+    };
+  });
+
+  expect(insertAlignment).not.toBeNull();
+  expect(insertAlignment?.leftDelta ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(1);
+  expect(insertAlignment?.verticalGap ?? Number.NEGATIVE_INFINITY).toBeGreaterThanOrEqual(4);
+
+  await insertLinkMenuItem.click();
+  await expect(drawioFrame.locator(".geUrlLinkContainer input[type='text']").first()).toBeVisible();
+  await drawioFrame.locator("body").press("Escape");
 
   const chromeState = await drawioFrame.locator("body").evaluate(() => {
     // draw.io may keep hidden controls in the DOM, so this regression test checks
@@ -615,13 +737,26 @@ test("removes the inner draw.io zoom controls while keeping the page actions ava
   ).not.toBe("none");
   expect(chromeState.deleteButton).toBeNull();
 
-  const shapesPanelToggle = drawioFrame.locator(
-    '[data-mermaid-role="panel-header-toggle"][data-panel-role="shapes"]'
-  );
-  const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
-
   await expect(shapesRail).toBeVisible();
   await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+  await expect(formatRail).toBeVisible();
+  await expect(formatRail).toHaveAttribute("data-state", "expanded");
+
+  await outerShapesButton.click();
+  await expect(shapesPanelToggle).toBeHidden();
+  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+
+  await outerShapesButton.click();
+  await expect(shapesPanelToggle).toBeVisible();
+  await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+
+  await outerFormatButton.click();
+  await expect(formatPanelToggle).toBeHidden();
+  await expect(formatRail).toHaveAttribute("data-state", "collapsed");
+
+  await outerFormatButton.click();
+  await expect(formatPanelToggle).toBeVisible();
+  await expect(formatRail).toHaveAttribute("data-state", "expanded");
 
   await shapesRail.evaluate((node: HTMLElement) => node.click());
   await expect(shapesPanelToggle).toBeHidden();

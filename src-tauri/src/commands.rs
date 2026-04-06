@@ -669,7 +669,11 @@ fn read_workspace_children_internal(
             }
 
             let entry_metadata = entry.metadata().map_err(error_to_string)?;
-            children.push(build_workspace_directory_stub(&entry_path, false, &entry_metadata));
+            children.push(build_workspace_directory_stub(
+                &entry_path,
+                false,
+                &entry_metadata,
+            ));
             continue;
         }
 
@@ -1231,7 +1235,11 @@ mod tests {
         let target_root = temp_workspace("copy-target");
         let source_file = source_root.join("system.drawio");
         fs::write(&source_file, DEFAULT_DRAWIO_FILE_CONTENT).unwrap();
-        fs::write(target_root.join("system.drawio"), DEFAULT_DRAWIO_FILE_CONTENT).unwrap();
+        fs::write(
+            target_root.join("system.drawio"),
+            DEFAULT_DRAWIO_FILE_CONTENT,
+        )
+        .unwrap();
 
         let result = copy_file_into_workspace(CopyFileIntoWorkspaceOptions {
             source_path: path_to_string(&source_file),

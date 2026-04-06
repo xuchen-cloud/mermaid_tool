@@ -1,3 +1,4 @@
+import { flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -17,19 +18,71 @@ import { createPinia, setActivePinia } from "pinia";
     mockRemoveAiSkill,
     mockSetAiSkillEnabled,
     mockResolveAiExecutionPlan,
-  mockRenderMermaidSvg,
-  mockListenToDesktopEvent,
-  streamEventHandler
+    mockValidateAiDrawioSemantics,
+    mockListAiConversations,
+    mockCreateAiConversation,
+    mockSetAiConversationActive,
+    mockRenameAiConversation,
+    mockArchiveAiConversation,
+    mockGetAiConversation,
+    mockAppendAiMessage,
+    mockStartAiRun,
+    mockCancelAiRun,
+    mockFinalizeAiArtifact,
+    mockRestoreAiVersion,
+    resetConversationServiceState,
+    mockRenderMermaidSvg,
+    mockListenToDesktopEvent,
+    streamEventHandler
 } = vi.hoisted(() => {
   let currentStreamHandler:
     | ((event: { payload?: unknown }) => void)
     | null = null;
+  let conversationSequence = 0;
+  let messageSequence = 0;
+  let runSequence = 0;
+  let versionSequence = 0;
+  let timestamp = 1_700_000_000_000;
+  let conversationsById: Record<string, any> = {};
+  let scopeConversationIds: Record<string, string[]> = {};
+  let inputSourceIdsByMessageId: Record<string, string[]> = {};
+
+  const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+  const nextTimestamp = () => ++timestamp;
+  const buildScopeKey = (tool: string, filePath: string) => `${tool}:${filePath}`;
+  const touchConversation = (conversationId: string) => {
+    const detail = conversationsById[conversationId];
+    if (!detail) {
+      return;
+    }
+
+    detail.conversation.updatedAt = nextTimestamp();
+  };
+  const ensureConversation = (conversationId: string) => {
+    const detail = conversationsById[conversationId];
+    if (!detail) {
+      throw new Error(`Unknown conversation: ${conversationId}`);
+    }
+
+    return detail;
+  };
+  const resetConversationServiceState = () => {
+    conversationSequence = 0;
+    messageSequence = 0;
+    runSequence = 0;
+    versionSequence = 0;
+    timestamp = 1_700_000_000_000;
+    conversationsById = {};
+    scopeConversationIds = {};
+    inputSourceIdsByMessageId = {};
+  };
 
   return {
     mockLoadAiSettings: vi.fn(async () => ({
       enabled: true,
       baseUrl: "https://example.test/v1",
       model: "mock-model",
+      runtimeProfile: "auto",
       systemPromptTemplate: "system",
       userPromptTemplate: "user",
       drawioSystemPromptTemplate: "drawio-system",
@@ -43,6 +96,7 @@ import { createPinia, setActivePinia } from "pinia";
       enabled: Boolean(draft.enabled),
       baseUrl: String(draft.baseUrl ?? ""),
       model: String(draft.model ?? ""),
+      runtimeProfile: String(draft.runtimeProfile ?? "auto"),
       systemPromptTemplate: String(draft.systemPromptTemplate ?? ""),
       userPromptTemplate: String(draft.userPromptTemplate ?? ""),
       drawioSystemPromptTemplate: String(draft.drawioSystemPromptTemplate ?? ""),
@@ -160,6 +214,302 @@ import { createPinia, setActivePinia } from "pinia";
       selectedSkills: [],
       selectedLibraries: []
     })),
+    mockValidateAiDrawioSemantics: vi.fn(async ({ executionPlan }: { executionPlan?: { selectedLibraryIds?: string[] } | null }) => ({
+      valid: true,
+      issues: [],
+      repairMessage: "",
+      selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+    })),
+    mockListAiConversations: vi.fn(async ({ filePath, tool }: { filePath: string; tool: string }) => {
+      const scopeKey = buildScopeKey(tool, filePath);
+      const conversationIds = scopeConversationIds[scopeKey] ?? [];
+      return clone(
+        conversationIds
+          .map((conversationId) => conversationsById[conversationId]?.conversation)
+          .filter(Boolean)
+      );
+    }),
+    mockCreateAiConversation: vi.fn(async ({
+      filePath,
+      documentKind,
+      tool,
+      title
+    }: {
+      filePath: string;
+      documentKind: string;
+      tool: string;
+      title?: string | null;
+    }) => {
+      const conversationId = `conversation-${++conversationSequence}`;
+      const scopeKey = buildScopeKey(tool, filePath);
+      const summary = {
+        id: conversationId,
+        title: title?.trim() || `${tool} chat`,
+        tool,
+        documentKind,
+        filePath,
+        active: true,
+        archived: false,
+        createdAt: nextTimestamp(),
+        updatedAt: nextTimestamp(),
+        lastMessageAt: null
+      };
+
+      for (const siblingId of scopeConversationIds[scopeKey] ?? []) {
+        if (conversationsById[siblingId]) {
+          conversationsById[siblingId].conversation.active = false;
+        }
+      }
+
+      conversationsById[conversationId] = {
+        conversation: summary,
+        messages: [],
+        runs: [],
+        versions: []
+      };
+      scopeConversationIds[scopeKey] = [...(scopeConversationIds[scopeKey] ?? []), conversationId];
+      return clone(summary);
+    }),
+    mockSetAiConversationActive: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      const detail = ensureConversation(conversationId);
+      const scopeKey = buildScopeKey(detail.conversation.tool, detail.conversation.filePath);
+      for (const siblingId of scopeConversationIds[scopeKey] ?? []) {
+        if (conversationsById[siblingId]) {
+          conversationsById[siblingId].conversation.active = siblingId === conversationId;
+        }
+      }
+      touchConversation(conversationId);
+      return clone(detail.conversation);
+    }),
+    mockRenameAiConversation: vi.fn(async ({ conversationId, title }: { conversationId: string; title: string }) => {
+      const detail = ensureConversation(conversationId);
+      detail.conversation.title = title;
+      touchConversation(conversationId);
+      return clone(detail.conversation);
+    }),
+    mockArchiveAiConversation: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      const detail = ensureConversation(conversationId);
+      detail.conversation.archived = true;
+      touchConversation(conversationId);
+      return clone(detail.conversation);
+    }),
+    mockGetAiConversation: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      return clone(ensureConversation(conversationId));
+    }),
+    mockAppendAiMessage: vi.fn(async ({
+      conversationId,
+      role,
+      text,
+      inputSourceIds
+    }: {
+      conversationId: string;
+      role?: "system" | "user" | "assistant" | null;
+      text: string;
+      inputSourceIds?: string[] | null;
+    }) => {
+      const detail = ensureConversation(conversationId);
+      const messageId = `message-${++messageSequence}`;
+      const nextInputSourceIds = [...(inputSourceIds ?? [])];
+      inputSourceIdsByMessageId[messageId] = nextInputSourceIds;
+      const message = {
+        id: messageId,
+        conversationId,
+        role: role ?? "user",
+        text,
+        reasoning: "",
+        error: "",
+        attachments: nextInputSourceIds.map((sourceId) => ({
+          id: `attachment-${sourceId}`,
+          messageId,
+          kind: "text",
+          name: sourceId,
+          mimeType: "text/plain",
+          sourceUri: null,
+          charCount: null,
+          sha256: sourceId,
+          filePath: "",
+          createdAt: nextTimestamp()
+        })),
+        createdAt: nextTimestamp()
+      };
+      detail.messages = [...detail.messages, message];
+      detail.conversation.lastMessageAt = message.createdAt;
+      touchConversation(conversationId);
+      return clone(message);
+    }),
+    mockStartAiRun: vi.fn(async ({
+      conversationId,
+      userMessageId,
+      mergeMode,
+      currentContent,
+      previousContent,
+      validationError,
+      shellMode,
+      executionPlanId,
+      executionSnapshotHash,
+      executionStage
+    }: {
+      conversationId: string;
+      userMessageId: string;
+      mergeMode?: boolean | null;
+      currentContent?: string | null;
+      previousContent?: string | null;
+      validationError?: string | null;
+      shellMode?: string | null;
+      executionPlanId?: string | null;
+      executionSnapshotHash?: string | null;
+      executionStage?: string | null;
+    }) => {
+      const detail = ensureConversation(conversationId);
+      const userMessage = detail.messages.find((entry: { id: string }) => entry.id === userMessageId);
+      const requestToken = runSequence + 1;
+      let artifactCandidate = "";
+      let model = "mock-model";
+
+      if (detail.conversation.tool === "drawio") {
+        const result = await mockGenerateAiDrawioStream({
+          prompt: userMessage?.text ?? "",
+          currentXml: currentContent ?? null,
+          mergeMode,
+          previousXml: previousContent ?? null,
+          validationError: validationError ?? null,
+          inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
+          requestToken,
+          executionPlanId: executionPlanId ?? null,
+          executionSnapshotHash: executionSnapshotHash ?? null,
+          executionStage: executionStage ?? null
+        });
+        artifactCandidate = result.drawioXml;
+        model = result.model;
+      } else if (detail.conversation.tool === "mindmap") {
+        const result = await mockGenerateAiMindmapStream({
+          prompt: userMessage?.text ?? "",
+          currentMarkdown: currentContent ?? null,
+          mergeMode,
+          previousMarkdown: previousContent ?? null,
+          validationError: validationError ?? null,
+          inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
+          requestToken,
+          executionPlanId: executionPlanId ?? null,
+          executionSnapshotHash: executionSnapshotHash ?? null,
+          executionStage: executionStage ?? null
+        });
+        artifactCandidate = result.mindmapMarkdown;
+        model = result.model;
+      } else {
+        const result = await mockGenerateAiMermaidStream({
+          prompt: userMessage?.text ?? "",
+          currentCode: currentContent ?? null,
+          mergeMode,
+          previousCode: previousContent ?? null,
+          validationError: validationError ?? null,
+          inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
+          requestToken,
+          executionPlanId: executionPlanId ?? null,
+          executionSnapshotHash: executionSnapshotHash ?? null,
+          executionStage: executionStage ?? null
+        });
+        artifactCandidate = result.mermaidText;
+        model = result.model;
+      }
+
+      const runId = `run-${++runSequence}`;
+      const run = {
+        id: runId,
+        conversationId,
+        userMessageId,
+        assistantMessageId: null,
+        tool: detail.conversation.tool,
+        providerHost: "example.test",
+        model,
+        stage: executionStage ?? "generate",
+        shellMode: shellMode ?? "floating",
+        status: "completed",
+        requestMeta: null,
+        promptTemplateSnapshot: null,
+        executionPlanSnapshot: executionPlanId
+          ? {
+              executionPlanId,
+              snapshotHash: executionSnapshotHash ?? null
+            }
+          : null,
+        validationErrors: null,
+        partialOutput: artifactCandidate,
+        reasoningOutput: "",
+        artifactCandidate,
+        repairAttempted: executionStage === "repair",
+        artifactApplied: false,
+        error: "",
+        createdAt: nextTimestamp(),
+        updatedAt: nextTimestamp(),
+        completedAt: nextTimestamp()
+      };
+      detail.runs = [...detail.runs.filter((entry: { id: string }) => entry.id !== runId), run];
+      touchConversation(conversationId);
+      return clone(run);
+    }),
+    mockCancelAiRun: vi.fn(async ({ runId }: { runId: string }) => {
+      for (const detail of Object.values(conversationsById)) {
+        const run = detail.runs.find((entry: { id: string }) => entry.id === runId);
+        if (run) {
+          run.status = "cancelled";
+          run.updatedAt = nextTimestamp();
+          run.completedAt = nextTimestamp();
+          touchConversation(detail.conversation.id);
+          break;
+        }
+      }
+      return true;
+    }),
+    mockFinalizeAiArtifact: vi.fn(async ({
+      conversationId,
+      runId,
+      content,
+      canonicalContent,
+      valid,
+      validationError,
+      apply
+    }: {
+      conversationId: string;
+      runId: string;
+      content: string;
+      canonicalContent?: string | null;
+      valid: boolean;
+      validationError?: string | null;
+      apply?: boolean | null;
+    }) => {
+      const detail = ensureConversation(conversationId);
+      const version = {
+        id: `version-${++versionSequence}`,
+        conversationId,
+        runId,
+        tool: detail.conversation.tool,
+        content,
+        canonicalContent: canonicalContent ?? content,
+        valid,
+        validationError: validationError ?? "",
+        applied: Boolean(apply),
+        createdAt: nextTimestamp()
+      };
+      detail.versions = [version, ...detail.versions];
+      const run = detail.runs.find((entry: { id: string }) => entry.id === runId);
+      if (run) {
+        run.artifactApplied = Boolean(apply);
+        run.updatedAt = nextTimestamp();
+      }
+      touchConversation(conversationId);
+      return clone(version);
+    }),
+    mockRestoreAiVersion: vi.fn(async ({ versionId }: { versionId: string }) => {
+      for (const detail of Object.values(conversationsById)) {
+        const version = detail.versions.find((entry: { id: string }) => entry.id === versionId);
+        if (version) {
+          return { version: clone(version) };
+        }
+      }
+
+      throw new Error(`Unknown version: ${versionId}`);
+    }),
     mockRenderMermaidSvg: vi.fn(async (source: string) => {
       if (source.includes("INVALID")) {
         throw new Error("Parse failed");
@@ -182,6 +532,7 @@ import { createPinia, setActivePinia } from "pinia";
         currentStreamHandler = null;
       };
     }),
+    resetConversationServiceState,
     streamEventHandler: () => currentStreamHandler
   };
 });
@@ -200,13 +551,29 @@ vi.mock("@/services/aiService", () => ({
   removeAiSkill: mockRemoveAiSkill,
   setAiSkillEnabled: mockSetAiSkillEnabled,
   resolveAiExecutionPlan: mockResolveAiExecutionPlan,
+  validateAiDrawioSemantics: mockValidateAiDrawioSemantics,
   generateAiMermaidStream: mockGenerateAiMermaidStream,
   generateAiDrawioStream: mockGenerateAiDrawioStream,
   generateAiMindmapStream: mockGenerateAiMindmapStream
 }));
 
+vi.mock("@/services/aiConversationService", () => ({
+  listAiConversations: mockListAiConversations,
+  createAiConversation: mockCreateAiConversation,
+  setAiConversationActive: mockSetAiConversationActive,
+  renameAiConversation: mockRenameAiConversation,
+  archiveAiConversation: mockArchiveAiConversation,
+  getAiConversation: mockGetAiConversation,
+  appendAiMessage: mockAppendAiMessage,
+  startAiRun: mockStartAiRun,
+  cancelAiRun: mockCancelAiRun,
+  finalizeAiArtifact: mockFinalizeAiArtifact,
+  restoreAiVersion: mockRestoreAiVersion
+}));
+
 vi.mock("@/services/desktopApi", () => ({
-  listenToDesktopEvent: mockListenToDesktopEvent
+  listenToDesktopEvent: mockListenToDesktopEvent,
+  isTauriEnvironment: vi.fn(() => false)
 }));
 
 vi.mock("@/services/mermaidRenderer", () => ({
@@ -233,6 +600,8 @@ vi.mock("@/mindmap/simple-mind-map-host.js", () => ({
 }));
 
 import { useAiStore } from "@/stores/ai";
+import { useAiComposerStore } from "@/stores/aiComposer";
+import { useAiRuntimeStore } from "@/stores/aiRuntime";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { usePreviewStore } from "@/stores/preview";
@@ -241,6 +610,7 @@ describe("ai store", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     window.__MERMAID_TOOL_DESKTOP_API__ = {};
+    resetConversationServiceState();
     vi.clearAllMocks();
     vi.useRealTimers();
   });
@@ -969,5 +1339,298 @@ describe("ai store", () => {
     expect(aiStore.mindmapSession.open).toBe(false);
     expect(aiStore.mindmapSession.proposal).toBe("");
     expect(replaceDocument).not.toHaveBeenCalled();
+  });
+
+  it("uses the latest pending success candidate as the Copilot base without forcing accept first", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/copilot-success.mmd";
+    documentStore.snapshot.name = "copilot-success.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Document] --> B[Base]";
+    await nextTick();
+
+    const scopeKey = "mermaid-file:/ws/copilot-success.mmd";
+    const pendingContent = "flowchart TD\n  A[Pending] --> B[Candidate]";
+    aiStore.upsertPendingArtifactForScope(
+      scopeKey,
+      aiStore.buildPendingArtifactForResult({
+        conversationId: "pending-conversation-1",
+        runId: "pending-run-1",
+        versionId: "pending-version-1",
+        valid: true,
+        content: pendingContent,
+        validationError: "",
+        baseSource: "document",
+        projectedInFloating: false
+      })
+    );
+
+    composerStore.setPrompt("Tighten the unpublished candidate");
+    const run = await runtimeStore.startConversationRun("generate", "copilot");
+
+    expect(run?.id).toBeTruthy();
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        currentContent: pendingContent,
+        previousContent: null,
+        validationError: null,
+        executionStage: "generate",
+        shellMode: "copilot"
+      })
+    );
+    expect(aiStore.activePendingArtifact?.supersededByRunId).toBe(run?.id);
+
+    await aiStore.openMermaidInline("modify");
+
+    expect(aiStore.mermaidSession.generating).toBe(true);
+    expect(aiStore.mermaidSession.draft).toBe(pendingContent);
+    expect(aiStore.mermaidSession.valid).toBe(true);
+  });
+
+  it("treats a pending repairable error as a repair run when Copilot sends another message", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/copilot-repair.mmd";
+    documentStore.snapshot.name = "copilot-repair.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Document] --> B[Base]";
+    await nextTick();
+
+    aiStore.upsertPendingArtifactForScope(
+      "mermaid-file:/ws/copilot-repair.mmd",
+      aiStore.buildPendingArtifactForResult({
+        conversationId: "pending-conversation-2",
+        runId: "pending-run-2",
+        versionId: "pending-version-2",
+        valid: false,
+        content: "flowchart TD\n  INVALID candidate",
+        validationError: "Parse failed",
+        baseSource: "document",
+        projectedInFloating: false
+      })
+    );
+
+    composerStore.setPrompt("Fix the invalid candidate");
+    await runtimeStore.startConversationRun("generate", "copilot");
+
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        currentContent: "flowchart TD\n  A[Document] --> B[Base]",
+        previousContent: "flowchart TD\n  INVALID candidate",
+        validationError: "Parse failed",
+        executionStage: "repair",
+        shellMode: "copilot"
+      })
+    );
+
+    await aiStore.openMermaidInline("modify");
+
+    expect(aiStore.mermaidSession.generating).toBe(true);
+    expect(aiStore.mermaidSession.statusKey).toBe("ai.status.repairing");
+    expect(aiStore.mermaidSession.composerMode).toBe("default");
+  });
+
+  it("syncs a Copilot-started run into shared running state before the run call resolves", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/copilot-live-sync.mmd";
+    documentStore.snapshot.name = "copilot-live-sync.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Document] --> B[Base]";
+    await nextTick();
+
+    let resolveRun: ((value: any) => void) | null = null;
+    mockStartAiRun.mockImplementationOnce(() =>
+      new Promise((resolve) => {
+        resolveRun = resolve;
+      })
+    );
+
+    composerStore.setPrompt("Start from Copilot and mirror into floating");
+    const startPromise = runtimeStore.startConversationRun("generate", "copilot");
+    await flushPromises();
+
+    expect(aiStore.mermaidSession.generating).toBe(true);
+    expect(aiStore.activeContextualSessionStage).toBe("running");
+
+    await aiStore.switchAiShellForCurrentFile("floating");
+
+    expect(aiStore.mermaidSession.open).toBe(true);
+    expect(aiStore.mermaidSession.panelCollapsed).toBe(false);
+    expect(aiStore.mermaidSession.generating).toBe(true);
+
+    resolveRun?.({
+      id: "run-live-sync-1",
+      conversationId: "conversation-1",
+      userMessageId: "message-1",
+      assistantMessageId: null,
+      tool: "mermaid",
+      providerHost: "example.test",
+      model: "mock-model",
+      stage: "generate",
+      shellMode: "copilot",
+      status: "running",
+      requestMeta: null,
+      promptTemplateSnapshot: null,
+      executionPlanSnapshot: null,
+      validationErrors: null,
+      partialOutput: "",
+      reasoningOutput: "",
+      artifactCandidate: "",
+      repairAttempted: false,
+      artifactApplied: false,
+      error: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: null
+    });
+
+    await startPromise;
+
+    expect(aiStore.mermaidSession.runId).toBe("run-live-sync-1");
+  });
+
+  it("marks the shared session as failed when a Copilot-started run fails before creation", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/copilot-start-failure.mmd";
+    documentStore.snapshot.name = "copilot-start-failure.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Document] --> B[Base]";
+    await nextTick();
+
+    mockStartAiRun.mockImplementationOnce(async () => {
+      throw new Error("Copilot start failed");
+    });
+
+    composerStore.setPrompt("Fail before run creation");
+
+    await expect(runtimeStore.startConversationRun("generate", "copilot")).rejects.toThrow("Copilot start failed");
+
+    expect(aiStore.mermaidSession.generating).toBe(false);
+    expect(aiStore.mermaidSession.error).toBe("Copilot start failed");
+    expect(aiStore.activeContextualSessionStage).toBe("completed-error");
+  });
+
+  it("keeps the previous pending success candidate active when a re-modification fails", async () => {
+    const aiStore = useAiStore();
+    const documentStore = useDocumentStore();
+    const previewStore = usePreviewStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/adjust-failure.mmd";
+    documentStore.snapshot.name = "adjust-failure.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Document] --> B[Base]";
+    await nextTick();
+
+    const scopeKey = "mermaid-file:/ws/adjust-failure.mmd";
+    const pendingContent = "flowchart TD\n  A[Pending] --> B[Candidate]";
+    aiStore.upsertPendingArtifactForScope(
+      scopeKey,
+      aiStore.buildPendingArtifactForResult({
+        conversationId: "pending-conversation-3",
+        runId: "pending-run-3",
+        versionId: "pending-version-3",
+        valid: true,
+        content: pendingContent,
+        validationError: "",
+        baseSource: "document",
+        projectedInFloating: false
+      })
+    );
+
+    await aiStore.openMermaidInline("modify");
+    aiStore.reopenMermaidInlinePrompt();
+    aiStore.mermaidSession.prompt = "Break the candidate";
+
+    mockGenerateAiMermaidStream
+      .mockImplementationOnce(async () => ({
+        mermaidText: "flowchart TD\n  INVALID first",
+        model: "mock-model"
+      }))
+      .mockImplementationOnce(async () => ({
+        mermaidText: "flowchart TD\n  INVALID second",
+        model: "mock-model"
+      }));
+
+    await aiStore.generateMermaidInline();
+
+    expect(aiStore.activePendingArtifact?.content).toBe(pendingContent);
+    expect(aiStore.activePendingArtifact?.supersededByRunId).toBe("");
+    expect(aiStore.mermaidSession.draft).toBe(pendingContent);
+    expect(aiStore.mermaidSession.valid).toBe(true);
+    expect(aiStore.mermaidSession.composerMode).toBe("adjust-pending");
+    expect(aiStore.mermaidSession.adjustmentError).toBe("Parse failed");
+    expect(previewStore.svg).toContain("A[Pending]");
+  });
+
+  it("proxies composer state through aiStore for the active contextual session", async () => {
+    const aiStore = useAiStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/shared-composer.drawio";
+    documentStore.snapshot.name = "shared-composer.drawio";
+    documentStore.snapshot.source = "<mxfile/>";
+    await nextTick();
+
+    composerStore.setPrompt("Shared draw.io draft");
+    composerStore.setInputError("Upload failed");
+
+    expect(aiStore.drawioSession.prompt).toBe("Shared draw.io draft");
+    expect(aiStore.drawioSession.inputError).toBe("Upload failed");
+
+    aiStore.drawioSession = {
+      ...aiStore.drawioSession,
+      prompt: "Updated from session cache"
+    };
+    await nextTick();
+
+    expect(composerStore.prompt).toBe("Updated from session cache");
+  });
+
+  it("reopens a shared drafting session after switching back from Copilot to Floating", async () => {
+    const aiStore = useAiStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/shared-shell.mmd";
+    documentStore.snapshot.name = "shared-shell.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Doc] --> B[Base]";
+    await nextTick();
+
+    await aiStore.switchAiShellForCurrentFile("copilot");
+    composerStore.setPrompt("Keep this cross-shell draft");
+
+    expect(aiStore.mermaidSession.open).toBe(false);
+    expect(aiStore.activeContextualSessionStage).toBe("drafting");
+
+    await aiStore.switchAiShellForCurrentFile("floating");
+
+    expect(aiStore.mermaidSession.open).toBe(true);
+    expect(aiStore.mermaidSession.panelCollapsed).toBe(false);
+    expect(aiStore.mermaidSession.prompt).toBe("Keep this cross-shell draft");
+    expect(aiStore.activeContextualSessionStage).toBe("drafting");
   });
 });

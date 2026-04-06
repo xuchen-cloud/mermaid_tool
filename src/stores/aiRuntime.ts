@@ -2,17 +2,25 @@ import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
 import {
+  attachAiMessageInputSources,
   appendAiMessage,
   cancelAiRun,
+  deleteAiAttachment,
   finalizeAiArtifact,
   startAiRun
 } from "@/services/aiConversationService";
 import {
   loadAiShapeLibraryPacks,
   resolveCapabilityExecutionPlan,
-  validateDrawioSemanticTokens
+  validateDrawioSemantics
 } from "@/services/aiCapabilityService";
+import {
+  prepareAiBinarySources,
+  releaseAiInputSources
+} from "@/services/aiService";
 import { listenToDesktopEvent } from "@/services/desktopApi";
+import { t } from "@/services/i18n";
+import { exportDrawioXmlPreviewDataUrl } from "@/drawio/drawio-host.js";
 import { renderMermaidSvg } from "@/services/mermaidRenderer";
 import { aiConversationEventName } from "@/shared/constants.js";
 import { resolveAiActionMode, sanitizeAiMindmapMarkdown } from "@/ai-utils.js";
@@ -22,7 +30,16 @@ import { useAiConversationStore } from "@/stores/aiConversation";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
-import type { AiConversationEvent, AiRun, AiShellMode, AiTool, ShapeLibraryPack } from "@/types/workbench";
+import type {
+  AiConversationMessage,
+  AiConversationEvent,
+  AiPendingArtifactBaseSource,
+  AiPendingArtifactKind,
+  AiRun,
+  AiShellMode,
+  AiTool,
+  ShapeLibraryPack
+} from "@/types/workbench";
 
 type RuntimeState = {
   runId: string;
@@ -35,6 +52,11 @@ type RuntimeState = {
   error: string;
   validationError: string;
   lastVersionId: string;
+  scopeKey: string;
+  tool: AiTool | "";
+  shellMode: AiShellMode | "";
+  baseSource: AiPendingArtifactBaseSource;
+  pendingBaseKind: AiPendingArtifactKind | "";
 };
 
 type RestoreUndoSnapshot = {
@@ -57,7 +79,12 @@ function createDefaultRuntimeState(): RuntimeState {
     artifact: "",
     error: "",
     validationError: "",
-    lastVersionId: ""
+    lastVersionId: "",
+    scopeKey: "",
+    tool: "",
+    shellMode: "",
+    baseSource: "document",
+    pendingBaseKind: ""
   };
 }
 
@@ -102,6 +129,13 @@ function hasMeaningfulDrawioDiagram(source: string) {
   });
 }
 
+function isSuccessfulDrawioPreviewStatus(status?: string | null) {
+  const normalizedStatus = String(status ?? "").trim().toLowerCase();
+  return normalizedStatus !== "failed" &&
+    normalizedStatus !== "cancelled" &&
+    normalizedStatus !== "completed-error";
+}
+
 export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   const aiStore = useAiStore();
   const appStore = useAppStore();
@@ -116,6 +150,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   const autoFinalizeConversationIds = ref<Record<string, true>>({});
   const pendingRestoreUndoByFile = ref<Record<string, RestoreUndoSnapshot>>({});
   const suppressUndoInvalidation = ref(false);
+  const syncingDrawioPreviewMessageIds = ref<Record<string, true>>({});
+  const deletingDrawioPreviewAttachmentIds = ref<Record<string, true>>({});
 
   const activeRuntime = computed(() =>
     conversationStore.activeConversationId
@@ -142,15 +178,15 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   function buildCurrentFileRuntimeScopeKey() {
     const normalizedPath = documentStore.snapshot.path || "__temporary__";
     if (documentStore.snapshot.kind === "drawio-file") {
-      return `drawio:${normalizedPath}`;
+      return `drawio-file:${normalizedPath}`;
     }
 
     if (documentStore.snapshot.kind === "mindmap-file") {
-      return `mindmap:${normalizedPath}`;
+      return `mindmap-file:${normalizedPath}`;
     }
 
     if (documentStore.snapshot.kind === "mermaid-file" || documentStore.snapshot.kind === "empty") {
-      return `mermaid:${normalizedPath}`;
+      return `mermaid-file:${normalizedPath}`;
     }
 
     return "";
@@ -179,6 +215,189 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     };
   }
 
+  function isDrawioAssistantXmlMessage(message: AiConversationMessage | null | undefined) {
+    if (!message || message.role !== "assistant") {
+      return false;
+    }
+
+    return /^<mxfile\b/i.test(String(message.text ?? "").trimStart());
+  }
+
+  function canPersistDrawioPreviewAttachment(message: AiConversationMessage, runStatus?: string | null) {
+    return isDrawioAssistantXmlMessage(message) &&
+      !String(message.error ?? "").trim() &&
+      isSuccessfulDrawioPreviewStatus(runStatus);
+  }
+
+  function hasDrawioPreviewAttachment(message: AiConversationMessage) {
+    return message.attachments.some((attachment) => attachment.kind === "image" && attachment.previewDataUrl);
+  }
+
+  function decodeDataUrlToBinary(dataUrl: string) {
+    const [header, payload] = String(dataUrl ?? "").split(",", 2);
+    if (!header || !payload || !header.startsWith("data:") || !header.includes(";base64")) {
+      throw new Error("Preview export did not return a valid data URL.");
+    }
+
+    const mimeType = header.slice(5, header.indexOf(";")) || "application/octet-stream";
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+
+    return {
+      mimeType,
+      bytes
+    };
+  }
+
+  function markDrawioPreviewSyncing(messageId: string, syncing: boolean) {
+    if (!messageId) {
+      return;
+    }
+
+    const nextSyncing = { ...syncingDrawioPreviewMessageIds.value };
+    if (syncing) {
+      nextSyncing[messageId] = true;
+    } else {
+      delete nextSyncing[messageId];
+    }
+    syncingDrawioPreviewMessageIds.value = nextSyncing;
+  }
+
+  function markDrawioPreviewDeleting(attachmentId: string, deleting: boolean) {
+    if (!attachmentId) {
+      return;
+    }
+
+    const nextDeleting = { ...deletingDrawioPreviewAttachmentIds.value };
+    if (deleting) {
+      nextDeleting[attachmentId] = true;
+    } else {
+      delete nextDeleting[attachmentId];
+    }
+    deletingDrawioPreviewAttachmentIds.value = nextDeleting;
+  }
+
+  async function persistDrawioPreviewAttachment(message: AiConversationMessage, runStatus?: string | null) {
+    if (
+      !canPersistDrawioPreviewAttachment(message, runStatus) ||
+      hasDrawioPreviewAttachment(message) ||
+      syncingDrawioPreviewMessageIds.value[message.id]
+    ) {
+      return false;
+    }
+
+    markDrawioPreviewSyncing(message.id, true);
+    let preparedSourceIds: string[] = [];
+
+    try {
+      const previewDataUrl = await exportDrawioXmlPreviewDataUrl({
+        xml: message.text,
+        title: documentStore.snapshot.name || "draw.io Preview"
+      });
+      const previewBinary = decodeDataUrlToBinary(previewDataUrl);
+      const prepared = await prepareAiBinarySources({
+        items: [
+          {
+            name: "drawio-preview.png",
+            mimeType: previewBinary.mimeType,
+            buffer: previewBinary.bytes
+          }
+        ]
+      });
+
+      preparedSourceIds = prepared.sources.map((source) => source.id);
+      if (!preparedSourceIds.length) {
+        throw new Error(prepared.errors[0] || "Failed to prepare draw.io preview attachment.");
+      }
+
+      const updatedMessage = await attachAiMessageInputSources({
+        messageId: message.id,
+        inputSourceIds: preparedSourceIds
+      });
+      conversationStore.upsertConversationMessage(updatedMessage);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      markDrawioPreviewSyncing(message.id, false);
+      if (preparedSourceIds.length) {
+        await releaseAiInputSources({ sourceIds: preparedSourceIds });
+      }
+    }
+  }
+
+  async function deleteDrawioPreviewAttachment(message: AiConversationMessage) {
+    const previewAttachment = message.attachments.find(
+      (attachment) => attachment.kind === "image" && attachment.previewDataUrl
+    );
+    if (!previewAttachment || deletingDrawioPreviewAttachmentIds.value[previewAttachment.id]) {
+      return false;
+    }
+
+    markDrawioPreviewDeleting(previewAttachment.id, true);
+    try {
+      await deleteAiAttachment({ attachmentId: previewAttachment.id });
+      conversationStore.upsertConversationMessage({
+        ...message,
+        attachments: message.attachments.filter((attachment) => attachment.id !== previewAttachment.id)
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      markDrawioPreviewDeleting(previewAttachment.id, false);
+    }
+  }
+
+  async function ensureDrawioPreviewAttachmentsForConversation(conversationId: string) {
+    if (!conversationId) {
+      return;
+    }
+
+    const detail = conversationStore.getConversationDetailById(conversationId);
+    if (!detail?.messages.length || detail.conversation.tool !== "drawio") {
+      return;
+    }
+
+    const runStatusById = new Map(detail.runs.map((run) => [run.id, run.status ?? ""]));
+    const staleMessages = detail.messages.filter((message) => {
+      const hasPreviewAttachment = message.attachments.some(
+        (attachment) => attachment.kind === "image" && attachment.previewDataUrl
+      );
+      if (!hasPreviewAttachment) {
+        return false;
+      }
+
+      return !canPersistDrawioPreviewAttachment(
+        message,
+        message.runId ? runStatusById.get(message.runId) : undefined
+      );
+    });
+
+    for (const message of staleMessages) {
+      await deleteDrawioPreviewAttachment(message);
+    }
+
+    const candidates = [...detail.messages]
+      .reverse()
+      .filter((message) =>
+        canPersistDrawioPreviewAttachment(
+          message,
+          message.runId ? runStatusById.get(message.runId) : undefined
+        ) && !hasDrawioPreviewAttachment(message)
+      );
+
+    for (const message of candidates) {
+      await persistDrawioPreviewAttachment(
+        message,
+        message.runId ? runStatusById.get(message.runId) : undefined
+      );
+    }
+  }
+
   async function ensureEventListener() {
     if (listenerReady.value) {
       return;
@@ -194,6 +413,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     if (!payload?.conversationId) {
       return;
     }
+
+    const previousState = runtimeByConversationId.value[payload.conversationId] ?? createDefaultRuntimeState();
 
     if (payload.eventType === "run_started") {
       updateRuntimeState(payload.conversationId, (state) => ({
@@ -265,6 +486,17 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         error: payload.error ?? state.error,
         content: payload.text ?? state.content
       }));
+      if (previousState.baseSource === "pending-artifact" && previousState.scopeKey) {
+        aiStore.restorePendingArtifactSupersede(previousState.scopeKey, payload.runId);
+      }
+      if (previousState.scopeKey && previousState.tool) {
+        aiStore.syncCopilotRunFailure({
+          scopeKey: previousState.scopeKey,
+          tool: previousState.tool,
+          error: payload.error ?? previousState.error ?? "",
+          preservePendingSuccess: previousState.pendingBaseKind === "success"
+        });
+      }
       await conversationStore.refreshConversationDetail(payload.conversationId);
       autoFinalizeConversationIds.value = Object.fromEntries(
         Object.entries(autoFinalizeConversationIds.value).filter(([key]) => key !== payload.conversationId)
@@ -313,6 +545,39 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       });
       conversationStore.prependOptimisticVersion(version);
       await conversationStore.refreshConversationDetail(conversationId);
+      if (tool === "drawio") {
+        void ensureDrawioPreviewAttachmentsForConversation(conversationId);
+      }
+      const shouldPreservePendingSuccess = Boolean(
+        currentState.baseSource === "pending-artifact" &&
+        currentState.pendingBaseKind === "success" &&
+        !validation.valid
+      );
+      if (shouldPreservePendingSuccess && currentState.scopeKey) {
+        aiStore.restorePendingArtifactSupersede(currentState.scopeKey, runId);
+        if (currentState.tool) {
+          aiStore.syncCopilotRunFailure({
+            scopeKey: currentState.scopeKey,
+            tool: currentState.tool,
+            error: validation.message,
+            preservePendingSuccess: true
+          });
+        }
+      } else if (currentState.scopeKey && tool) {
+        aiStore.upsertPendingArtifactForScope(
+          currentState.scopeKey,
+          aiStore.buildPendingArtifactForResult({
+            conversationId,
+            runId,
+            versionId: version.id,
+            valid: validation.valid,
+            content: validation.canonicalContent || artifact,
+            validationError: validation.message,
+            baseSource: currentState.baseSource,
+            projectedInFloating: false
+          })
+        );
+      }
       updateRuntimeState(conversationId, (state) => ({
         ...state,
         pending: false,
@@ -323,6 +588,17 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         status: validation.valid ? "completed-success" : "completed-error"
       }));
     } catch (error) {
+      if (currentState.baseSource === "pending-artifact" && currentState.scopeKey) {
+        aiStore.restorePendingArtifactSupersede(currentState.scopeKey, runId);
+      }
+      if (currentState.scopeKey && currentState.tool) {
+        aiStore.syncCopilotRunFailure({
+          scopeKey: currentState.scopeKey,
+          tool: currentState.tool,
+          error: error instanceof Error ? error.message : String(error),
+          preservePendingSuccess: currentState.pendingBaseKind === "success"
+        });
+      }
       updateRuntimeState(conversationId, (state) => ({
         ...state,
         pending: false,
@@ -362,7 +638,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       if (!hasMeaningfulDrawioDiagram(canonicalXml)) {
         return {
           valid: false,
-          message: "draw.io XML loaded but did not contain visible diagram content.",
+          message: t("drawio.ai.error.emptyDiagram"),
           canonicalContent: canonicalXml
         };
       }
@@ -370,14 +646,13 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       if (!drawioPacks.value.length) {
         drawioPacks.value = await loadAiShapeLibraryPacks("drawio");
       }
-      const semanticValidation = validateDrawioSemanticTokens(
+      const semanticValidation = await validateDrawioSemantics(
         canonicalXml,
-        (runRecord?.executionPlanSnapshot as any) ?? null,
-        drawioPacks.value
+        (runRecord?.executionPlanSnapshot as any) ?? null
       );
       return {
         valid: semanticValidation.valid,
-        message: semanticValidation.message,
+        message: semanticValidation.repairMessage,
         canonicalContent: canonicalXml
       };
     }
@@ -393,7 +668,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       valid: isMeaningfulMindmapDocument(nextDocument),
       message: isMeaningfulMindmapDocument(nextDocument)
         ? ""
-        : "Mindmap output did not contain a meaningful rooted tree.",
+        : t("mindmap.ai.error.emptyDiagram"),
       canonicalContent: canonicalMarkdown
     };
   }
@@ -402,8 +677,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     if (!aiStore.isConfigured) {
       updateRuntimeState(conversationStore.activeConversationId, (state) => ({
         ...state,
-        error: "AI settings are incomplete.",
-        validationError: "AI settings are incomplete.",
+        error: t("ai.runtime.error.settingsIncomplete"),
+        validationError: t("ai.runtime.error.settingsIncomplete"),
         status: "failed"
       }));
       return null;
@@ -418,18 +693,44 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     if (!conversationId || (!prompt && !inputSources.length)) {
       updateRuntimeState(conversationId, (state) => ({
         ...state,
-        error: "Prompt or input sources are required.",
-        validationError: "Prompt or input sources are required.",
+        error: t("ai.runtime.error.inputRequired"),
+        validationError: t("ai.runtime.error.inputRequired"),
         status: "failed"
       }));
       return null;
     }
 
-    const currentContent = conversationStore.activeTool
+    const scopeKey = buildCurrentFileRuntimeScopeKey();
+    const pendingArtifact = aiStore.activePendingArtifact;
+    const effectiveStage =
+      pendingArtifact && !pendingArtifact.supersededByRunId && pendingArtifact.kind === "repairable-error"
+        ? "repair"
+        : stage;
+    const baseSource: AiPendingArtifactBaseSource =
+      pendingArtifact && !pendingArtifact.supersededByRunId && (
+        pendingArtifact.kind === "success" || pendingArtifact.kind === "repairable-error"
+      )
+        ? "pending-artifact"
+        : "document";
+    const pendingBaseKind: AiPendingArtifactKind | "" =
+      pendingArtifact && !pendingArtifact.supersededByRunId
+        ? pendingArtifact.kind
+        : "";
+    let currentContent = conversationStore.activeTool
       ? await captureCurrentDocumentSnapshot(conversationStore.activeTool)
       : documentStore.snapshot.source;
+    if (baseSource === "pending-artifact" && pendingArtifact?.kind === "success") {
+      currentContent = pendingArtifact.content;
+    }
     const mergeMode = resolveAiActionMode(currentContent) === "modify";
-    const previousArtifact = stage === "repair" ? activeRuntime.value.artifact || activeRuntime.value.content : null;
+    const previousArtifact =
+      effectiveStage === "repair"
+        ? (
+            baseSource === "pending-artifact"
+              ? pendingArtifact?.content ?? null
+              : activeRuntime.value.artifact || activeRuntime.value.content
+          )
+        : null;
     const executionPlan =
       conversationStore.activeTool === "drawio"
         ? await resolveCapabilityExecutionPlan({
@@ -438,7 +739,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
             mode: mergeMode ? "modify" : "new",
             inputSourceIds: inputSources.map((source) => source.id),
             manualSkillIds: [],
-            executionStage: stage
+            executionStage: effectiveStage
           })
         : null;
 
@@ -458,30 +759,88 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       status: "running",
       error: "",
       validationError: "",
-      artifact: stage === "repair" ? state.artifact : "",
+      artifact: effectiveStage === "repair" ? state.artifact : "",
       content: "",
-      reasoning: ""
+      reasoning: "",
+      scopeKey,
+      tool: conversationStore.activeTool ?? "",
+      shellMode,
+      baseSource,
+      pendingBaseKind
     }));
     autoFinalizeConversationIds.value = {
       ...autoFinalizeConversationIds.value,
       [conversationId]: true
     };
 
+    if (conversationStore.activeTool && scopeKey) {
+      aiStore.syncCopilotRunStart({
+        scopeKey,
+        tool: conversationStore.activeTool,
+        conversationId,
+        stage: effectiveStage,
+        pendingArtifact
+      });
+    }
+
+    try {
     const run = await startAiRun({
       conversationId,
       userMessageId: userMessage.id,
       mergeMode,
       currentContent,
-      previousContent: previousArtifact,
-      validationError: stage === "repair" ? activeRuntime.value.validationError || activeRuntime.value.error : null,
+        previousContent: previousArtifact,
+      validationError: effectiveStage === "repair"
+        ? (
+            baseSource === "pending-artifact"
+              ? pendingArtifact?.validationError ?? null
+              : activeRuntime.value.validationError || activeRuntime.value.error
+          )
+        : null,
       shellMode,
+      runtimeProfileOverride: aiStore.settings.runtimeProfile,
       executionPlanId: executionPlan?.executionPlanId ?? null,
       executionSnapshotHash: executionPlan?.snapshotHash ?? null,
-      executionStage: stage
+      executionStage: effectiveStage
     });
 
-    await conversationStore.refreshConversationDetail(conversationId);
-    return run;
+      if (baseSource === "pending-artifact") {
+        aiStore.markPendingArtifactSupersededForCurrentFile(run.id);
+      }
+      if (conversationStore.activeTool && scopeKey) {
+        aiStore.syncCopilotRunStart({
+          scopeKey,
+          tool: conversationStore.activeTool,
+          conversationId,
+          runId: run.id,
+          stage: effectiveStage,
+          pendingArtifact
+        });
+      }
+      await conversationStore.refreshConversationDetail(conversationId);
+      return run;
+    } catch (error) {
+      if (scopeKey && conversationStore.activeTool) {
+        aiStore.syncCopilotRunFailure({
+          scopeKey,
+          tool: conversationStore.activeTool,
+          error: error instanceof Error ? error.message : String(error),
+          preservePendingSuccess: pendingBaseKind === "success"
+        });
+      }
+      updateRuntimeState(conversationId, (state) => ({
+        ...state,
+        pending: false,
+        finalizing: false,
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+        validationError: error instanceof Error ? error.message : String(error)
+      }));
+      autoFinalizeConversationIds.value = Object.fromEntries(
+        Object.entries(autoFinalizeConversationIds.value).filter(([key]) => key !== conversationId)
+      ) as Record<string, true>;
+      throw error;
+    }
   }
 
   async function applyVersionToDocument(tool: AiTool, content: string, reason = "ai-version-restore") {
@@ -605,11 +964,11 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       const normalizedPath = previousPath || "__temporary__";
       const previousScopeKey =
         previousKind === "drawio-file"
-          ? `drawio:${normalizedPath}`
+          ? `drawio-file:${normalizedPath}`
           : previousKind === "mindmap-file"
-            ? `mindmap:${normalizedPath}`
+            ? `mindmap-file:${normalizedPath}`
             : previousKind === "mermaid-file" || previousKind === "empty"
-              ? `mermaid:${normalizedPath}`
+              ? `mermaid-file:${normalizedPath}`
               : "";
       const nextScopeKey = buildCurrentFileRuntimeScopeKey();
 
@@ -647,6 +1006,14 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     return true;
   }
 
+  async function ensureDrawioPreviewAttachmentsForActiveConversation() {
+    if (conversationStore.activeTool !== "drawio" || !conversationStore.activeConversationId) {
+      return;
+    }
+
+    await ensureDrawioPreviewAttachmentsForConversation(conversationStore.activeConversationId);
+  }
+
   return {
     activeRuntime,
     activeTriggerState,
@@ -655,6 +1022,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     ensureEventListener,
     startConversationRun,
     cancelActiveRun,
+    ensureDrawioPreviewAttachmentsForActiveConversation,
     restoreVersion,
     undoLastRestoreForCurrentFile,
     clearRestoreUndo

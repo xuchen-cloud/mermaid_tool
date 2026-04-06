@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +45,7 @@ pub struct AiAttachmentRecord {
     pub mime_type: Option<String>,
     pub source_uri: Option<String>,
     pub char_count: Option<i64>,
+    pub preview_data_url: Option<String>,
     pub sha256: String,
     pub file_path: String,
     pub created_at: i64,
@@ -189,7 +191,10 @@ fn now_timestamp_ms() -> i64 {
 
 fn json_to_string(value: Option<&Value>) -> Result<Option<String>, String> {
     value
-        .map(|item| serde_json::to_string(item).map_err(|error| format!("Failed to serialize JSON field: {error}")))
+        .map(|item| {
+            serde_json::to_string(item)
+                .map_err(|error| format!("Failed to serialize JSON field: {error}"))
+        })
         .transpose()
 }
 
@@ -255,10 +260,14 @@ pub(crate) fn open_connection(
 fn configure_connection(connection: &Connection) -> Result<(), String> {
     connection
         .pragma_update(None, "journal_mode", "WAL")
-        .map_err(|error| format!("Failed to enable WAL mode for AI conversation database: {error}"))?;
+        .map_err(|error| {
+            format!("Failed to enable WAL mode for AI conversation database: {error}")
+        })?;
     connection
         .pragma_update(None, "foreign_keys", "ON")
-        .map_err(|error| format!("Failed to enable foreign keys for AI conversation database: {error}"))?;
+        .map_err(|error| {
+            format!("Failed to enable foreign keys for AI conversation database: {error}")
+        })?;
     Ok(())
 }
 
@@ -391,10 +400,24 @@ fn parse_attachment_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiAttach
         mime_type: row.get("mime_type")?,
         source_uri: row.get("source_uri")?,
         char_count: row.get("char_count")?,
+        preview_data_url: None,
         sha256: row.get("sha256")?,
         file_path: row.get("file_path")?,
         created_at: row.get("created_at")?,
     })
+}
+
+fn build_attachment_preview_data_url(attachment: &AiAttachmentRecord) -> Option<String> {
+    if attachment.kind != "image" {
+        return None;
+    }
+
+    let bytes = fs::read(&attachment.file_path).ok()?;
+    let mime_type = attachment.mime_type.as_deref().unwrap_or("image/png");
+    Some(format!(
+        "data:{mime_type};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
 }
 
 fn parse_run_record(row: &rusqlite::Row<'_>) -> Result<AiRunRecord, String> {
@@ -453,9 +476,7 @@ fn parse_run_record(row: &rusqlite::Row<'_>) -> Result<AiRunRecord, String> {
         error: row.get("error").map_err(|error| error.to_string())?,
         created_at: row.get("created_at").map_err(|error| error.to_string())?,
         updated_at: row.get("updated_at").map_err(|error| error.to_string())?,
-        completed_at: row
-            .get("completed_at")
-            .map_err(|error| error.to_string())?,
+        completed_at: row.get("completed_at").map_err(|error| error.to_string())?,
     })
 }
 
@@ -494,14 +515,19 @@ pub(crate) fn list_conversations(
         .map_err(|error| format!("Failed to prepare AI conversation list query: {error}"))?;
     let rows = statement
         .query_map(
-            params![file_path, tool.as_str(), if include_archived { 1 } else { 0 }],
+            params![
+                file_path,
+                tool.as_str(),
+                if include_archived { 1 } else { 0 }
+            ],
             parse_conversation_summary,
         )
         .map_err(|error| format!("Failed to query AI conversations: {error}"))?;
 
     let mut summaries = Vec::new();
     for row in rows {
-        summaries.push(row.map_err(|error| format!("Failed to read AI conversation row: {error}"))?);
+        summaries
+            .push(row.map_err(|error| format!("Failed to read AI conversation row: {error}"))?);
     }
     Ok(summaries)
 }
@@ -576,9 +602,9 @@ pub(crate) fn set_conversation_active(
 ) -> Result<AiConversationSummary, String> {
     let current = get_conversation_summary(connection, conversation_id)?;
     let now = now_timestamp_ms();
-    let tx = connection
-        .unchecked_transaction()
-        .map_err(|error| format!("Failed to start AI activate conversation transaction: {error}"))?;
+    let tx = connection.unchecked_transaction().map_err(|error| {
+        format!("Failed to start AI activate conversation transaction: {error}")
+    })?;
     tx.execute(
         "
         UPDATE ai_conversations
@@ -597,8 +623,9 @@ pub(crate) fn set_conversation_active(
         params![conversation_id, now],
     )
     .map_err(|error| format!("Failed to activate AI conversation: {error}"))?;
-    tx.commit()
-        .map_err(|error| format!("Failed to commit AI activate conversation transaction: {error}"))?;
+    tx.commit().map_err(|error| {
+        format!("Failed to commit AI activate conversation transaction: {error}")
+    })?;
 
     get_conversation_summary(connection, conversation_id)
 }
@@ -753,7 +780,10 @@ pub(crate) fn list_attachments_for_message(
         .map_err(|error| format!("Failed to query AI attachments: {error}"))?;
     let mut attachments = Vec::new();
     for row in rows {
-        attachments.push(row.map_err(|error| format!("Failed to read AI attachment row: {error}"))?);
+        let mut attachment =
+            row.map_err(|error| format!("Failed to read AI attachment row: {error}"))?;
+        attachment.preview_data_url = build_attachment_preview_data_url(&attachment);
+        attachments.push(attachment);
     }
     Ok(attachments)
 }
@@ -819,7 +849,10 @@ pub(crate) fn delete_attachment(
 
     if record.is_some() {
         connection
-            .execute("DELETE FROM ai_attachments WHERE id = ?1", params![attachment_id])
+            .execute(
+                "DELETE FROM ai_attachments WHERE id = ?1",
+                params![attachment_id],
+            )
             .map_err(|error| format!("Failed to delete AI attachment: {error}"))?;
     }
 
@@ -865,10 +898,7 @@ pub(crate) fn create_run(
     get_run(connection, &id)
 }
 
-pub(crate) fn get_run(
-    connection: &Connection,
-    run_id: &str,
-) -> Result<AiRunRecord, String> {
+pub(crate) fn get_run(connection: &Connection, run_id: &str) -> Result<AiRunRecord, String> {
     let mut statement = connection
         .prepare(
             "
@@ -1081,10 +1111,7 @@ fn list_messages(
     Ok(messages)
 }
 
-fn list_runs(
-    connection: &Connection,
-    conversation_id: &str,
-) -> Result<Vec<AiRunRecord>, String> {
+fn list_runs(connection: &Connection, conversation_id: &str) -> Result<Vec<AiRunRecord>, String> {
     let mut statement = connection
         .prepare(
             "

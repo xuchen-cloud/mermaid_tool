@@ -459,8 +459,10 @@ onBeforeUnmount(() => {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
+              align="start"
+              :side-offset="6"
               @close-auto-focus="preventCreateMenuAutoFocus"
-              class="z-50 min-w-[180px] rounded-[var(--radius-8)] border border-border bg-bg p-1 shadow-md"
+              class="z-50 w-[var(--reka-dropdown-menu-trigger-width)] min-w-[180px] rounded-[var(--radius-8)] border border-border bg-bg p-1 shadow-md"
             >
               <DropdownMenuItem
                 v-for="option in WORKSPACE_FILE_TYPE_OPTIONS"

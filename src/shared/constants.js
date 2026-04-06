@@ -90,6 +90,7 @@ Diagram requirements:
 - Make the diagram readable at a glance with a clear top-to-bottom or left-to-right flow unless the user requests another layout.
 - Use concise human-readable labels and group related nodes with containers or swimlanes when helpful.
 - For architecture, model, or systems diagrams, prefer a structured composition with grouped regions, repeated stacks, and clearly differentiated primary versus secondary connectors instead of a flat list of boxes.
+- For sequence-style interaction diagrams, keep participant headers on one top row and make each later step appear lower on the page than the previous one. Do not stack many unrelated step cards on the same horizontal band.
 - If the request implies repeated layers or mirrored subsystems, show that with a container and a repetition marker such as Nx unless the user explicitly asks for every layer to be expanded.
 - Prefer built-in draw.io shapes and styles. Do not guess vendor icon syntax, custom image paths, or undocumented library prefixes.
 - If the request asks for AWS, GCP, Azure, Kubernetes, BPMN, or other domain-specific icons and exact native syntax is not certain, use labeled containers and standard shapes instead of hallucinated icons.

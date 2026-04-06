@@ -22,8 +22,12 @@ export type AiTool = "mermaid" | "drawio" | "mindmap";
 export type AiExecutionStage = "generate" | "repair";
 export type AiExecutionSelectionMode = "manual" | "auto" | "none";
 export type AiSkillSource = "builtin" | "local";
+export type AiSkillKind = "domain" | "layout" | "notation";
+export type AiProviderAdapter = "legacy_text" | "json_actions" | "openai_tools" | "responses_tools";
+export type AiProviderRuntimeProfile = "auto" | "text_only" | "structured_json" | "native_tools";
 export type AiShellMode = "floating" | "copilot";
 export type AiCopilotPanelView = "dialogue" | "versions";
+export type AiComposerMode = "default" | "adjust-pending";
 export type AiSessionStage =
   | "idle"
   | "drafting"
@@ -31,10 +35,15 @@ export type AiSessionStage =
   | "completed-success"
   | "completed-error";
 export type AiTriggerState = "idle" | "running" | "success" | "error";
+export type AiPendingArtifactKind = "success" | "repairable-error" | "nonrepairable-error";
+export type AiPendingArtifactBaseSource = "document" | "pending-artifact";
 export type AiConversationEventType =
   | "run_started"
   | "delta_reasoning"
   | "delta_content"
+  | "tool_started"
+  | "tool_completed"
+  | "tool_failed"
   | "artifact_candidate"
   | "run_completed"
   | "run_failed"
@@ -310,6 +319,7 @@ export interface AiSettingsSnapshot {
   enabled: boolean;
   baseUrl: string;
   model: string;
+  runtimeProfile: AiProviderRuntimeProfile;
   systemPromptTemplate: string;
   userPromptTemplate: string;
   drawioSystemPromptTemplate: string;
@@ -359,6 +369,7 @@ export interface SaveAiSettingsPayload {
   enabled: boolean;
   baseUrl: string;
   model: string;
+  runtimeProfile?: AiProviderRuntimeProfile | null;
   systemPromptTemplate?: string;
   userPromptTemplate?: string;
   drawioSystemPromptTemplate?: string;
@@ -367,6 +378,20 @@ export interface SaveAiSettingsPayload {
   mindmapUserPromptTemplate?: string;
   token?: string;
   clearToken?: boolean;
+}
+
+export interface AiProviderCapabilities {
+  imageInput: boolean;
+  jsonSchema: boolean;
+  nativeToolCalling: boolean;
+  responsesApi: boolean;
+}
+
+export interface ShapeLibraryCoverageMetadata {
+  vendorCount: number;
+  runtimeAllowedCount: number;
+  curationDelta: number;
+  lastExtractedAt?: string | null;
 }
 
 export interface ShapeLibraryPack {
@@ -386,6 +411,50 @@ export interface ShapeLibraryPack {
     repair?: string;
   };
   assetRefs: string[];
+  coverageMetadata?: ShapeLibraryCoverageMetadata | null;
+}
+
+export interface AiShapeLibraryMatchItem {
+  kind: string;
+  key?: string | null;
+  value: string;
+  score: number;
+}
+
+export interface GetAiShapeLibraryDetailPayload {
+  packId: string;
+  query?: string | null;
+  limit?: number | null;
+}
+
+export interface GetAiShapeLibraryDetailResult {
+  pack: ShapeLibraryPack;
+  query: string;
+  matches: AiShapeLibraryMatchItem[];
+  usageTemplates: string[];
+}
+
+export interface AiSemanticValidationIssue {
+  cellId: string;
+  key: string;
+  value: string;
+  packId: string;
+  reason: string;
+  allowedValues: string[];
+  fallbackValues: string[];
+  legalCandidates: string[];
+}
+
+export interface AiSemanticValidationResult {
+  valid: boolean;
+  issues: AiSemanticValidationIssue[];
+  repairMessage: string;
+  selectedLibraries: string[];
+}
+
+export interface ValidateAiDrawioSemanticsPayload {
+  xml: string;
+  executionPlan?: AiExecutionPlanSnapshot | null;
 }
 
 export interface SkillMatchRule {
@@ -415,6 +484,7 @@ export interface SkillManifest {
   description: string;
   enabled: boolean;
   match: SkillMatchRule;
+  kind?: AiSkillKind | null;
   promptFragments: SkillPromptFragments;
   libraryRefs: string[];
   protocolRules: string[];
@@ -440,6 +510,8 @@ export interface AiExecutionPlanSnapshot {
   stage: AiExecutionStage;
   selectionMode: AiExecutionSelectionMode;
   selectedSkillIds: string[];
+  selectedPrimarySkillIds: string[];
+  selectedAuxiliarySkillIds: string[];
   selectedLibraryIds: string[];
   reason: AiExecutionPlanReasonItem[];
   compiledProtocolProfile: string;
@@ -457,8 +529,19 @@ export interface ResolveAiExecutionPlanPayload {
 }
 
 export interface ResolveAiExecutionPlanResult extends AiExecutionPlanSnapshot {
+  selectedPrimarySkills: AiSkillDescriptor[];
+  selectedAuxiliarySkills: AiSkillDescriptor[];
   selectedSkills: AiSkillDescriptor[];
   selectedLibraries: ShapeLibraryPack[];
+}
+
+export interface AiToolInvocation {
+  tool: string;
+  status: string;
+  reason?: string | null;
+  arguments?: Record<string, unknown> | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
 }
 
 export interface ListAiShapeLibraryPacksPayload {
@@ -559,6 +642,7 @@ export interface AiAttachment {
   mimeType?: string | null;
   sourceUri?: string | null;
   charCount?: number | null;
+  previewDataUrl?: string | null;
   sha256: string;
   filePath: string;
   createdAt: number;
@@ -632,6 +716,7 @@ export interface AiConversationEvent {
   error?: string | null;
   artifact?: string | null;
   status?: string | null;
+  toolInvocation?: AiToolInvocation | null;
 }
 
 export interface ListAiConversationsPayload {
@@ -671,6 +756,11 @@ export interface AppendAiMessagePayload {
   inputSourceIds?: string[] | null;
 }
 
+export interface AttachAiMessageInputSourcesPayload {
+  messageId: string;
+  inputSourceIds?: string[] | null;
+}
+
 export interface StartAiRunPayload {
   conversationId: string;
   userMessageId: string;
@@ -679,6 +769,7 @@ export interface StartAiRunPayload {
   previousContent?: string | null;
   validationError?: string | null;
   shellMode?: AiShellMode | null;
+  runtimeProfileOverride?: AiProviderRuntimeProfile | null;
   executionPlanId?: string | null;
   executionSnapshotHash?: string | null;
   executionStage?: AiExecutionStage | null;
@@ -723,6 +814,18 @@ export interface AiSessionInputState {
   executionPlan: AiExecutionPlanSnapshot | null;
 }
 
+export interface AiPendingArtifactState {
+  conversationId: string;
+  kind: AiPendingArtifactKind;
+  content: string;
+  validationError: string;
+  sourceRunId: string;
+  sourceVersionId: string;
+  baseSource: AiPendingArtifactBaseSource;
+  projectedInFloating: boolean;
+  supersededByRunId: string;
+}
+
 export interface MermaidInlineAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
@@ -739,6 +842,8 @@ export interface MermaidInlineAiSession extends AiSessionInputState {
   generating: boolean;
   valid: boolean;
   repaired: boolean;
+  composerMode: AiComposerMode;
+  adjustmentError: string;
   sourceCode: string;
   compareShowingOriginal: boolean;
   streamBuffer: string;
@@ -765,6 +870,8 @@ export interface DrawioAiSession extends AiSessionInputState {
   generating: boolean;
   valid: boolean;
   repaired: boolean;
+  composerMode: AiComposerMode;
+  adjustmentError: string;
   proposal: string;
   originalXml: string;
   previewApplied: boolean;
@@ -792,6 +899,8 @@ export interface MindmapAiSession extends AiSessionInputState {
   generating: boolean;
   valid: boolean;
   repaired: boolean;
+  composerMode: AiComposerMode;
+  adjustmentError: string;
   proposal: string;
   originalMarkdown: string;
   originalSource: string;
@@ -898,6 +1007,7 @@ export interface DesktopApi {
   archiveAiConversation(options: ArchiveAiConversationPayload): Promise<AiConversationSummary>;
   getAiConversation(options: GetAiConversationPayload): Promise<AiConversationDetail>;
   appendAiMessage(options: AppendAiMessagePayload): Promise<AiConversationMessage>;
+  attachAiMessageInputSources(options: AttachAiMessageInputSourcesPayload): Promise<AiConversationMessage>;
   startAiRun(options: StartAiRunPayload): Promise<AiRun>;
   cancelAiRun(options: CancelAiRunPayload): Promise<boolean>;
   finalizeAiArtifact(options: FinalizeAiArtifactPayload): Promise<AiArtifactVersion>;
@@ -905,11 +1015,13 @@ export interface DesktopApi {
   restoreAiVersion(options: RestoreAiVersionPayload): Promise<RestoreAiVersionResult>;
   deleteAiAttachment(options: DeleteAiAttachmentPayload): Promise<boolean>;
   listAiShapeLibraryPacks(options?: ListAiShapeLibraryPacksPayload): Promise<ShapeLibraryPack[]>;
+  getAiShapeLibraryDetail(options: GetAiShapeLibraryDetailPayload): Promise<GetAiShapeLibraryDetailResult>;
   listAiSkills(options?: ListAiSkillsPayload): Promise<AiSkillDescriptor[]>;
   importAiSkillPackage(options: ImportAiSkillPackagePayload): Promise<AiSkillDescriptor>;
   removeAiSkill(options: RemoveAiSkillPayload): Promise<boolean>;
   setAiSkillEnabled(options: SetAiSkillEnabledPayload): Promise<AiSkillDescriptor>;
   resolveAiExecutionPlan(options: ResolveAiExecutionPlanPayload): Promise<ResolveAiExecutionPlanResult>;
+  validateAiDrawioSemantics(options: ValidateAiDrawioSemanticsPayload): Promise<AiSemanticValidationResult>;
   loadAiSettings(): Promise<AiSettingsSnapshot>;
   saveAiSettings(options: SaveAiSettingsPayload): Promise<AiSettingsSnapshot>;
   generateAiMermaid(options: GenerateAiMermaidPayload): Promise<GenerateAiMermaidResult>;

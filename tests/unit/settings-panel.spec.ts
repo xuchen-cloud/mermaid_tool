@@ -10,6 +10,7 @@ const baseSnapshot = {
   enabled: true,
   baseUrl: "https://example.test/v1",
   model: "mock-model",
+  runtimeProfile: "auto",
   systemPromptTemplate: "system",
   userPromptTemplate: "user",
   drawioSystemPromptTemplate: "drawio-system",

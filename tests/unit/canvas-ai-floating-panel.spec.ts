@@ -2,6 +2,197 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
+const {
+  mockListAiConversations,
+  mockCreateAiConversation,
+  mockSetAiConversationActive,
+  mockRenameAiConversation,
+  mockArchiveAiConversation,
+  mockGetAiConversation,
+  mockAppendAiMessage,
+  mockStartAiRun,
+  mockCancelAiRun,
+  mockFinalizeAiArtifact,
+  mockRestoreAiVersion,
+  mockListenToDesktopEvent,
+  resetConversationServiceState
+} = vi.hoisted(() => {
+  let conversationSequence = 0;
+  let messageSequence = 0;
+  let conversationsById: Record<string, any> = {};
+  let scopeConversationIds: Record<string, string[]> = {};
+
+  const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+  const buildScopeKey = (tool: string, filePath: string) => `${tool}:${filePath}`;
+  const resetConversationServiceState = () => {
+    conversationSequence = 0;
+    messageSequence = 0;
+    conversationsById = {};
+    scopeConversationIds = {};
+  };
+  const ensureConversation = (conversationId: string) => {
+    const detail = conversationsById[conversationId];
+    if (!detail) {
+      throw new Error(`Unknown conversation: ${conversationId}`);
+    }
+
+    return detail;
+  };
+
+  return {
+    mockListAiConversations: vi.fn(async ({ filePath, tool }: { filePath: string; tool: string }) => {
+      const scopeKey = buildScopeKey(tool, filePath);
+      return clone(
+        (scopeConversationIds[scopeKey] ?? [])
+          .map((conversationId) => conversationsById[conversationId]?.conversation)
+          .filter(Boolean)
+      );
+    }),
+    mockCreateAiConversation: vi.fn(async ({
+      filePath,
+      documentKind,
+      tool,
+      title
+    }: {
+      filePath: string;
+      documentKind: string;
+      tool: string;
+      title?: string | null;
+    }) => {
+      const conversationId = `conversation-${++conversationSequence}`;
+      const scopeKey = buildScopeKey(tool, filePath);
+      const summary = {
+        id: conversationId,
+        title: title?.trim() || `${tool} chat`,
+        tool,
+        documentKind,
+        filePath,
+        active: true,
+        archived: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        lastMessageAt: null
+      };
+
+      conversationsById[conversationId] = {
+        conversation: summary,
+        messages: [],
+        runs: [],
+        versions: []
+      };
+      scopeConversationIds[scopeKey] = [...(scopeConversationIds[scopeKey] ?? []), conversationId];
+      return clone(summary);
+    }),
+    mockSetAiConversationActive: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      return clone(ensureConversation(conversationId).conversation);
+    }),
+    mockRenameAiConversation: vi.fn(async ({ conversationId, title }: { conversationId: string; title: string }) => {
+      const detail = ensureConversation(conversationId);
+      detail.conversation.title = title;
+      return clone(detail.conversation);
+    }),
+    mockArchiveAiConversation: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      const detail = ensureConversation(conversationId);
+      detail.conversation.archived = true;
+      return clone(detail.conversation);
+    }),
+    mockGetAiConversation: vi.fn(async ({ conversationId }: { conversationId: string }) => {
+      return clone(ensureConversation(conversationId));
+    }),
+    mockAppendAiMessage: vi.fn(async ({ conversationId, role, text }: {
+      conversationId: string;
+      role?: "system" | "user" | "assistant" | null;
+      text: string;
+    }) => {
+      const detail = ensureConversation(conversationId);
+      const message = {
+        id: `message-${++messageSequence}`,
+        conversationId,
+        role: role ?? "user",
+        text,
+        reasoning: "",
+        error: "",
+        attachments: [],
+        createdAt: Date.now()
+      };
+      detail.messages = [...detail.messages, message];
+      return clone(message);
+    }),
+    mockStartAiRun: vi.fn(async () => ({
+      id: "run-1",
+      conversationId: "conversation-1",
+      userMessageId: "message-1",
+      assistantMessageId: null,
+      tool: "mermaid",
+      providerHost: "example.test",
+      model: "mock-model",
+      stage: "generate",
+      shellMode: "floating",
+      status: "completed",
+      requestMeta: null,
+      promptTemplateSnapshot: null,
+      executionPlanSnapshot: null,
+      validationErrors: null,
+      partialOutput: "",
+      reasoningOutput: "",
+      artifactCandidate: "",
+      repairAttempted: false,
+      artifactApplied: false,
+      error: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: Date.now()
+    })),
+    mockCancelAiRun: vi.fn(async () => true),
+    mockFinalizeAiArtifact: vi.fn(async () => ({
+      id: "version-1",
+      conversationId: "conversation-1",
+      runId: "run-1",
+      tool: "mermaid",
+      content: "",
+      canonicalContent: "",
+      valid: true,
+      validationError: "",
+      applied: false,
+      createdAt: Date.now()
+    })),
+    mockRestoreAiVersion: vi.fn(async () => ({
+      version: {
+        id: "version-1",
+        conversationId: "conversation-1",
+        runId: "run-1",
+        tool: "mermaid",
+        content: "",
+        canonicalContent: "",
+        valid: true,
+        validationError: "",
+        applied: false,
+        createdAt: Date.now()
+      }
+    })),
+    mockListenToDesktopEvent: vi.fn(async () => () => {}),
+    resetConversationServiceState
+  };
+});
+
+vi.mock("@/services/aiConversationService", () => ({
+  listAiConversations: mockListAiConversations,
+  createAiConversation: mockCreateAiConversation,
+  setAiConversationActive: mockSetAiConversationActive,
+  renameAiConversation: mockRenameAiConversation,
+  archiveAiConversation: mockArchiveAiConversation,
+  getAiConversation: mockGetAiConversation,
+  appendAiMessage: mockAppendAiMessage,
+  startAiRun: mockStartAiRun,
+  cancelAiRun: mockCancelAiRun,
+  finalizeAiArtifact: mockFinalizeAiArtifact,
+  restoreAiVersion: mockRestoreAiVersion
+}));
+
+vi.mock("@/services/desktopApi", () => ({
+  listenToDesktopEvent: mockListenToDesktopEvent
+}));
+
 import CanvasAiFloatingPanel from "@/features/ai/CanvasAiFloatingPanel.vue";
 import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
@@ -16,6 +207,7 @@ describe("CanvasAiFloatingPanel", () => {
   beforeEach(() => {
     pinia = createPinia();
     setActivePinia(pinia);
+    resetConversationServiceState();
     writeTextMock = vi.fn(async () => undefined);
     fallbackCopiedText = "";
     execCommandMock = vi.fn(() => {
@@ -134,7 +326,6 @@ describe("CanvasAiFloatingPanel", () => {
       .find((button) => button.text().includes(t("ai.generate")));
 
     expect(generateButton?.attributes("disabled")).toBeUndefined();
-    expect(wrapper.text()).toContain(t("ai.input.readyCount", { count: 1 }));
   });
 
   it("renders the thinking state with a scrollable thinking panel and only discard action", () => {
@@ -220,6 +411,60 @@ describe("CanvasAiFloatingPanel", () => {
     expect(buttons).toContain(t("ai.inline.cancel"));
     expect(buttons).toContain(t("mindmap.ai.confirm.compare"));
     expect(wrapper.find("textarea").exists()).toBe(false);
+  });
+
+  it("reopens the confirm view as an adjust composer without adding a new panel stage", async () => {
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+
+    documentStore.snapshot.kind = "mermaid-file";
+    aiStore.mermaidSession = {
+      ...aiStore.mermaidSession,
+      open: true,
+      mode: "modify",
+      documentPath: "/ws/diagram.mmd",
+      documentName: "diagram.mmd",
+      draft: "flowchart TD\n  A[Pending] --> B[End]",
+      prompt: "Keep the unpublished candidate",
+      hasProposal: true,
+      hasUnacceptedChanges: true,
+      panelCollapsed: false,
+      generating: false,
+      valid: true,
+      repaired: false,
+      sourceCode: "flowchart TD\n  A[Old] --> B[End]",
+      compareShowingOriginal: false,
+      streamBuffer: "",
+      thinkingText: "",
+      hasStreamedContent: true,
+      error: "",
+      statusKey: "ai.status.valid",
+      statusMessageKey: "ai.status.validMessage",
+      requiresResolution: true,
+      lastValidationError: "",
+      lastGeneratedDraft: "flowchart TD\n  A[Pending] --> B[End]",
+      model: "mock-model",
+      requestToken: 4
+    };
+
+    const wrapper = mount(CanvasAiFloatingPanel, {
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    const adjustButton = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes(t("ai.inline.adjust")));
+
+    expect(adjustButton).toBeTruthy();
+
+    await adjustButton!.trigger("click");
+    await nextTick();
+
+    expect(aiStore.mermaidSession.composerMode).toBe("adjust-pending");
+    expect(wrapper.find("textarea").exists()).toBe(true);
+    expect(wrapper.text()).toContain(t("ai.generate"));
   });
 
   it("auto-collapses on outside pointerdown while preserving the prompt draft", async () => {

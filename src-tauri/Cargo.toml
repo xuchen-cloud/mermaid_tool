@@ -37,3 +37,7 @@ html2md = "0.2.15"
 pdf-extract = "0.10"
 readability = "0.3"
 rusqlite = { version = "0.32", features = ["bundled"] }
+regex = "1.11"
+roxmltree = "0.20"
+xmltree = "0.11"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }

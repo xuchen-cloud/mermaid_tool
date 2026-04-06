@@ -17,7 +17,12 @@ import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { useUiStore } from "@/stores/ui";
-import type { AiPromptFamily, AiPromptMode, SettingsSectionId } from "@/types/workbench";
+import type {
+  AiPromptFamily,
+  AiPromptMode,
+  AiProviderRuntimeProfile,
+  SettingsSectionId
+} from "@/types/workbench";
 import AppDialog from "@/ui/components/AppDialog.vue";
 import AppScrollArea from "@/ui/components/AppScrollArea.vue";
 import Button from "@/ui/components/Button.vue";
@@ -98,6 +103,19 @@ const currentSectionMeta = computed(() => {
 
 const aiRuntimeAvailable = computed(() => {
   return aiStore.settings.runtimeSupported || aiStore.draftSettings.runtimeSupported;
+});
+
+const aiRuntimeProfileOptions = computed(() => {
+  const values: AiProviderRuntimeProfile[] = [
+    "auto",
+    "text_only",
+    "structured_json",
+    "native_tools"
+  ];
+  return values.map((value) => ({
+    value,
+    label: t(`settings.ai.runtimeProfile.${value}`)
+  }));
 });
 
 const uiLanguage = computed({
@@ -974,6 +992,19 @@ async function setPromptMode(mode: AiPromptMode) {
                       @blur="saveConnectionOnBlur"
                       @update:model-value="clearFeedback('connection')"
                     />
+                  </div>
+
+                  <div class="space-y-2">
+                    <p class="text-ui font-medium text-text">{{ t("settings.ai.runtimeProfile") }}</p>
+                    <SelectField
+                      v-model="aiStore.draftSettings.runtimeProfile"
+                      :options="aiRuntimeProfileOptions"
+                      @blur="saveConnectionOnBlur"
+                      @update:model-value="clearFeedback('connection')"
+                    />
+                    <p class="text-ui text-text-muted">
+                      {{ t("settings.ai.runtimeProfileDescription") }}
+                    </p>
                   </div>
 
                   <div class="space-y-2 rounded-[var(--radius-6)] border border-border bg-bg p-3">

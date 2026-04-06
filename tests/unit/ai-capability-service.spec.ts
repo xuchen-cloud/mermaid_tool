@@ -97,6 +97,17 @@ describe("aiCapabilityService", () => {
     expect(matches.map((skill) => skill.id)).toEqual(["aws-architecture"]);
   });
 
+  it("finds the sequence skill from an english slash query", () => {
+    const skills = [
+      createDrawioSkill("sequence-diagram", "Sequence Diagram", ["sequence diagram", "lifeline"], ["flowchart"]),
+      createDrawioSkill("aws-architecture", "AWS Architecture", ["aws", "lambda"], ["aws4"])
+    ];
+
+    const matches = filterSlashSkills(skills, "Generate /sequence");
+
+    expect(matches.map((skill) => skill.id)).toEqual(["sequence-diagram"]);
+  });
+
   it("applies slash selection and freezes the manual skill choice", () => {
     const selection = applySlashSkillSelection(
       "Generate /aws",

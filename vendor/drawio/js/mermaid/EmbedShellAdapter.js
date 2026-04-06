@@ -1126,6 +1126,8 @@
         }
 
         var mermaidDockLayoutRefreshFrame = null;
+        var mermaidMenuCommandRegistry = {};
+        var mermaidMenuCommandSequence = 0;
 
         function scheduleMermaidDockLayoutRefresh() {
             if (mermaidDockLayoutRefreshFrame != null) {
@@ -1136,6 +1138,158 @@
                 mermaidDockLayoutRefreshFrame = null;
                 refreshMermaidDockLayout(global.__MERMAID_ACTIVE_EDITOR_UI__ || null);
             });
+        }
+
+        function postMermaidHostMessage(message) {
+            if (global.parent != null && typeof global.parent.postMessage === 'function') {
+                global.parent.postMessage(JSON.stringify(message), '*');
+            }
+        }
+
+        function resetMermaidMenuCommandRegistry() {
+            mermaidMenuCommandRegistry = {};
+        }
+
+        function registerMermaidMenuCommand(funct) {
+            if (typeof funct !== 'function') {
+                return null;
+            }
+
+            mermaidMenuCommandSequence += 1;
+            var commandId = 'mermaid-menu-' + mermaidMenuCommandSequence;
+            mermaidMenuCommandRegistry[commandId] = funct;
+
+            return commandId;
+        }
+
+        function collectMermaidMenuModel(editorUi, menuId) {
+            if (editorUi == null || editorUi.menus == null || typeof mxPopupMenu === 'undefined') {
+                return [];
+            }
+
+            var normalizedMenuId = normalizeText(menuId);
+
+            if (normalizedMenuId.length === 0 || editorUi.menus.get(normalizedMenuId) == null) {
+                return [];
+            }
+
+            resetMermaidMenuCommandRegistry();
+            editorUi.hideCurrentMenu();
+
+            var popupMenu = new mxPopupMenu(function() {});
+            popupMenu.smartSeparators = true;
+            popupMenu.showDisabled = true;
+            popupMenu.autoExpand = true;
+
+            var popupAddItem = popupMenu.addItem;
+            popupMenu.addItem = function(title, image, funct, parent, iconCls, enabled) {
+                var item = popupAddItem.apply(this, arguments);
+                item._mermaidMenuEnabled = enabled !== false;
+                item._mermaidMenuCommandId = enabled !== false ? registerMermaidMenuCommand(funct) : null;
+                item._mermaidMenuChecked = false;
+
+                return item;
+            };
+
+            var popupAddCheckmark = popupMenu.addCheckmark;
+            popupMenu.addCheckmark = function(item) {
+                if (item != null) {
+                    item._mermaidMenuChecked = true;
+                }
+
+                return popupAddCheckmark.apply(this, arguments);
+            };
+
+            editorUi.menus.addMenu(normalizedMenuId, popupMenu, null);
+
+            var items = serializeMermaidPopupRows(popupMenu.tbody);
+            popupMenu.destroy();
+
+            return items;
+        }
+
+        function serializeMermaidPopupRows(tbody) {
+            if (tbody == null) {
+                return [];
+            }
+
+            var items = [];
+            var rows = tbody.children;
+
+            for (var i = 0; i < rows.length; i++) {
+                var row = rows[i];
+
+                if (row == null) {
+                    continue;
+                }
+
+                if (row.getElementsByTagName != null && row.getElementsByTagName('hr').length > 0) {
+                    items.push({
+                        kind: 'separator'
+                    });
+                    continue;
+                }
+
+                if (row.className !== 'mxPopupMenuItem') {
+                    continue;
+                }
+
+                var cells = row.children || [];
+                var labelCell = cells.length > 1 ? cells[1] : null;
+                var shortcutCell = cells.length > 2 ? cells[2] : null;
+                var label = normalizeText(labelCell != null ? labelCell.textContent : '');
+                var shortcut = normalizeText(shortcutCell != null ? shortcutCell.textContent : '');
+                var children = serializeMermaidPopupRows(row.tbody || null);
+
+                if (label.length === 0) {
+                    continue;
+                }
+
+                if (children.length > 0) {
+                    items.push({
+                        kind: 'submenu',
+                        label: label,
+                        enabled: row._mermaidMenuEnabled !== false,
+                        shortcut: shortcut.length > 0 ? shortcut : null,
+                        children: children
+                    });
+                    continue;
+                }
+
+                items.push({
+                    kind: 'item',
+                    label: label,
+                    commandId: row._mermaidMenuCommandId || null,
+                    enabled: row._mermaidMenuEnabled !== false,
+                    checked: row._mermaidMenuChecked === true,
+                    shortcut: shortcut.length > 0 ? shortcut : null
+                });
+            }
+
+            return items;
+        }
+
+        function invokeMermaidMenuCommand(editorUi, commandId) {
+            if (editorUi == null) {
+                return;
+            }
+
+            var normalizedCommandId = normalizeText(commandId);
+            var command = mermaidMenuCommandRegistry[normalizedCommandId];
+
+            if (typeof command !== 'function') {
+                return;
+            }
+
+            editorUi.hideCurrentMenu();
+
+            try {
+                command();
+            } catch (e) {
+                if (typeof editorUi.handleError === 'function') {
+                    editorUi.handleError(e);
+                }
+            }
         }
 
         function parseMermaidMessage(rawValue, actionName) {
@@ -1171,17 +1325,21 @@
 
             var action = null;
 
-            if (command === 'zoomIn') {
-                action = editorUi.actions != null ? editorUi.actions.get('zoomIn') : null;
-            } else if (command === 'zoomOut') {
-                action = editorUi.actions != null ? editorUi.actions.get('zoomOut') : null;
-            } else if (command === 'fit') {
-                action = editorUi.actions != null ? editorUi.actions.get('smartFit') : null;
-            } else if (command === 'menu') {
-                triggerToolbarButton(editorUi, '.geMenubarButton--menu', 'diagram', 'Diagram');
-                return;
-            } else if (command === 'insert') {
-                triggerToolbarButton(editorUi, '.geMenubarButton--insert', 'insert', 'Insert');
+        if (command === 'zoomIn') {
+            action = editorUi.actions != null ? editorUi.actions.get('zoomIn') : null;
+        } else if (command === 'zoomOut') {
+            action = editorUi.actions != null ? editorUi.actions.get('zoomOut') : null;
+        } else if (command === 'fit') {
+            action = editorUi.actions != null ? editorUi.actions.get('smartFit') : null;
+        } else if (command === 'toggleShapes') {
+            action = editorUi.actions != null ? editorUi.actions.get('toggleShapes') : null;
+        } else if (command === 'toggleFormat') {
+            action = editorUi.actions != null ? editorUi.actions.get('format') : null;
+        } else if (command === 'menu') {
+            triggerToolbarButton(editorUi, '.geMenubarButton--menu', 'diagram', 'Diagram');
+            return;
+        } else if (command === 'insert') {
+            triggerToolbarButton(editorUi, '.geMenubarButton--insert', 'insert', 'Insert');
                 return;
             }
 
@@ -1211,6 +1369,33 @@
             }
 
             executeMermaidCommand(global.__MERMAID_ACTIVE_EDITOR_UI__ || null, commandMessage.command);
+        });
+
+        global.addEventListener('message', function(event) {
+            var requestMessage = parseMermaidMessage(event.data, 'mermaidMenuRequest');
+
+            if (requestMessage == null) {
+                return;
+            }
+
+            var editorUi = global.__MERMAID_ACTIVE_EDITOR_UI__ || null;
+
+            postMermaidHostMessage({
+                event: 'mermaidMenuModel',
+                requestId: normalizeText(requestMessage.requestId),
+                menuId: normalizeText(requestMessage.menuId),
+                items: collectMermaidMenuModel(editorUi, requestMessage.menuId)
+            });
+        });
+
+        global.addEventListener('message', function(event) {
+            var invokeMessage = parseMermaidMessage(event.data, 'mermaidMenuInvoke');
+
+            if (invokeMessage == null) {
+                return;
+            }
+
+            invokeMermaidMenuCommand(global.__MERMAID_ACTIVE_EDITOR_UI__ || null, invokeMessage.commandId);
         });
 
         global.addEventListener('message', function(event) {

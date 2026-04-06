@@ -1,6 +1,7 @@
 const DEFAULT_DRAWIO_EDITOR_PATH = "./vendor/drawio/index.html";
 const DEFAULT_DRAWIO_INIT_TIMEOUT_MS = 30000;
 const DEFAULT_DRAWIO_TIMEOUT_MS = 120000;
+const DRAWIO_MENU_REQUEST_TIMEOUT_MS = 15000;
 const DRAWIO_AUTOSAVE_DELAY_MS = 240;
 const DRAWIO_EMBED_PROFILE = "mermaid-shell-v1";
 const DRAWIO_EMBED_CHROME_POLICY = "outer-zoom-only";
@@ -9,6 +10,31 @@ const DRAWIO_EMBED_CHROME_POLICY = "outer-zoom-only";
 // embedded editor can otherwise keep serving stale vendor resources even after
 // the host app reloads in dev.
 const DRAWIO_EMBED_REV = "2026-04-06-shell-v7";
+
+/**
+ * @typedef {{
+ *   kind: "separator"
+ * }} DrawioHostMenuSeparatorNode
+ *
+ * @typedef {{
+ *   kind: "item",
+ *   label: string,
+ *   commandId: string | null,
+ *   enabled: boolean,
+ *   checked: boolean,
+ *   shortcut: string | null
+ * }} DrawioHostMenuActionNode
+ *
+ * @typedef {{
+ *   kind: "submenu",
+ *   label: string,
+ *   enabled: boolean,
+ *   shortcut: string | null,
+ *   children: DrawioHostMenuNode[]
+ * }} DrawioHostMenuSubmenuNode
+ *
+ * @typedef {DrawioHostMenuSeparatorNode | DrawioHostMenuActionNode | DrawioHostMenuSubmenuNode} DrawioHostMenuNode
+ */
 
 export function normalizeDrawioEmbedLanguage(language) {
   const normalized = String(language ?? "").trim().toLowerCase();
@@ -170,6 +196,63 @@ export async function validateDrawioXml(options) {
   }
 }
 
+export async function exportDrawioXmlPreviewDataUrl(options) {
+  const xml = String(options?.xml ?? "").trim();
+  if (!xml) {
+    throw new Error("draw.io XML is empty.");
+  }
+
+  const mountNode = document.createElement("div");
+  mountNode.className = "drawio-session-sandbox";
+  document.body.appendChild(mountNode);
+
+  try {
+    return await runTemporaryDrawioSession({
+      editorPath: options?.editorPath,
+      timeoutMs: options?.timeoutMs,
+      onInit(postMessage) {
+        postMessage({
+          action: "load",
+          xml,
+          autosave: "0",
+          title: options?.title ?? "draw.io Preview",
+          noSaveBtn: "1",
+          noExitBtn: "1",
+          saveAndExit: "0",
+          modified: "0"
+        });
+      },
+      onEvent(message, postMessage, controls) {
+        if (message.event === "load") {
+          postMessage({
+            action: "export",
+            format: "png"
+          });
+          return;
+        }
+
+        if (message.event === "export") {
+          const exportedData = normalizeDrawioExportPayload("png", message);
+          if (!exportedData) {
+            controls.reject(new Error("draw.io export did not include PNG data."));
+            return;
+          }
+
+          controls.resolve(exportedData);
+          return;
+        }
+
+        if (message.event === "exit") {
+          controls.reject(new Error("draw.io preview export exited before completion."));
+        }
+      },
+      mountNode
+    });
+  } finally {
+    mountNode.remove();
+  }
+}
+
 class DrawioHost {
   constructor({
     mountNode,
@@ -195,6 +278,8 @@ class DrawioHost {
     this.pendingSaveReason = "autosave";
     this.saveTimer = null;
     this.pendingSavePromise = null;
+    this.menuRequestSequence = 0;
+    this.pendingMenuRequests = new Map();
     this.layoutInsets = {
       safeInsetLeft: 0,
       safeInsetRight: 0,
@@ -260,12 +345,52 @@ class DrawioHost {
     await this.sendMermaidCommand("fit");
   }
 
-  async openMenu() {
-    await this.sendMermaidCommand("menu");
+  async fetchMenuModel(menuId) {
+    const normalizedMenuId = normalizeDrawioMenuModelId(menuId);
+    await this.ensureReady();
+
+    return await new Promise((resolve, reject) => {
+      const requestId = `menu-${++this.menuRequestSequence}`;
+      const timeout = window.setTimeout(() => {
+        const error = new Error(`Timed out while loading the draw.io ${normalizedMenuId} menu.`);
+        this.pendingMenuRequests.delete(requestId);
+        reject(error);
+      }, DRAWIO_MENU_REQUEST_TIMEOUT_MS);
+
+      this.pendingMenuRequests.set(requestId, {
+        menuId: normalizedMenuId,
+        resolve,
+        reject,
+        timeout
+      });
+
+      this.postMessage({
+        action: "mermaidMenuRequest",
+        requestId,
+        menuId: normalizedMenuId
+      });
+    });
   }
 
-  async openInsertMenu() {
-    await this.sendMermaidCommand("insert");
+  async invokeMenuEntry(commandId) {
+    const normalizedCommandId = String(commandId ?? "").trim();
+    if (!normalizedCommandId) {
+      return;
+    }
+
+    await this.ensureReady();
+    this.postMessage({
+      action: "mermaidMenuInvoke",
+      commandId: normalizedCommandId
+    });
+  }
+
+  async toggleShapesPanel() {
+    await this.sendMermaidCommand("toggleShapes");
+  }
+
+  async toggleFormatPanel() {
+    await this.sendMermaidCommand("toggleFormat");
   }
 
   async stageXmlForSave(xml, reason = "external") {
@@ -324,6 +449,7 @@ class DrawioHost {
     this.pendingLoad = null;
     this.pendingExport?.reject?.(new Error("draw.io export was destroyed."));
     this.pendingExport = null;
+    this.rejectPendingMenuRequests(new Error("draw.io menu request was destroyed."));
 
     if (this.iframe) {
       this.iframe.remove();
@@ -417,6 +543,7 @@ class DrawioHost {
       this.pendingLoad = null;
       this.pendingExport?.reject?.(error);
       this.pendingExport = null;
+      this.rejectPendingMenuRequests(error);
       this.reportError(error);
       return;
     }
@@ -455,6 +582,20 @@ class DrawioHost {
 
       this.pendingExport?.resolve?.(exportedData);
       this.pendingExport = null;
+      return;
+    }
+
+    if (message.event === "mermaidMenuModel") {
+      const requestId = String(message.requestId ?? "").trim();
+      const pendingMenuRequest = this.pendingMenuRequests.get(requestId);
+
+      if (!pendingMenuRequest) {
+        return;
+      }
+
+      window.clearTimeout(pendingMenuRequest.timeout);
+      this.pendingMenuRequests.delete(requestId);
+      pendingMenuRequest.resolve(normalizeDrawioMenuModelPayload(message.items));
       return;
     }
 
@@ -559,6 +700,15 @@ class DrawioHost {
   reportError(error) {
     this.onError?.(error);
   }
+
+  rejectPendingMenuRequests(error) {
+    for (const pendingMenuRequest of this.pendingMenuRequests.values()) {
+      window.clearTimeout(pendingMenuRequest.timeout);
+      pendingMenuRequest.reject(error);
+    }
+
+    this.pendingMenuRequests.clear();
+  }
 }
 
 function sanitizeLayoutInsets(nextInsets) {
@@ -572,6 +722,10 @@ function sanitizeLayoutInsets(nextInsets) {
 function toNonNegativeNumber(value, fallback) {
   const numericValue = Number(value);
   return Number.isFinite(numericValue) ? Math.max(0, numericValue) : fallback;
+}
+
+function normalizeDrawioMenuModelId(menuId) {
+  return String(menuId ?? "").trim() === "insert" ? "insert" : "diagram";
 }
 
 async function runTemporaryDrawioSession({
@@ -684,7 +838,9 @@ function shouldIgnoreDrawioMessageError(message) {
   }
 
   const nestedData = parseDrawioMessage(message?.data);
-  return nestedData?.action === "mermaidLayout";
+  return nestedData?.action === "mermaidLayout"
+    || nestedData?.action === "mermaidMenuRequest"
+    || nestedData?.action === "mermaidMenuInvoke";
 }
 
 function normalizeDrawioExportPayload(kind, message) {
@@ -709,6 +865,68 @@ function normalizeDrawioExportPayload(kind, message) {
   }
 
   return rawValue;
+}
+
+function normalizeDrawioMenuModelPayload(items) {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+
+  return items
+    .map((item) => normalizeDrawioMenuNode(item))
+    .filter((item) => item !== null);
+}
+
+function normalizeDrawioMenuNode(item) {
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+
+  if (item.kind === "separator") {
+    return {
+      kind: "separator"
+    };
+  }
+
+  if (item.kind === "submenu") {
+    const label = String(item.label ?? "").trim();
+    if (!label) {
+      return null;
+    }
+
+    return {
+      kind: "submenu",
+      label,
+      enabled: item.enabled !== false,
+      shortcut: normalizeDrawioMenuShortcut(item.shortcut),
+      children: normalizeDrawioMenuModelPayload(item.children)
+    };
+  }
+
+  if (item.kind === "item") {
+    const label = String(item.label ?? "").trim();
+    if (!label) {
+      return null;
+    }
+
+    const commandId = String(item.commandId ?? "").trim();
+
+    return {
+      kind: "item",
+      label,
+      commandId: commandId || null,
+      enabled: item.enabled !== false,
+      checked: item.checked === true,
+      shortcut: normalizeDrawioMenuShortcut(item.shortcut)
+    };
+  }
+
+  return null;
+}
+
+function normalizeDrawioMenuShortcut(shortcut) {
+  const normalizedShortcut = String(shortcut ?? "").trim();
+  return normalizedShortcut || null;
 }
 
 function decodeDrawioSvgDataUrl(dataUrl) {

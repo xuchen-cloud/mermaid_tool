@@ -1,15 +1,21 @@
 import {
+  getAiShapeLibraryDetail,
   importAiSkillPackage,
   listAiShapeLibraryPacks,
   listAiSkills,
   removeAiSkill,
   resolveAiExecutionPlan,
-  setAiSkillEnabled
+  setAiSkillEnabled,
+  validateAiDrawioSemantics as validateAiDrawioSemanticsRemote
 } from "@/services/aiService";
+import { isTauriEnvironment } from "@/services/desktopApi";
 import type {
+  AiSemanticValidationResult,
   AiExecutionPlanSnapshot,
   AiSkillDescriptor,
   AiTool,
+  GetAiShapeLibraryDetailPayload,
+  GetAiShapeLibraryDetailResult,
   ImportAiSkillPackagePayload,
   RemoveAiSkillPayload,
   ResolveAiExecutionPlanPayload,
@@ -20,6 +26,12 @@ import type {
 
 export async function loadAiShapeLibraryPacks(tool?: AiTool | null) {
   return listAiShapeLibraryPacks({ tool: tool ?? null });
+}
+
+export async function loadAiShapeLibraryDetail(
+  payload: GetAiShapeLibraryDetailPayload
+): Promise<GetAiShapeLibraryDetailResult> {
+  return getAiShapeLibraryDetail(payload);
 }
 
 export async function loadAiSkills(tool?: AiTool | null) {
@@ -52,12 +64,15 @@ export interface DrawioSemanticIssue {
   reason: string;
   allowedValues: string[];
   fallbackValues: string[];
+  legalCandidates?: string[];
 }
 
 export interface DrawioSemanticValidationResult {
   valid: boolean;
   issues: DrawioSemanticIssue[];
   message: string;
+  repairMessage?: string;
+  selectedLibraries?: string[];
 }
 
 const VENDOR_SHAPE_PACKS = [
@@ -142,7 +157,54 @@ export function validateDrawioSemanticTokens(
   return {
     valid: issues.length === 0,
     issues,
-    message: issues.length ? buildSemanticRepairMessage(issues, selectedPacks) : ""
+    message: issues.length ? buildSemanticRepairMessage(issues, selectedPacks) : "",
+    repairMessage: issues.length ? buildSemanticRepairMessage(issues, selectedPacks) : "",
+    selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+  };
+}
+
+export async function validateDrawioSemantics(
+  xml: string,
+  executionPlan: AiExecutionPlanSnapshot | null
+): Promise<AiSemanticValidationResult> {
+  const normalizedXml = String(xml ?? "").trim();
+  if (!normalizedXml) {
+    return {
+      valid: true,
+      issues: [],
+      repairMessage: "",
+      selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+    };
+  }
+
+  const tauriEnvironment =
+    typeof isTauriEnvironment === "function" && isTauriEnvironment();
+  const canUseDesktopValidator =
+    tauriEnvironment ||
+    typeof window !== "undefined" &&
+      typeof window.__MERMAID_TOOL_DESKTOP_API__?.validateAiDrawioSemantics === "function";
+
+  if (canUseDesktopValidator) {
+    try {
+      return await validateAiDrawioSemanticsRemote({
+        xml: normalizedXml,
+        executionPlan
+      });
+    } catch (error) {
+      console.warn("validateAiDrawioSemantics fallback", error);
+    }
+  }
+
+  const packs = await loadAiShapeLibraryPacks("drawio");
+  const localResult = validateDrawioSemanticTokens(normalizedXml, executionPlan, packs);
+  return {
+    valid: localResult.valid,
+    issues: localResult.issues.map((issue) => ({
+      ...issue,
+      legalCandidates: []
+    })),
+    repairMessage: localResult.repairMessage ?? localResult.message,
+    selectedLibraries: localResult.selectedLibraries ?? executionPlan?.selectedLibraryIds ?? []
   };
 }
 
@@ -171,12 +233,21 @@ export function filterSlashSkills(skills: AiSkillDescriptor[], prompt: string) {
   });
 }
 
-export function applySlashSkillSelection(prompt: string, skill: AiSkillDescriptor) {
+export function applySlashSkillSelection(
+  prompt: string,
+  skill: AiSkillDescriptor,
+  currentManualSkillIds: string[] = []
+) {
   const text = String(prompt ?? "");
   const nextPrompt = text.replace(/(?:^|\s)\/([a-z0-9-]*)$/iu, " ").replace(/\s+/gu, " ").trimStart();
   return {
     prompt: nextPrompt,
-    manualSkillIds: [skill.id]
+    manualSkillIds: Array.from(
+      new Set([
+        ...currentManualSkillIds.map((entry) => String(entry ?? "").trim()).filter(Boolean),
+        skill.id
+      ])
+    ).slice(0, 3)
   };
 }
 

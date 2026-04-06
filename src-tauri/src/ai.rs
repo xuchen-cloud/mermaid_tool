@@ -5,13 +5,13 @@ use aes_gcm_siv::{
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url};
-use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
+use std::io::Cursor;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,9 @@ mod builtins;
 mod capability;
 mod execution;
 mod prompt_builder;
+mod provider;
 mod session_store;
+mod shape_library;
 mod skills;
 
 pub(crate) use execution::AiExecutionPlanState;
@@ -32,22 +34,26 @@ pub(crate) use session_store::AiConversationStoreState;
 
 use builtins::builtin_shape_library_packs;
 use capability::{
-    ImportAiSkillPackageOptions, ListAiShapeLibraryPacksOptions, ListAiSkillsOptions,
-    RemoveAiSkillOptions, ResolveAiExecutionPlanOptions, ResolveAiExecutionPlanResult,
-    SetAiSkillEnabledOptions,
+    AiProviderRuntimeProfile, GetAiShapeLibraryDetailPayload, ImportAiSkillPackageOptions,
+    ListAiShapeLibraryPacksOptions, ListAiSkillsOptions, RemoveAiSkillOptions,
+    ResolveAiExecutionPlanOptions, ResolveAiExecutionPlanResult, SetAiSkillEnabledOptions,
+    ValidateAiDrawioSemanticsOptions,
 };
 use execution::{find_execution_plan, resolve_execution_plan};
 use prompt_builder::{compile_system_prompt, compile_user_prompt};
+use provider::{detect_provider_capabilities, select_provider_runtime};
 use session_store::{
-    ai_assets_dir, archive_conversation, create_artifact_version, create_conversation,
-    create_run, delete_attachment, finalize_run, get_conversation_detail,
-    get_conversation_summary, get_message, get_run, insert_attachment, insert_message,
-    list_attachments_for_message, list_conversations, list_versions, mark_version_applied,
-    open_connection, rename_conversation, set_conversation_active,
-    set_run_assistant_message, AiArtifactVersion, AiAttachmentRecord,
-    AiConversationDetail, AiConversationMessage, AiConversationSummary,
-    AiRunRecord, CreateArtifactVersionOptions, CreateConversationOptions, CreateMessageOptions,
+    ai_assets_dir, archive_conversation, create_artifact_version, create_conversation, create_run,
+    delete_attachment, finalize_run, get_conversation_detail, get_conversation_summary,
+    get_message, get_run, insert_attachment, insert_message, list_attachments_for_message,
+    list_conversations, list_versions, mark_version_applied, open_connection, rename_conversation,
+    set_conversation_active, set_run_assistant_message, AiArtifactVersion, AiAttachmentRecord,
+    AiConversationDetail, AiConversationMessage, AiConversationSummary, AiRunRecord,
+    CreateArtifactVersionOptions, CreateConversationOptions, CreateMessageOptions,
     CreateRunOptions, FinalizeRunOptions, InsertAttachmentOptions,
+};
+use shape_library::{
+    get_shape_library_detail, hydrate_shape_library_pack, validate_drawio_semantics,
 };
 use skills::{
     import_skill_package as import_local_ai_skill_package, list_skill_descriptors,
@@ -87,6 +93,8 @@ struct AiSettingsFile {
     base_url: String,
     #[serde(default)]
     model: String,
+    #[serde(default)]
+    runtime_profile: AiProviderRuntimeProfile,
     #[serde(default = "default_system_prompt_template")]
     system_prompt_template: String,
     #[serde(default = "default_user_prompt_template")]
@@ -107,6 +115,7 @@ pub struct AiSettingsSnapshot {
     enabled: bool,
     base_url: String,
     model: String,
+    runtime_profile: AiProviderRuntimeProfile,
     system_prompt_template: String,
     user_prompt_template: String,
     drawio_system_prompt_template: String,
@@ -123,6 +132,7 @@ pub struct SaveAiSettingsOptions {
     enabled: bool,
     base_url: String,
     model: String,
+    runtime_profile: Option<AiProviderRuntimeProfile>,
     system_prompt_template: Option<String>,
     user_prompt_template: Option<String>,
     drawio_system_prompt_template: Option<String>,
@@ -335,6 +345,13 @@ pub struct AppendAiMessageOptions {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AttachAiMessageInputSourcesOptions {
+    message_id: String,
+    input_source_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StartAiRunOptions {
     conversation_id: String,
     user_message_id: String,
@@ -343,6 +360,7 @@ pub struct StartAiRunOptions {
     previous_content: Option<String>,
     validation_error: Option<String>,
     shell_mode: Option<String>,
+    runtime_profile_override: Option<AiProviderRuntimeProfile>,
     execution_plan_id: Option<String>,
     execution_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
@@ -466,10 +484,12 @@ pub fn release_ai_input_sources(
     options: ReleaseAiInputSourcesOptions,
 ) -> Result<bool, String> {
     let state = app.state::<AiInputCacheState>();
-    let mut entries = state
-        .entries
-        .lock()
-        .map_err(|_| log_ai_error("release_ai_input_sources.lock", "AI input cache lock failed.".into()))?;
+    let mut entries = state.entries.lock().map_err(|_| {
+        log_ai_error(
+            "release_ai_input_sources.lock",
+            "AI input cache lock failed.".into(),
+        )
+    })?;
 
     for source_id in options.source_ids {
         let normalized_id = source_id.trim();
@@ -532,7 +552,11 @@ pub fn rename_ai_conversation(
 ) -> Result<AiConversationSummary, String> {
     let state = app.state::<AiConversationStoreState>();
     let connection = open_connection(&app, &state)?;
-    rename_conversation(&connection, options.conversation_id.trim(), options.title.trim())
+    rename_conversation(
+        &connection,
+        options.conversation_id.trim(),
+        options.title.trim(),
+    )
 }
 
 #[tauri::command]
@@ -586,6 +610,24 @@ pub fn append_ai_message(
 }
 
 #[tauri::command]
+pub fn attach_ai_message_input_sources(
+    app: AppHandle,
+    options: AttachAiMessageInputSourcesOptions,
+) -> Result<AiConversationMessage, String> {
+    let state = app.state::<AiConversationStoreState>();
+    let connection = open_connection(&app, &state)?;
+    let message = get_message(&connection, options.message_id.trim())?;
+    persist_message_input_sources(
+        &app,
+        &connection,
+        &state,
+        &message.id,
+        options.input_source_ids.as_deref(),
+    )?;
+    get_message(&connection, &message.id)
+}
+
+#[tauri::command]
 pub async fn start_ai_run(
     app: AppHandle,
     options: StartAiRunOptions,
@@ -594,10 +636,7 @@ pub async fn start_ai_run(
 }
 
 #[tauri::command]
-pub fn cancel_ai_run(
-    app: AppHandle,
-    options: CancelAiRunOptions,
-) -> Result<bool, String> {
+pub fn cancel_ai_run(app: AppHandle, options: CancelAiRunOptions) -> Result<bool, String> {
     let runtime_state = app.state::<AiConversationRuntimeState>();
     request_run_cancellation(&runtime_state, options.run_id.trim())?;
     Ok(true)
@@ -664,11 +703,30 @@ pub fn list_ai_shape_library_packs(
     options: Option<ListAiShapeLibraryPacksOptions>,
 ) -> Result<Vec<capability::ShapeLibraryPack>, String> {
     let tool_filter = options.and_then(|options| options.tool);
-    Ok(builtin_shape_library_packs()?
+    builtin_shape_library_packs()?
         .iter()
-        .filter(|pack| tool_filter.as_ref().map(|tool| tool == &pack.tool).unwrap_or(true))
-        .cloned()
-        .collect::<Vec<_>>())
+        .filter(|pack| {
+            tool_filter
+                .as_ref()
+                .map(|tool| tool == &pack.tool)
+                .unwrap_or(true)
+        })
+        .map(hydrate_shape_library_pack)
+        .collect::<Result<Vec<_>, _>>()
+}
+
+#[tauri::command]
+pub fn get_ai_shape_library_detail(
+    options: GetAiShapeLibraryDetailPayload,
+) -> Result<capability::GetAiShapeLibraryDetailResult, String> {
+    get_shape_library_detail(&options)
+}
+
+#[tauri::command]
+pub fn validate_ai_drawio_semantics(
+    options: ValidateAiDrawioSemanticsOptions,
+) -> Result<capability::AiSemanticValidationResult, String> {
+    validate_drawio_semantics(options.xml.as_str(), options.execution_plan.as_ref())
 }
 
 #[tauri::command]
@@ -676,7 +734,10 @@ pub fn list_ai_skills(
     app: AppHandle,
     options: Option<ListAiSkillsOptions>,
 ) -> Result<Vec<capability::AiSkillDescriptor>, String> {
-    list_skill_descriptors(&app, options.as_ref().and_then(|options| options.tool.as_ref()))
+    list_skill_descriptors(
+        &app,
+        options.as_ref().and_then(|options| options.tool.as_ref()),
+    )
 }
 
 #[tauri::command]
@@ -688,10 +749,7 @@ pub fn import_ai_skill_package(
 }
 
 #[tauri::command]
-pub fn remove_ai_skill(
-    app: AppHandle,
-    options: RemoveAiSkillOptions,
-) -> Result<bool, String> {
+pub fn remove_ai_skill(app: AppHandle, options: RemoveAiSkillOptions) -> Result<bool, String> {
     remove_local_ai_skill(&app, &options)
 }
 
@@ -724,6 +782,7 @@ pub fn load_ai_settings(app: AppHandle) -> Result<AiSettingsSnapshot, String> {
         enabled: file_settings.enabled,
         base_url: file_settings.base_url,
         model: file_settings.model,
+        runtime_profile: file_settings.runtime_profile,
         system_prompt_template: file_settings.system_prompt_template,
         user_prompt_template: file_settings.user_prompt_template,
         drawio_system_prompt_template: file_settings.drawio_system_prompt_template,
@@ -744,6 +803,7 @@ pub fn save_ai_settings(
         enabled: options.enabled,
         base_url: normalize_base_url(&options.base_url),
         model: options.model.trim().to_string(),
+        runtime_profile: options.runtime_profile.unwrap_or_default(),
         system_prompt_template: normalize_prompt_template(
             options.system_prompt_template.as_deref(),
             DEFAULT_SYSTEM_PROMPT_TEMPLATE,
@@ -815,6 +875,7 @@ pub fn save_ai_settings(
         enabled: next_settings.enabled,
         base_url: next_settings.base_url,
         model: next_settings.model,
+        runtime_profile: next_settings.runtime_profile,
         system_prompt_template: next_settings.system_prompt_template,
         user_prompt_template: next_settings.user_prompt_template,
         drawio_system_prompt_template: next_settings.drawio_system_prompt_template,
@@ -852,7 +913,14 @@ pub async fn generate_ai_mermaid(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), false)?;
+    let payload = build_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        false,
+    )?;
     let body = send_ai_request(
         &endpoint,
         &token,
@@ -913,7 +981,14 @@ pub async fn generate_ai_mermaid_stream(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), true)?;
+    let payload = build_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        true,
+    )?;
     let content = send_ai_request_streaming(
         &app,
         &endpoint,
@@ -969,7 +1044,14 @@ pub async fn generate_ai_drawio(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_drawio_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), false)?;
+    let payload = build_drawio_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        false,
+    )?;
     let body = send_ai_request(
         &endpoint,
         &token,
@@ -988,10 +1070,22 @@ pub async fn generate_ai_drawio(
     let content = extract_response_content(&response_json)
         .map_err(|error| log_ai_error("generate_ai_drawio.extract_content", error))?;
     let drawio_xml = sanitize_ai_drawio_response_text(&content);
+    log::info!(
+        "ai.generate.drawio.received host={} chars={} complete_doc={}",
+        endpoint_host,
+        drawio_xml.chars().count(),
+        looks_like_complete_drawio_document(&drawio_xml)
+    );
     if drawio_xml.is_empty() {
         return Err(log_ai_error(
             "generate_ai_drawio.empty_response",
             "AI response did not include draw.io XML.".into(),
+        ));
+    }
+    if !looks_like_complete_drawio_document(&drawio_xml) {
+        return Err(log_ai_error(
+            "generate_ai_drawio.incomplete_response",
+            "AI response did not include a complete draw.io XML document.".into(),
         ));
     }
 
@@ -1030,23 +1124,73 @@ pub async fn generate_ai_drawio_stream(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_drawio_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), true)?;
+    let payload = build_drawio_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        true,
+    )?;
     let content = send_ai_request_streaming(
         &app,
         &endpoint,
         &token,
-        payload,
+        payload.clone(),
         "generate_ai_drawio_stream",
         &endpoint_host,
         request_token,
     )
     .await?;
-    let drawio_xml = sanitize_ai_drawio_response_text(&content);
+    let mut drawio_xml = sanitize_ai_drawio_response_text(&content);
+    log::info!(
+        "ai.generate.drawio.stream.received host={} request_token={} chars={} complete_doc={}",
+        endpoint_host,
+        request_token,
+        drawio_xml.chars().count(),
+        looks_like_complete_drawio_document(&drawio_xml)
+    );
     if drawio_xml.is_empty() {
         return Err(log_ai_error(
             "generate_ai_drawio_stream.empty_response",
             "AI response did not include draw.io XML.".into(),
         ));
+    }
+    if !looks_like_complete_drawio_document(&drawio_xml) {
+        log::warn!(
+            "ai.generate.drawio.stream.incomplete host={} request_token={} streamed_chars={} action=fallback",
+            endpoint_host,
+            request_token,
+            drawio_xml.chars().count()
+        );
+        let fallback_content = send_ai_request_stream_fallback(
+            &endpoint,
+            &token,
+            &payload,
+            "generate_ai_drawio_stream.incomplete_response",
+            &endpoint_host,
+        )
+        .await?;
+        drawio_xml = sanitize_ai_drawio_response_text(&fallback_content);
+        log::info!(
+            "ai.generate.drawio.stream.fallback.received host={} request_token={} chars={} complete_doc={}",
+            endpoint_host,
+            request_token,
+            drawio_xml.chars().count(),
+            looks_like_complete_drawio_document(&drawio_xml)
+        );
+        if drawio_xml.is_empty() {
+            return Err(log_ai_error(
+                "generate_ai_drawio_stream.incomplete_response.empty_fallback",
+                "AI fallback response did not include draw.io XML.".into(),
+            ));
+        }
+        if !looks_like_complete_drawio_document(&drawio_xml) {
+            return Err(log_ai_error(
+                "generate_ai_drawio_stream.incomplete_response",
+                "AI response did not include a complete draw.io XML document.".into(),
+            ));
+        }
     }
 
     log::info!(
@@ -1086,7 +1230,14 @@ pub async fn generate_ai_mindmap(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_mindmap_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), false)?;
+    let payload = build_mindmap_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        false,
+    )?;
     let body = send_ai_request(
         &endpoint,
         &token,
@@ -1147,7 +1298,14 @@ pub async fn generate_ai_mindmap_stream(
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
-    let payload = build_mindmap_generate_payload(&app, &settings, &options, &input_context, execution_plan.as_ref(), true)?;
+    let payload = build_mindmap_generate_payload(
+        &app,
+        &settings,
+        &options,
+        &input_context,
+        execution_plan.as_ref(),
+        true,
+    )?;
     let content = send_ai_request_streaming(
         &app,
         &endpoint,
@@ -1299,17 +1457,15 @@ fn prepare_cached_binary_source(
         insert_cached_source(
             app,
             summary.clone(),
-            CachedAiInputSource::Image(CachedImageSource {
-                data_url,
-            }),
+            CachedAiInputSource::Image(CachedImageSource { data_url }),
         )?;
         return Ok(summary);
     }
 
-    let decoded = decode_text_bytes(bytes.as_slice())
-        .map_err(|error| format!("{name}: {error}"))?;
-    let normalized = normalize_text_source_content(&decoded)
-        .map_err(|error| format!("{name}: {error}"))?;
+    let decoded =
+        decode_text_bytes(bytes.as_slice()).map_err(|error| format!("{name}: {error}"))?;
+    let normalized =
+        normalize_text_source_content(&decoded).map_err(|error| format!("{name}: {error}"))?;
     let summary = AiInputSourceSummary {
         id: next_ai_input_source_id(app)?,
         kind: AiInputSourceKind::Text,
@@ -1358,12 +1514,13 @@ async fn prepare_cached_url_source(
     if is_url_likely_pdf(&url) {
         return Err(log_ai_error(
             "prepare_ai_url_source.validation",
-            "Remote PDF URLs are not imported directly. Download the PDF first, then upload it.".into(),
+            "Remote PDF URLs are not imported directly. Download the PDF first, then upload it."
+                .into(),
         ));
     }
 
-    let client = ai_http_client()
-        .map_err(|error| log_ai_error("prepare_ai_url_source.client", error))?;
+    let client =
+        ai_http_client().map_err(|error| log_ai_error("prepare_ai_url_source.client", error))?;
 
     if let Ok(head_response) = client
         .head(url.as_str())
@@ -1413,7 +1570,8 @@ async fn prepare_cached_url_source(
     if content_type.contains("pdf") {
         return Err(log_ai_error(
             "prepare_ai_url_source.validation",
-            "Remote PDF URLs are not imported directly. Download the PDF first, then upload it.".into(),
+            "Remote PDF URLs are not imported directly. Download the PDF first, then upload it."
+                .into(),
         ));
     }
 
@@ -1435,9 +1593,8 @@ async fn prepare_cached_url_source(
     } else {
         extracted.text
     };
-    let normalized = normalize_text_source_content(&extracted_text).map_err(|error| {
-        log_ai_error("prepare_ai_url_source.normalize", error)
-    })?;
+    let normalized = normalize_text_source_content(&extracted_text)
+        .map_err(|error| log_ai_error("prepare_ai_url_source.normalize", error))?;
     let summary = AiInputSourceSummary {
         id: next_ai_input_source_id(app)?,
         kind: AiInputSourceKind::Url,
@@ -1513,7 +1670,11 @@ fn decode_text_bytes(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn normalize_text_source_content(value: &str) -> Result<String, String> {
-    let normalized = value.replace("\r\n", "\n").replace('\r', "\n").trim().to_string();
+    let normalized = value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string();
     if normalized.is_empty() {
         return Err("content is empty after extraction.".into());
     }
@@ -1541,11 +1702,9 @@ fn is_probably_image(mime_type: Option<&str>, name: &str, bytes: &[u8]) -> bool 
     mime_type
         .map(|value| value.to_ascii_lowercase().starts_with("image/"))
         .unwrap_or(false)
-        || [
-            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg",
-        ]
-        .iter()
-        .any(|extension| name.to_ascii_lowercase().ends_with(extension))
+        || [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]
+            .iter()
+            .any(|extension| name.to_ascii_lowercase().ends_with(extension))
         || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
         || bytes.starts_with(b"GIF87a")
@@ -1637,6 +1796,7 @@ fn read_ai_settings_file(path: &Path) -> Result<AiSettingsFile, String> {
         enabled: parsed.enabled,
         base_url: normalize_base_url(&parsed.base_url),
         model: parsed.model.trim().to_string(),
+        runtime_profile: parsed.runtime_profile,
         system_prompt_template: normalize_prompt_template(
             Some(&parsed.system_prompt_template),
             DEFAULT_SYSTEM_PROMPT_TEMPLATE,
@@ -1676,6 +1836,7 @@ fn default_ai_settings_file() -> AiSettingsFile {
         enabled: false,
         base_url: String::new(),
         model: String::new(),
+        runtime_profile: AiProviderRuntimeProfile::default(),
         system_prompt_template: default_system_prompt_template(),
         user_prompt_template: default_user_prompt_template(),
         drawio_system_prompt_template: default_drawio_system_prompt_template(),
@@ -1907,8 +2068,8 @@ async fn send_ai_request(
     context: &str,
     endpoint_host: &str,
 ) -> Result<String, String> {
-    let client = ai_http_client()
-        .map_err(|error| log_ai_error(&format!("{context}.client"), error))?;
+    let client =
+        ai_http_client().map_err(|error| log_ai_error(&format!("{context}.client"), error))?;
 
     let response = client
         .post(endpoint)
@@ -2065,8 +2226,7 @@ async fn send_ai_request_streaming(
             &mut event_lines,
             &mut collected,
             context,
-        )
-        {
+        ) {
             Ok(true) => {
                 done = true;
                 break;
@@ -2105,10 +2265,12 @@ async fn send_ai_request_streaming(
 
     if let Some(error) = stream_failure {
         log::warn!(
-            "ai.stream.fallback context={} host={} request_token={} reason={}",
+            "ai.stream.fallback context={} host={} request_token={} collected_chars={} done={} reason={}",
             context,
             endpoint_host,
             request_token,
+            collected.chars().count(),
+            done,
             error
         );
         return send_ai_request_stream_fallback(endpoint, token, &payload, context, endpoint_host)
@@ -2122,6 +2284,15 @@ async fn send_ai_request_streaming(
                 )
             });
     }
+
+    log::info!(
+        "ai.stream.complete context={} host={} request_token={} collected_chars={} done={}",
+        context,
+        endpoint_host,
+        request_token,
+        collected.chars().count(),
+        done
+    );
 
     Ok(collected)
 }
@@ -2146,9 +2317,8 @@ async fn send_ai_request_stream_fallback(
         endpoint_host,
     )
     .await?;
-    let response_json: Value = serde_json::from_str(&body).map_err(|error| {
-        format!("Failed to parse AI fallback response JSON: {error}")
-    })?;
+    let response_json: Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Failed to parse AI fallback response JSON: {error}"))?;
     extract_response_content(&response_json)
 }
 
@@ -2172,10 +2342,7 @@ fn request_run_cancellation(
     Ok(())
 }
 
-fn clear_run_cancellation(
-    state: &AiConversationRuntimeState,
-    run_id: &str,
-) -> Result<(), String> {
+fn clear_run_cancellation(state: &AiConversationRuntimeState, run_id: &str) -> Result<(), String> {
     let mut cancelled_runs = state
         .cancelled_runs
         .lock()
@@ -2184,10 +2351,7 @@ fn clear_run_cancellation(
     Ok(())
 }
 
-fn is_run_cancelled(
-    state: &AiConversationRuntimeState,
-    run_id: &str,
-) -> Result<bool, String> {
+fn is_run_cancelled(state: &AiConversationRuntimeState, run_id: &str) -> Result<bool, String> {
     let cancelled_runs = state
         .cancelled_runs
         .lock()
@@ -2217,7 +2381,9 @@ fn emit_ai_conversation_event(
             event_type: event_type.to_string(),
             text: text.map(str::to_string).filter(|value| !value.is_empty()),
             error: error.map(str::to_string).filter(|value| !value.is_empty()),
-            artifact: artifact.map(str::to_string).filter(|value| !value.is_empty()),
+            artifact: artifact
+                .map(str::to_string)
+                .filter(|value| !value.is_empty()),
             status: status.map(str::to_string).filter(|value| !value.is_empty()),
         },
     )
@@ -2255,10 +2421,7 @@ fn sanitize_ai_content_for_tool(tool: &capability::AiTool, content: &str) -> Str
     }
 }
 
-fn build_prompt_snapshot_value(
-    tool: &capability::AiTool,
-    settings: &AiSettingsFile,
-) -> Value {
+fn build_prompt_snapshot_value(tool: &capability::AiTool, settings: &AiSettingsFile) -> Value {
     match tool {
         capability::AiTool::Mermaid => json!({
             "tool": tool.as_str(),
@@ -2282,7 +2445,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut digest = Sha256::new();
     digest.update(bytes);
     let hash = digest.finalize();
-    hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    hash.iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
 }
 
 fn infer_attachment_extension(kind: &str, mime_type: &str) -> &'static str {
@@ -2451,15 +2616,15 @@ fn resolve_message_input_context(
     merge_mode: bool,
 ) -> Result<ResolvedAiInputContext, String> {
     let attachments = list_attachments_for_message(connection, &message.id)?;
-    let effective_prompt = build_effective_input_prompt(&message.text, merge_mode, !attachments.is_empty());
+    let effective_prompt =
+        build_effective_input_prompt(&message.text, merge_mode, !attachments.is_empty());
     let mut text_sections = Vec::new();
     let mut image_data_urls = Vec::new();
 
     for (index, attachment) in attachments.iter().enumerate() {
         if attachment.kind == "image" {
-            let bytes = fs::read(&attachment.file_path).map_err(|error| {
-                format!("Failed to read stored AI image attachment: {error}")
-            })?;
+            let bytes = fs::read(&attachment.file_path)
+                .map_err(|error| format!("Failed to read stored AI image attachment: {error}"))?;
             let mime_type = attachment
                 .mime_type
                 .clone()
@@ -2468,9 +2633,8 @@ fn resolve_message_input_context(
             continue;
         }
 
-        let text = fs::read_to_string(&attachment.file_path).map_err(|error| {
-            format!("Failed to read stored AI text attachment: {error}")
-        })?;
+        let text = fs::read_to_string(&attachment.file_path)
+            .map_err(|error| format!("Failed to read stored AI text attachment: {error}"))?;
         let source_uri_line = attachment
             .source_uri
             .as_ref()
@@ -2525,7 +2689,12 @@ fn finalize_ai_artifact_record(
         .trim()
         .to_string();
     let apply = options.apply.unwrap_or(false);
-    let validation_error = options.validation_error.as_deref().unwrap_or("").trim().to_string();
+    let validation_error = options
+        .validation_error
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     let assistant_message = insert_message(
         connection,
@@ -2612,13 +2781,29 @@ async fn start_ai_conversation_run(
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "start_ai_run")?;
     let merge_mode = options.merge_mode.unwrap_or(false);
-    let input_context =
-        resolve_message_input_context(&app, &connection, &settings.model, &user_message, merge_mode)?;
+    let input_context = resolve_message_input_context(
+        &app,
+        &connection,
+        &settings.model,
+        &user_message,
+        merge_mode,
+    )?;
     let execution_plan = resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
     )?;
+    let requested_runtime_profile = options
+        .runtime_profile_override
+        .clone()
+        .unwrap_or_else(|| settings.runtime_profile.clone());
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        true,
+    );
     let prompt_snapshot = build_prompt_snapshot_value(&tool, &settings);
     let request_meta = json!({
         "mergeMode": merge_mode,
@@ -2628,6 +2813,24 @@ async fn start_ai_conversation_run(
         "filePath": conversation.file_path,
         "documentKind": conversation.document_kind,
         "validationError": options.validation_error.as_deref().unwrap_or(""),
+        "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+        "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+        "providerAdapter": runtime_selection.provider_adapter.as_str(),
+        "toolProtocolVersion": runtime_selection.tool_protocol_version,
+        "providerCapabilities": runtime_selection.provider_capabilities,
+        "validationSummary": {
+            "semanticValidator": if tool == capability::AiTool::Drawio {
+                "backend-ready"
+            } else {
+                "none"
+            },
+            "semanticStatus": "pending",
+            "selectedLibraries": execution_plan
+                .as_ref()
+                .map(|plan| plan.selected_library_ids.clone())
+                .unwrap_or_default(),
+        },
+        "runtimeFallbackReason": runtime_selection.fallback_reason,
     });
 
     let run = create_run(
@@ -2639,11 +2842,7 @@ async fn start_ai_conversation_run(
             tool: tool.clone(),
             provider_host: endpoint_host.clone(),
             model: settings.model.clone(),
-            stage: match options
-                .execution_stage
-                .clone()
-                .unwrap_or_default()
-            {
+            stage: match options.execution_stage.clone().unwrap_or_default() {
                 capability::AiExecutionStage::Repair => "repair".to_string(),
                 capability::AiExecutionStage::Generate => "generate".to_string(),
             },
@@ -2655,7 +2854,9 @@ async fn start_ai_conversation_run(
                 .as_ref()
                 .map(serde_json::to_value)
                 .transpose()
-                .map_err(|error| format!("Failed to serialize AI execution plan snapshot: {error}"))?,
+                .map_err(|error| {
+                    format!("Failed to serialize AI execution plan snapshot: {error}")
+                })?,
             repair_attempted: matches!(
                 options.execution_stage,
                 Some(capability::AiExecutionStage::Repair)
@@ -2781,22 +2982,52 @@ async fn start_ai_conversation_run(
     let result = match stream_result {
         Ok((reasoning_output, raw_content)) => {
             let artifact_candidate = sanitize_ai_content_for_tool(&tool, &raw_content);
-            if artifact_candidate.trim().is_empty() {
-                let message = match tool {
-                    capability::AiTool::Mermaid => "AI response did not include Mermaid code.",
-                    capability::AiTool::Drawio => "AI response did not include draw.io XML.",
-                    capability::AiTool::Mindmap => "AI response did not include Mindmap Markdown.",
+            let incomplete_drawio = matches!(tool, capability::AiTool::Drawio)
+                && !looks_like_complete_drawio_document(&artifact_candidate);
+            if artifact_candidate.trim().is_empty() || incomplete_drawio {
+                let (message, validation_errors) = if incomplete_drawio {
+                    (
+                        "AI response did not include a complete draw.io XML document.",
+                        Some(json!({ "incompleteResponse": true })),
+                    )
+                } else {
+                    (
+                        match tool {
+                            capability::AiTool::Mermaid => {
+                                "AI response did not include Mermaid code."
+                            }
+                            capability::AiTool::Drawio => {
+                                "AI response did not include draw.io XML."
+                            }
+                            capability::AiTool::Mindmap => {
+                                "AI response did not include Mindmap Markdown."
+                            }
+                        },
+                        Some(json!({ "emptyResponse": true })),
+                    )
                 };
+                log::warn!(
+                    "ai.conversation.run.invalid_output conversation_id={} run_id={} tool={} chars={} complete_drawio={}",
+                    conversation.id,
+                    run.id,
+                    tool.as_str(),
+                    artifact_candidate.chars().count(),
+                    if matches!(tool, capability::AiTool::Drawio) {
+                        looks_like_complete_drawio_document(&artifact_candidate)
+                    } else {
+                        true
+                    }
+                );
                 finalize_run(
                     &connection,
                     FinalizeRunOptions {
                         run_id: run.id.clone(),
                         status: "failed".to_string(),
-                        partial_output: raw_content.clone(),
+                        partial_output: artifact_candidate.clone(),
                         reasoning_output: reasoning_output.clone(),
                         artifact_candidate: String::new(),
                         error: message.to_string(),
-                        validation_errors: Some(json!({ "emptyResponse": true })),
+                        validation_errors,
                         artifact_applied: false,
                         assistant_message_id: None,
                     },
@@ -2814,6 +3045,13 @@ async fn start_ai_conversation_run(
                 )?;
                 Err(message.to_string())
             } else {
+                log::info!(
+                    "ai.conversation.run.completed conversation_id={} run_id={} tool={} chars={}",
+                    conversation.id,
+                    run.id,
+                    tool.as_str(),
+                    artifact_candidate.chars().count()
+                );
                 let completed_run = finalize_run(
                     &connection,
                     FinalizeRunOptions {
@@ -2854,7 +3092,11 @@ async fn start_ai_conversation_run(
             }
         }
         Err(failure) => {
-            let status = if failure.cancelled { "cancelled" } else { "failed" };
+            let status = if failure.cancelled {
+                "cancelled"
+            } else {
+                "failed"
+            };
             let finalized_run = finalize_run(
                 &connection,
                 FinalizeRunOptions {
@@ -3050,6 +3292,13 @@ async fn send_ai_request_conversation_streaming(
     conversation_id: &str,
     run_id: &str,
 ) -> Result<(String, String), ConversationStreamFailure> {
+    log::info!(
+        "ai.conversation.stream.request context={} host={} conversation_id={} run_id={}",
+        context,
+        endpoint_host,
+        conversation_id,
+        run_id
+    );
     let client = ai_stream_http_client().map_err(|error| ConversationStreamFailure {
         message: log_ai_error(&format!("{context}.client"), error),
         reasoning_output: String::new(),
@@ -3096,15 +3345,18 @@ async fn send_ai_request_conversation_streaming(
         .to_string();
 
     if !status.is_success() {
-        let body = response.text().await.map_err(|error| ConversationStreamFailure {
-            message: log_ai_error(
-                &format!("{context}.read_body"),
-                format!("Failed to read AI response: {error}"),
-            ),
-            reasoning_output: String::new(),
-            partial_output: String::new(),
-            cancelled: false,
-        })?;
+        let body = response
+            .text()
+            .await
+            .map_err(|error| ConversationStreamFailure {
+                message: log_ai_error(
+                    &format!("{context}.read_body"),
+                    format!("Failed to read AI response: {error}"),
+                ),
+                reasoning_output: String::new(),
+                partial_output: String::new(),
+                cancelled: false,
+            })?;
         return Err(ConversationStreamFailure {
             message: log_ai_error(
                 &format!("{context}.http_status"),
@@ -3117,15 +3369,18 @@ async fn send_ai_request_conversation_streaming(
     }
 
     if !content_type.contains("text/event-stream") {
-        let body = response.text().await.map_err(|error| ConversationStreamFailure {
-            message: log_ai_error(
-                &format!("{context}.read_body"),
-                format!("Failed to read AI response: {error}"),
-            ),
-            reasoning_output: String::new(),
-            partial_output: String::new(),
-            cancelled: false,
-        })?;
+        let body = response
+            .text()
+            .await
+            .map_err(|error| ConversationStreamFailure {
+                message: log_ai_error(
+                    &format!("{context}.read_body"),
+                    format!("Failed to read AI response: {error}"),
+                ),
+                reasoning_output: String::new(),
+                partial_output: String::new(),
+                cancelled: false,
+            })?;
         let response_json: Value =
             serde_json::from_str(&body).map_err(|error| ConversationStreamFailure {
                 message: log_ai_error(
@@ -3136,13 +3391,14 @@ async fn send_ai_request_conversation_streaming(
                 partial_output: body.clone(),
                 cancelled: false,
             })?;
-        let content =
-            extract_response_content(&response_json).map_err(|error| ConversationStreamFailure {
+        let content = extract_response_content(&response_json).map_err(|error| {
+            ConversationStreamFailure {
                 message: log_ai_error(&format!("{context}.extract_content"), error),
                 reasoning_output: String::new(),
                 partial_output: body,
                 cancelled: false,
-            })?;
+            }
+        })?;
         emit_ai_conversation_event(
             app,
             runtime_state,
@@ -3160,6 +3416,14 @@ async fn send_ai_request_conversation_streaming(
             partial_output: content.clone(),
             cancelled: false,
         })?;
+        log::info!(
+            "ai.conversation.stream.non_sse context={} host={} conversation_id={} run_id={} chars={}",
+            context,
+            endpoint_host,
+            conversation_id,
+            run_id,
+            content.chars().count()
+        );
         return Ok((String::new(), content));
     }
 
@@ -3249,7 +3513,18 @@ async fn send_ai_request_conversation_streaming(
     }
 
     if let Some(error) = stream_failure {
-        match send_ai_request_stream_fallback(endpoint, token, &payload, context, endpoint_host).await
+        log::warn!(
+            "ai.conversation.stream.fallback context={} host={} conversation_id={} run_id={} collected_chars={} done={} reason={}",
+            context,
+            endpoint_host,
+            conversation_id,
+            run_id,
+            content_output.chars().count(),
+            done,
+            error
+        );
+        match send_ai_request_stream_fallback(endpoint, token, &payload, context, endpoint_host)
+            .await
         {
             Ok(content) => {
                 emit_ai_conversation_event(
@@ -3269,6 +3544,14 @@ async fn send_ai_request_conversation_streaming(
                     partial_output: content.clone(),
                     cancelled: false,
                 })?;
+                log::info!(
+                    "ai.conversation.stream.fallback.received context={} host={} conversation_id={} run_id={} chars={}",
+                    context,
+                    endpoint_host,
+                    conversation_id,
+                    run_id,
+                    content.chars().count()
+                );
                 return Ok((reasoning_output, content));
             }
             Err(fallback_error) => {
@@ -3286,6 +3569,16 @@ async fn send_ai_request_conversation_streaming(
             }
         }
     }
+
+    log::info!(
+        "ai.conversation.stream.complete context={} host={} conversation_id={} run_id={} chars={} done={}",
+        context,
+        endpoint_host,
+        conversation_id,
+        run_id,
+        content_output.chars().count(),
+        done
+    );
 
     Ok((reasoning_output, content_output))
 }
@@ -3358,7 +3651,8 @@ fn resolve_ai_input_context(
 ) -> Result<ResolvedAiInputContext, String> {
     let resolved_sources = resolve_cached_input_sources(app, input_source_ids)
         .map_err(|error| log_ai_error(context, error))?;
-    let effective_prompt = build_effective_input_prompt(prompt, merge_mode, !resolved_sources.is_empty());
+    let effective_prompt =
+        build_effective_input_prompt(prompt, merge_mode, !resolved_sources.is_empty());
     let text_context = build_input_source_text_context(&resolved_sources);
     let image_data_urls = resolved_sources
         .iter()
@@ -3417,8 +3711,17 @@ fn build_generate_payload(
 ) -> Result<Value, String> {
     build_chat_payload(
         &settings.model,
-        compile_system_prompt(&capability::AiTool::Mermaid, build_system_prompt(settings), execution_plan),
-        compile_user_prompt(app, build_user_prompt(settings, options, input_context), execution_plan)?,
+        compile_system_prompt(
+            &capability::AiTool::Mermaid,
+            build_system_prompt(settings),
+            execution_plan,
+        ),
+        compile_user_prompt(
+            app,
+            build_user_prompt(settings, options, input_context),
+            input_context.prompt.as_str(),
+            execution_plan,
+        )?,
         &input_context.image_data_urls,
         stream,
     )
@@ -3434,8 +3737,17 @@ fn build_drawio_generate_payload(
 ) -> Result<Value, String> {
     build_chat_payload_with_options(
         &settings.model,
-        compile_system_prompt(&capability::AiTool::Drawio, build_drawio_system_prompt(settings), execution_plan),
-        compile_user_prompt(app, build_drawio_user_prompt(settings, options, input_context), execution_plan)?,
+        compile_system_prompt(
+            &capability::AiTool::Drawio,
+            build_drawio_system_prompt(settings),
+            execution_plan,
+        ),
+        compile_user_prompt(
+            app,
+            build_drawio_user_prompt(settings, options, input_context),
+            input_context.prompt.as_str(),
+            execution_plan,
+        )?,
         &input_context.image_data_urls,
         stream,
         0.0,
@@ -3452,8 +3764,17 @@ fn build_mindmap_generate_payload(
 ) -> Result<Value, String> {
     build_chat_payload_with_options(
         &settings.model,
-        compile_system_prompt(&capability::AiTool::Mindmap, build_mindmap_system_prompt(settings), execution_plan),
-        compile_user_prompt(app, build_mindmap_user_prompt(settings, options, input_context), execution_plan)?,
+        compile_system_prompt(
+            &capability::AiTool::Mindmap,
+            build_mindmap_system_prompt(settings),
+            execution_plan,
+        ),
+        compile_user_prompt(
+            app,
+            build_mindmap_user_prompt(settings, options, input_context),
+            input_context.prompt.as_str(),
+            execution_plan,
+        )?,
         &input_context.image_data_urls,
         stream,
         0.2,
@@ -3467,7 +3788,14 @@ fn build_chat_payload(
     image_data_urls: &[String],
     stream: bool,
 ) -> Result<Value, String> {
-    build_chat_payload_with_options(model, system_prompt, user_prompt, image_data_urls, stream, 0.2)
+    build_chat_payload_with_options(
+        model,
+        system_prompt,
+        user_prompt,
+        image_data_urls,
+        stream,
+        0.2,
+    )
 }
 
 fn build_chat_payload_with_options(
@@ -3762,7 +4090,9 @@ fn append_input_source_text_context(rendered_prompt: String, text_context: &str)
         return rendered_prompt;
     }
 
-    format!("{rendered_prompt}\n\n{text_context}").trim().to_string()
+    format!("{rendered_prompt}\n\n{text_context}")
+        .trim()
+        .to_string()
 }
 
 fn describe_input_source_kind(kind: &AiInputSourceKind) -> &'static str {
@@ -3930,7 +4260,11 @@ fn extract_stream_delta_parts(value: &Value) -> Vec<(String, String)> {
     parts
 }
 
-fn collect_stream_text_parts(value: Option<&Value>, kind: &str, output: &mut Vec<(String, String)>) {
+fn collect_stream_text_parts(
+    value: Option<&Value>,
+    kind: &str,
+    output: &mut Vec<(String, String)>,
+) {
     match value {
         Some(Value::String(text)) if !text.is_empty() => {
             output.push((kind.to_string(), text.to_string()));
@@ -4017,10 +4351,11 @@ fn decode_stream_utf8(pending_bytes: &mut Vec<u8>, output: &mut String) -> Resul
             Err(error) => {
                 let valid_up_to = error.valid_up_to();
                 if valid_up_to > 0 {
-                    let valid_text = std::str::from_utf8(&pending_bytes[..valid_up_to])
-                        .map_err(|decode_error| {
+                    let valid_text = std::str::from_utf8(&pending_bytes[..valid_up_to]).map_err(
+                        |decode_error| {
                             format!("AI stream contained invalid UTF-8 data: {decode_error}")
-                        })?;
+                        },
+                    )?;
                     output.push_str(valid_text);
                     let trailing = pending_bytes.split_off(valid_up_to);
                     *pending_bytes = trailing;
@@ -4189,6 +4524,11 @@ fn sanitize_ai_drawio_response_text(value: &str) -> String {
     text
 }
 
+fn looks_like_complete_drawio_document(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("<mxfile") && trimmed.ends_with("</mxfile>")
+}
+
 fn sanitize_ai_mindmap_response_text(value: &str) -> String {
     let trimmed = value.trim();
     let fenced = trimmed.split("```").collect::<Vec<_>>();
@@ -4315,9 +4655,19 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_drawio_response_text_preserves_incomplete_payload_for_validation() {
+        let input = "<mxfile><diagram id=\"1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/></root></mxGraphModel></diagram><";
+        assert_eq!(sanitize_ai_drawio_response_text(input), input);
+        assert!(!looks_like_complete_drawio_document(input));
+    }
+
+    #[test]
     fn sanitize_mindmap_response_text_strips_fences_and_prose() {
         let input = "Here is the outline:\n```markdown\n# Project\n- Plan\n```";
-        assert_eq!(sanitize_ai_mindmap_response_text(input), "# Project\n- Plan");
+        assert_eq!(
+            sanitize_ai_mindmap_response_text(input),
+            "# Project\n- Plan"
+        );
     }
 
     #[test]
@@ -4579,6 +4929,7 @@ mod tests {
             enabled: true,
             base_url: "https://example.com/v1".into(),
             model: "gpt-test".into(),
+            runtime_profile: AiProviderRuntimeProfile::default(),
             system_prompt_template: DEFAULT_SYSTEM_PROMPT_TEMPLATE.into(),
             user_prompt_template: DEFAULT_USER_PROMPT_TEMPLATE.into(),
             drawio_system_prompt_template: DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE.into(),

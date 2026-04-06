@@ -113,6 +113,8 @@ export function normalizeAiDrawioXmlProposal(value) {
     }
   }
 
+  repairCollapsedSequenceDiagramLayouts(document);
+
   return new XMLSerializer().serializeToString(document);
 }
 
@@ -184,6 +186,519 @@ function serializeDrawioStyleMap(styleMap) {
     .join(";");
 }
 
+function repairCollapsedSequenceDiagramLayouts(document) {
+  const diagrams = Array.from(document.getElementsByTagName("diagram"));
+  for (const diagram of diagrams) {
+    repairCollapsedSequenceDiagram(diagram);
+  }
+}
+
+function repairCollapsedSequenceDiagram(diagramElement) {
+  const graphModel = diagramElement.getElementsByTagName("mxGraphModel")[0];
+  const root = graphModel?.getElementsByTagName("root")[0];
+  if (!graphModel || !root) {
+    return;
+  }
+
+  const cells = Array.from(root.childNodes).filter(
+    (node) => node.nodeType === 1 && node.tagName === "mxCell"
+  );
+  if (!cells.length) {
+    return;
+  }
+
+  const topParticipants = collectTopRowParticipants(cells);
+  if (topParticipants.length < 2) {
+    return;
+  }
+
+  const topParticipantById = new Map(topParticipants.map((participant) => [participant.id, participant]));
+  const lifelines = collectSequenceLifelines(cells, topParticipantById);
+  if (lifelines.size < Math.min(2, topParticipants.length)) {
+    return;
+  }
+
+  let messages = collectCollapsedSequenceMessages(cells, topParticipantById);
+  if (messages.length < 2) {
+    return;
+  }
+
+  const activeParticipantIds = new Set([...lifelines.keys()]);
+  for (const message of messages) {
+    activeParticipantIds.add(message.sourceParticipant.id);
+    activeParticipantIds.add(message.targetParticipant.id);
+  }
+
+  const participants = topParticipants.filter((participant) => activeParticipantIds.has(participant.id));
+  if (participants.length < 2) {
+    return;
+  }
+
+  const participantById = new Map(participants.map((participant) => [participant.id, participant]));
+  messages = collectCollapsedSequenceMessages(cells, participantById);
+  if (messages.length < 2) {
+    return;
+  }
+
+  const participantBandBottom = Math.max(
+    ...participants.map((participant) => participant.geometry.y + participant.geometry.height)
+  );
+  const hasRowHints = messages.some((message) => {
+    return Number.isFinite(message.hintY) && message.hintY > participantBandBottom + 20;
+  });
+  if (!hasRowHints) {
+    return;
+  }
+
+  const nextId = createDrawioIdFactory(cells);
+  const orderedMessages = sortSequenceMessages(messages);
+  const rowGap = 40;
+  const selfLoopHeight = 26;
+  const startY = Math.max(
+    participantBandBottom + 40,
+    Number.isFinite(orderedMessages[0]?.hintY) ? orderedMessages[0].hintY : participantBandBottom + 40
+  );
+  let nextRowBaseY = startY;
+
+  for (const message of orderedMessages) {
+    const rowY = Math.max(
+      nextRowBaseY,
+      Number.isFinite(message.hintY) ? Math.max(startY, message.hintY) : nextRowBaseY
+    );
+
+    if (message.selfEdge) {
+      const startPort = appendSequencePort(
+        root,
+        diagramElement.ownerDocument,
+        nextId,
+        message.sourceParticipant,
+        rowY
+      );
+      const endPort = appendSequencePort(
+        root,
+        diagramElement.ownerDocument,
+        nextId,
+        message.targetParticipant,
+        rowY + selfLoopHeight
+      );
+      retargetSequenceMessage(message.cell, startPort, endPort);
+      applySequenceMessageAnchorStyle(message.cell);
+      const loopX =
+        message.sourceParticipant.centerX +
+        Math.max(message.sourceParticipant.geometry.width * 0.45, 46);
+      setEdgeWaypoints(message.cell, diagramElement.ownerDocument, [
+        { x: loopX, y: rowY },
+        { x: loopX, y: rowY + selfLoopHeight }
+      ]);
+      nextRowBaseY = rowY + selfLoopHeight + rowGap;
+      continue;
+    }
+
+    const sourcePort = appendSequencePort(
+      root,
+      diagramElement.ownerDocument,
+      nextId,
+      message.sourceParticipant,
+      rowY
+    );
+    const targetPort = appendSequencePort(
+      root,
+      diagramElement.ownerDocument,
+      nextId,
+      message.targetParticipant,
+      rowY
+    );
+    retargetSequenceMessage(message.cell, sourcePort, targetPort);
+    applySequenceMessageAnchorStyle(message.cell);
+    clearEdgeWaypoints(message.cell);
+    nextRowBaseY = rowY + rowGap;
+  }
+
+  const lifelineBottomY = Math.max(startY + 160, nextRowBaseY + 40);
+  for (const participant of participants) {
+    ensureSequenceLifeline(
+      root,
+      diagramElement.ownerDocument,
+      nextId,
+      participant,
+      lifelines.get(participant.id),
+      lifelineBottomY
+    );
+  }
+
+  const currentPageHeight = parseDrawioNumber(graphModel.getAttribute("pageHeight"));
+  const desiredPageHeight = Math.max(lifelineBottomY + 80, currentPageHeight || 0);
+  if (desiredPageHeight > 0) {
+    graphModel.setAttribute("pageHeight", `${Math.ceil(desiredPageHeight)}`);
+  }
+}
+
+function collectTopRowParticipants(cells) {
+  const visibleVertices = cells
+    .filter((cell) => cell.getAttribute("vertex") === "1")
+    .map((cell) => {
+      const geometry = readDrawioGeometry(cell);
+      return geometry ? { cell, id: cell.getAttribute("id") ?? "", geometry } : null;
+    })
+    .filter((entry) => {
+      return (
+        entry &&
+        entry.id &&
+        !isInvisibleDrawioCell(entry.cell) &&
+        entry.geometry.width >= 70 &&
+        entry.geometry.height >= 24
+      );
+    });
+
+  if (!visibleVertices.length) {
+    return [];
+  }
+
+  const topBandY = Math.min(...visibleVertices.map((entry) => entry.geometry.y));
+  return visibleVertices
+    .filter((entry) => entry.geometry.y <= topBandY + 60)
+    .map((entry) => ({
+      ...entry,
+      centerX: entry.geometry.x + entry.geometry.width / 2
+    }))
+    .sort((left, right) => left.centerX - right.centerX);
+}
+
+function collectSequenceLifelines(cells, participantById) {
+  const invisiblePoints = new Map(
+    cells
+      .filter((cell) => cell.getAttribute("vertex") === "1" && isInvisibleDrawioCell(cell))
+      .map((cell) => {
+        const geometry = readDrawioGeometry(cell);
+        return geometry ? [cell.getAttribute("id") ?? "", { cell, geometry }] : null;
+      })
+      .filter(Boolean)
+  );
+
+  const lifelines = new Map();
+  for (const cell of cells) {
+    if (cell.getAttribute("edge") !== "1") {
+      continue;
+    }
+
+    const sourceId = cell.getAttribute("source") ?? "";
+    const targetId = cell.getAttribute("target") ?? "";
+    if (!participantById.has(sourceId) || !invisiblePoints.has(targetId)) {
+      continue;
+    }
+
+    const styleMap = parseDrawioStyleMap(cell.getAttribute("style") ?? "");
+    if (styleMap.endArrow !== "none" && styleMap.dashed !== "1") {
+      continue;
+    }
+
+    const point = invisiblePoints.get(targetId);
+    const participant = participantById.get(sourceId);
+    if (!point || !participant || point.geometry.y <= participant.geometry.y + participant.geometry.height + 40) {
+      continue;
+    }
+
+    lifelines.set(sourceId, {
+      edge: cell,
+      point: point.cell
+    });
+  }
+
+  return lifelines;
+}
+
+function collectCollapsedSequenceMessages(cells, participantById) {
+  return cells
+    .map((cell, index) => {
+      if (cell.getAttribute("edge") !== "1") {
+        return null;
+      }
+
+      const sourceId = cell.getAttribute("source") ?? "";
+      const targetId = cell.getAttribute("target") ?? "";
+      if (!participantById.has(sourceId) || !participantById.has(targetId)) {
+        return null;
+      }
+
+      return {
+        cell,
+        id: cell.getAttribute("id") ?? "",
+        index,
+        hintY: resolveEdgeHintY(cell),
+        stepNumber: resolveSequenceStepNumber(cell.getAttribute("value")),
+        sourceParticipant: participantById.get(sourceId),
+        targetParticipant: participantById.get(targetId),
+        selfEdge: sourceId === targetId
+      };
+    })
+    .filter(Boolean);
+}
+
+function sortSequenceMessages(messages) {
+  const useStepNumbers =
+    messages.filter((message) => Number.isFinite(message.stepNumber)).length >=
+    Math.ceil(messages.length / 2);
+
+  return [...messages].sort((left, right) => {
+    if (useStepNumbers) {
+      const leftStep = Number.isFinite(left.stepNumber) ? left.stepNumber : Number.POSITIVE_INFINITY;
+      const rightStep = Number.isFinite(right.stepNumber) ? right.stepNumber : Number.POSITIVE_INFINITY;
+      if (leftStep !== rightStep) {
+        return leftStep - rightStep;
+      }
+    }
+
+    const leftHint = Number.isFinite(left.hintY) ? left.hintY : Number.POSITIVE_INFINITY;
+    const rightHint = Number.isFinite(right.hintY) ? right.hintY : Number.POSITIVE_INFINITY;
+    if (leftHint !== rightHint) {
+      return leftHint - rightHint;
+    }
+
+    return left.index - right.index;
+  });
+}
+
+function resolveEdgeHintY(cell) {
+  const geometry = cell.querySelector("mxGeometry");
+  if (!geometry) {
+    return Number.NaN;
+  }
+
+  const candidates = [];
+  for (const child of Array.from(geometry.childNodes)) {
+    if (child.nodeType !== 1) {
+      continue;
+    }
+
+    if (child.tagName === "mxPoint") {
+      const y = parseDrawioNumber(child.getAttribute("y"));
+      if (Number.isFinite(y)) {
+        candidates.push(y);
+      }
+      continue;
+    }
+
+    if (child.tagName === "Array" && child.getAttribute("as") === "points") {
+      for (const point of Array.from(child.childNodes)) {
+        if (point.nodeType !== 1 || point.tagName !== "mxPoint") {
+          continue;
+        }
+        const y = parseDrawioNumber(point.getAttribute("y"));
+        if (Number.isFinite(y)) {
+          candidates.push(y);
+        }
+      }
+    }
+  }
+
+  return candidates.length ? Math.min(...candidates) : Number.NaN;
+}
+
+function resolveSequenceStepNumber(value) {
+  const text = String(value ?? "").replace(/<[^>]+>/gu, " ").trim();
+  const match = /^(\d+)\s*[\.\):：、-]?/u.exec(text);
+  return match ? Number.parseInt(match[1], 10) : Number.NaN;
+}
+
+function readDrawioGeometry(cell) {
+  const geometry = cell.querySelector("mxGeometry");
+  if (!geometry) {
+    return null;
+  }
+
+  const x = parseDrawioNumber(geometry.getAttribute("x"));
+  const y = parseDrawioNumber(geometry.getAttribute("y"));
+  const width = parseDrawioNumber(geometry.getAttribute("width"));
+  const height = parseDrawioNumber(geometry.getAttribute("height"));
+
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+    width: Number.isFinite(width) ? width : 0,
+    height: Number.isFinite(height) ? height : 0
+  };
+}
+
+function parseDrawioNumber(value) {
+  const parsed = Number.parseFloat(String(value ?? "").trim());
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+function isInvisibleDrawioCell(cell) {
+  const styleMap = parseDrawioStyleMap(cell.getAttribute("style") ?? "");
+  return styleMap.opacity === "0" || (styleMap.fillOpacity === "0" && styleMap.strokeOpacity === "0");
+}
+
+function createDrawioIdFactory(cells) {
+  const used = new Set(
+    cells
+      .map((cell) => cell.getAttribute("id") ?? "")
+      .filter(Boolean)
+  );
+  let sequence = 1;
+
+  return (prefix = "seq") => {
+    let nextId = "";
+    do {
+      nextId = `${prefix}_${sequence++}`;
+    } while (used.has(nextId));
+    used.add(nextId);
+    return nextId;
+  };
+}
+
+function appendSequencePort(root, document, nextId, participant, y) {
+  const port = document.createElement("mxCell");
+  port.setAttribute("id", nextId("seqport"));
+  port.setAttribute("parent", participant.cell.getAttribute("parent") ?? "1");
+  port.setAttribute("vertex", "1");
+  port.setAttribute("style", "opacity=0;outlineConnect=0;whiteSpace=wrap");
+
+  const geometry = document.createElement("mxGeometry");
+  geometry.setAttribute("x", `${Math.round(participant.centerX)}`);
+  geometry.setAttribute("y", `${Math.round(y)}`);
+  geometry.setAttribute("as", "geometry");
+  port.appendChild(geometry);
+
+  root.appendChild(port);
+  return port;
+}
+
+function retargetSequenceMessage(cell, sourcePort, targetPort) {
+  cell.setAttribute("source", sourcePort.getAttribute("id") ?? "");
+  cell.setAttribute("target", targetPort.getAttribute("id") ?? "");
+}
+
+function applySequenceMessageAnchorStyle(cell) {
+  const styleMap = parseDrawioStyleMap(cell.getAttribute("style") ?? "");
+  styleMap.html = "1";
+  styleMap.edgeStyle = "orthogonalEdgeStyle";
+  styleMap.rounded = "0";
+  styleMap.orthogonalLoop = "1";
+  styleMap.jettySize = "auto";
+  styleMap.exitX = "0.5";
+  styleMap.exitY = "0.5";
+  styleMap.entryX = "0.5";
+  styleMap.entryY = "0.5";
+  styleMap.exitPerimeter = "0";
+  styleMap.entryPerimeter = "0";
+  delete styleMap.loopStyle;
+  delete styleMap.curved;
+  cell.setAttribute("style", serializeDrawioStyleMap(styleMap));
+}
+
+function ensureEdgeGeometry(cell, document) {
+  let geometry = cell.querySelector("mxGeometry");
+  if (!geometry) {
+    geometry = document.createElement("mxGeometry");
+    cell.appendChild(geometry);
+  }
+
+  geometry.setAttribute("relative", "1");
+  geometry.setAttribute("as", "geometry");
+  return geometry;
+}
+
+function clearEdgeGeometryChildren(geometry) {
+  for (const child of Array.from(geometry.childNodes)) {
+    geometry.removeChild(child);
+  }
+}
+
+function clearEdgeWaypoints(cell) {
+  const geometry = cell.querySelector("mxGeometry");
+  if (!geometry) {
+    return;
+  }
+
+  clearEdgeGeometryChildren(geometry);
+}
+
+function setEdgeWaypoints(cell, document, points) {
+  const geometry = ensureEdgeGeometry(cell, document);
+  clearEdgeGeometryChildren(geometry);
+  if (!points.length) {
+    return;
+  }
+
+  const array = document.createElement("Array");
+  array.setAttribute("as", "points");
+  for (const point of points) {
+    const mxPoint = document.createElement("mxPoint");
+    mxPoint.setAttribute("x", `${Math.round(point.x)}`);
+    mxPoint.setAttribute("y", `${Math.round(point.y)}`);
+    array.appendChild(mxPoint);
+  }
+  geometry.appendChild(array);
+}
+
+function ensureSequenceLifeline(root, document, nextId, participant, existingLifeline, bottomY) {
+  const point = existingLifeline?.point ?? appendSequenceLifelinePoint(root, document, nextId, participant, bottomY);
+  updateSequencePointGeometry(point, participant.centerX, bottomY);
+
+  const edge = existingLifeline?.edge ?? appendSequenceLifelineEdge(root, document, nextId, participant, point);
+  edge.setAttribute("source", participant.id);
+  edge.setAttribute("target", point.getAttribute("id") ?? "");
+  applySequenceLifelineStyle(edge);
+  clearEdgeWaypoints(edge);
+}
+
+function appendSequenceLifelinePoint(root, document, nextId, participant, bottomY) {
+  const point = document.createElement("mxCell");
+  point.setAttribute("id", nextId("seqlifeline"));
+  point.setAttribute("parent", participant.cell.getAttribute("parent") ?? "1");
+  point.setAttribute("vertex", "1");
+  point.setAttribute("style", "opacity=0;outlineConnect=0;whiteSpace=wrap");
+
+  const geometry = document.createElement("mxGeometry");
+  geometry.setAttribute("x", `${Math.round(participant.centerX)}`);
+  geometry.setAttribute("y", `${Math.round(bottomY)}`);
+  geometry.setAttribute("as", "geometry");
+  point.appendChild(geometry);
+
+  root.appendChild(point);
+  return point;
+}
+
+function updateSequencePointGeometry(point, x, y) {
+  const geometry = point.querySelector("mxGeometry");
+  if (!geometry) {
+    return;
+  }
+
+  geometry.setAttribute("x", `${Math.round(x)}`);
+  geometry.setAttribute("y", `${Math.round(y)}`);
+  geometry.setAttribute("as", "geometry");
+}
+
+function appendSequenceLifelineEdge(root, document, nextId, participant, point) {
+  const edge = document.createElement("mxCell");
+  edge.setAttribute("id", nextId("seqlifelineedge"));
+  edge.setAttribute("edge", "1");
+  edge.setAttribute("parent", participant.cell.getAttribute("parent") ?? "1");
+  edge.setAttribute("source", participant.id);
+  edge.setAttribute("target", point.getAttribute("id") ?? "");
+  edge.setAttribute("style", "");
+  ensureEdgeGeometry(edge, document);
+  root.appendChild(edge);
+  return edge;
+}
+
+function applySequenceLifelineStyle(edge) {
+  const styleMap = parseDrawioStyleMap(edge.getAttribute("style") ?? "");
+  styleMap.endArrow = "none";
+  styleMap.dashed = "1";
+  styleMap.strokeWidth ||= "1.5";
+  styleMap.strokeColor ||= "#333333";
+  styleMap.html = "1";
+  styleMap.edgeStyle = "orthogonalEdgeStyle";
+  styleMap.rounded = "0";
+  styleMap.orthogonalLoop = "1";
+  styleMap.jettySize = "auto";
+  delete styleMap.loopStyle;
+  edge.setAttribute("style", serializeDrawioStyleMap(styleMap));
+}
+
 export function hasMeaningfulDiagram(source, sampleCode = "") {
   const normalizedSource = String(source ?? "").trim();
   if (!normalizedSource) {
@@ -204,6 +719,7 @@ export function validateAiSettingsDraft(draft) {
     enabled,
     baseUrl: normalizeAiBaseUrl(draft?.baseUrl),
     model: String(draft?.model ?? "").trim(),
+    runtimeProfile: String(draft?.runtimeProfile ?? "auto").trim() || "auto",
     systemPromptTemplate: String(draft?.systemPromptTemplate ?? "").trim(),
     userPromptTemplate: String(draft?.userPromptTemplate ?? "").trim(),
     drawioSystemPromptTemplate: String(draft?.drawioSystemPromptTemplate ?? "").trim(),

@@ -151,4 +151,152 @@ describe("drawio host exports", () => {
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
     );
   });
+
+  it("routes shapes and format toggles through mermaid shell commands", async () => {
+    const mountNode = document.createElement("div");
+    const host = createDrawioHost({ mountNode }) as any;
+    const postMessage = vi.fn();
+    const contentWindow = { postMessage };
+
+    host.ready = true;
+    host.iframe = {
+      contentWindow,
+      remove: vi.fn()
+    };
+
+    await host.toggleShapesPanel();
+    await host.toggleFormatPanel();
+
+    expect(postMessage).toHaveBeenNthCalledWith(
+      1,
+      JSON.stringify({
+        action: "mermaidCommand",
+        command: "toggleShapes"
+      }),
+      "*"
+    );
+    expect(postMessage).toHaveBeenNthCalledWith(
+      2,
+      JSON.stringify({
+        action: "mermaidCommand",
+        command: "toggleFormat"
+      }),
+      "*"
+    );
+  });
+
+  it("requests menu models through the iframe bridge and resolves the returned tree", async () => {
+    const mountNode = document.createElement("div");
+    const host = createDrawioHost({ mountNode }) as any;
+    const postMessage = vi.fn();
+    const contentWindow = { postMessage };
+
+    host.ready = true;
+    host.iframe = {
+      contentWindow,
+      remove: vi.fn()
+    };
+
+    const menuPromise = host.fetchMenuModel("diagram");
+    await Promise.resolve();
+
+    expect(postMessage).toHaveBeenCalledWith(
+      JSON.stringify({
+        action: "mermaidMenuRequest",
+        requestId: "menu-1",
+        menuId: "diagram"
+      }),
+      "*"
+    );
+
+    host.handleWindowMessage({
+      source: contentWindow,
+      data: JSON.stringify({
+        event: "mermaidMenuModel",
+        requestId: "menu-1",
+        menuId: "diagram",
+        items: [
+          {
+            kind: "item",
+            label: "Format",
+            commandId: "mermaid-menu-1",
+            enabled: true,
+            checked: true,
+            shortcut: "Ctrl+Shift+P"
+          },
+          {
+            kind: "separator"
+          },
+          {
+            kind: "submenu",
+            label: "Help",
+            enabled: true,
+            children: [
+              {
+                kind: "item",
+                label: "About",
+                commandId: "mermaid-menu-2",
+                enabled: true,
+                checked: false,
+                shortcut: null
+              }
+            ]
+          }
+        ]
+      })
+    });
+
+    await expect(menuPromise).resolves.toEqual([
+      {
+        kind: "item",
+        label: "Format",
+        commandId: "mermaid-menu-1",
+        enabled: true,
+        checked: true,
+        shortcut: "Ctrl+Shift+P"
+      },
+      {
+        kind: "separator"
+      },
+      {
+        kind: "submenu",
+        label: "Help",
+        enabled: true,
+        shortcut: null,
+        children: [
+          {
+            kind: "item",
+            label: "About",
+            commandId: "mermaid-menu-2",
+            enabled: true,
+            checked: false,
+            shortcut: null
+          }
+        ]
+      }
+    ]);
+  });
+
+  it("sends explicit host menu command invocations into the iframe", async () => {
+    const mountNode = document.createElement("div");
+    const host = createDrawioHost({ mountNode }) as any;
+    const postMessage = vi.fn();
+    const contentWindow = { postMessage };
+
+    host.ready = true;
+    host.iframe = {
+      contentWindow,
+      remove: vi.fn()
+    };
+
+    await host.invokeMenuEntry("mermaid-menu-7");
+
+    expect(postMessage).toHaveBeenCalledWith(
+      JSON.stringify({
+        action: "mermaidMenuInvoke",
+        commandId: "mermaid-menu-7"
+      }),
+      "*"
+    );
+  });
 });
