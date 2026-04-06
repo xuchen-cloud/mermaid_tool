@@ -1,5 +1,6 @@
 import {
   aiActiveConversationStorageKey,
+  aiCopilotPanelViewStorageKey,
   aiDockOpenStorageKey,
   aiDockWidthStorageKey,
   aiShellModeStorageKey,
@@ -24,6 +25,7 @@ import {
 } from "@/shared/constants.js";
 import { loadUiLanguage, normalizeUiLanguage } from "@/shared/i18n.js";
 import type {
+  AiCopilotPanelView,
   AiShellMode,
   RecentWorkspaceEntry,
   SettingsSectionId,
@@ -44,6 +46,7 @@ export const storageKeys = {
   aiDockOpen: aiDockOpenStorageKey,
   aiDockWidth: aiDockWidthStorageKey,
   aiActiveConversations: aiActiveConversationStorageKey,
+  aiCopilotPanelViews: aiCopilotPanelViewStorageKey,
   aiShellModes: aiShellModeStorageKey,
   mindmapThemePreset: mindmapThemePresetStorageKey,
   recentWorkspaces: recentWorkspacesStorageKey,
@@ -210,6 +213,35 @@ export function loadAiActiveConversationMap(): Record<string, string> {
 
 export function saveAiActiveConversationMap(map: Record<string, string>) {
   window.localStorage.setItem(storageKeys.aiActiveConversations, JSON.stringify(map));
+}
+
+export function loadAiCopilotPanelViewMap(): Record<string, AiCopilotPanelView> {
+  const raw = window.localStorage.getItem(storageKeys.aiCopilotPanelViews);
+  if (!raw) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+
+    return Object.entries(parsed).reduce<Record<string, AiCopilotPanelView>>((accumulator, [key, value]) => {
+      const normalizedKey = String(key ?? "").trim();
+      const normalizedValue = value === "versions" ? "versions" : "dialogue";
+      if (normalizedKey) {
+        accumulator[normalizedKey] = normalizedValue;
+      }
+      return accumulator;
+    }, {});
+  } catch {
+    return {};
+  }
+}
+
+export function saveAiCopilotPanelViewMap(map: Record<string, AiCopilotPanelView>) {
+  window.localStorage.setItem(storageKeys.aiCopilotPanelViews, JSON.stringify(map));
 }
 
 export function loadAiShellModeMap(): Record<string, AiShellMode> {

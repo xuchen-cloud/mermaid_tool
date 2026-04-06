@@ -23,6 +23,7 @@ export type AiExecutionStage = "generate" | "repair";
 export type AiExecutionSelectionMode = "manual" | "auto" | "none";
 export type AiSkillSource = "builtin" | "local";
 export type AiShellMode = "floating" | "copilot";
+export type AiCopilotPanelView = "dialogue" | "versions";
 export type AiSessionStage =
   | "idle"
   | "drafting"

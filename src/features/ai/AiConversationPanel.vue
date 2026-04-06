@@ -1,13 +1,33 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { Bot, Copy, Link2, PanelRight, Paperclip, Plus, RotateCcw, Send, Upload, X } from "@lucide/vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import {
+  ArrowDown,
+  Bot,
+  Copy,
+  Link2,
+  PanelRight,
+  Paperclip,
+  RotateCcw,
+  Send,
+  Undo2,
+  Upload,
+  X
+} from "@lucide/vue";
 
 import Button from "@/ui/components/Button.vue";
 import { useAiStore } from "@/stores/ai";
 import { useAiComposerStore } from "@/stores/aiComposer";
 import { useAiConversationStore } from "@/stores/aiConversation";
 import { useAiRuntimeStore } from "@/stores/aiRuntime";
-import type { AiShellMode } from "@/types/workbench";
+import { useDocumentStore } from "@/stores/document";
+import { useUiStore } from "@/stores/ui";
+import type {
+  AiArtifactVersion,
+  AiConversationMessage,
+  AiCopilotPanelView,
+  AiInputSourceSummary,
+  AiShellMode
+} from "@/types/workbench";
 
 const props = defineProps<{
   mode: "floating" | "dock";
@@ -17,29 +37,103 @@ const aiStore = useAiStore();
 const composerStore = useAiComposerStore();
 const conversationStore = useAiConversationStore();
 const runtimeStore = useAiRuntimeStore();
+const documentStore = useDocumentStore();
+const uiStore = useUiStore();
 
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const timelineRef = ref<HTMLElement | null>(null);
+const liveBubbleContentRef = ref<HTMLElement | null>(null);
 const urlDraft = ref("");
 const showUrlInput = ref(false);
-const copiedTarget = ref<"" | "artifact" | "error">("");
+const copiedTarget = ref("");
+const hasUnseenLatest = ref(false);
+const liveBubbleStickToBottom = ref(true);
 
 const shellMode = computed<AiShellMode>(() => (props.mode === "dock" ? "copilot" : "floating"));
+const scopeKey = computed(() =>
+  conversationStore.activeScopeKey ||
+  `${conversationStore.activeTool ?? "mermaid"}:${documentStore.snapshot.path || "__temporary__"}`
+);
+const panelView = computed<AiCopilotPanelView>({
+  get() {
+    return props.mode === "dock"
+      ? uiStore.getAiCopilotPanelView(scopeKey.value)
+      : "dialogue";
+  },
+  set(nextValue) {
+    if (props.mode !== "dock") {
+      return;
+    }
+    uiStore.setAiCopilotPanelView(scopeKey.value, nextValue);
+  }
+});
 const activeConversation = computed(() => conversationStore.activeConversation);
-const activeMessages = computed(() =>
-  props.mode === "floating"
-    ? conversationStore.activeMessages.slice(-6)
-    : conversationStore.activeMessages
+const activeMessages = computed(() => conversationStore.activeMessages);
+const activeVersions = computed(() => conversationStore.activeVersions);
+const visibleMessages = computed(() =>
+  activeMessages.value.filter((message) => message.role !== "system" || message.text.trim() !== "closed_without_apply")
 );
-const activeVersions = computed(() =>
-  props.mode === "floating"
-    ? conversationStore.activeVersions.slice(0, 4)
-    : conversationStore.activeVersions
+const titleText = computed(() =>
+  documentStore.snapshot.name || activeConversation.value?.conversation.title || "AI Copilot"
 );
+const subtitleText = computed(() => {
+  if (documentStore.snapshot.kind === "drawio-file") {
+    return "Shared draw.io conversation for the current file";
+  }
+  if (documentStore.snapshot.kind === "mindmap-file") {
+    return "Shared mindmap conversation for the current file";
+  }
+  return "Shared Mermaid conversation for the current file";
+});
 const canRun = computed(() =>
   aiStore.isConfigured &&
   Boolean(conversationStore.activeConversationId) &&
   Boolean(composerStore.prompt.trim() || composerStore.inputSources.length) &&
   !runtimeStore.activeRuntime.pending
+);
+const canRepair = computed(() =>
+  !runtimeStore.activeRuntime.pending &&
+  Boolean(runtimeStore.activeRuntime.artifact || runtimeStore.activeRuntime.content || runtimeStore.activeRuntime.error)
+);
+const liveRunVisible = computed(() => {
+  const status = runtimeStore.activeRuntime.status;
+  return runtimeStore.activeRuntime.pending ||
+    runtimeStore.activeRuntime.finalizing ||
+    status === "failed" ||
+    status === "cancelled";
+});
+const liveRunText = computed(() =>
+  runtimeStore.activeRuntime.content || runtimeStore.activeRuntime.artifact || ""
+);
+const liveRunError = computed(() =>
+  runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error || ""
+);
+const previewNotice = computed(() => {
+  if (documentStore.snapshot.kind === "drawio-file" && aiStore.drawioSession.open && aiStore.drawioSession.previewApplied) {
+    return "Current canvas preview is still held by Floating mode. Switch back to Floating to apply or reject it.";
+  }
+
+  if (documentStore.snapshot.kind === "mindmap-file" && aiStore.mindmapSession.open && aiStore.mindmapSession.previewApplied) {
+    return "Current canvas preview is still held by Floating mode. Switch back to Floating to apply or reject it.";
+  }
+
+  return "";
+});
+const autoScrollEnabled = computed(() => uiStore.getAiCopilotAutoScroll(scopeKey.value));
+const versionCountLabel = computed(() => `${activeVersions.value.length} version${activeVersions.value.length === 1 ? "" : "s"}`);
+const dialogueSignature = computed(() =>
+  [
+    conversationStore.activeConversationId,
+    visibleMessages.value.map((message) => `${message.id}:${message.text.length}:${message.error.length}`).join("|"),
+    runtimeStore.activeRuntime.runId,
+    runtimeStore.activeRuntime.pending ? "1" : "0",
+    runtimeStore.activeRuntime.finalizing ? "1" : "0",
+    runtimeStore.activeRuntime.status,
+    runtimeStore.activeRuntime.reasoning.length,
+    liveRunText.value.length,
+    liveRunError.value.length,
+    panelView.value
+  ].join("::")
 );
 
 onMounted(() => {
@@ -64,15 +158,81 @@ function formatTimestamp(timestamp?: number | null) {
   }
 }
 
-function roleLabel(role: string) {
-  switch (role) {
-    case "assistant":
-      return "AI";
-    case "system":
-      return "System";
-    default:
-      return "You";
+function resolveSourceDetail(source: AiInputSourceSummary) {
+  if (source.sourceUri) {
+    return source.sourceUri;
   }
+  if (typeof source.charCount === "number" && Number.isFinite(source.charCount)) {
+    return `${source.charCount} chars`;
+  }
+  return source.kind;
+}
+
+function isNearBottom(element: HTMLElement, threshold = 40) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
+}
+
+function handleTimelineScroll() {
+  if (!timelineRef.value) {
+    return;
+  }
+
+  const shouldFollow = isNearBottom(timelineRef.value, 56);
+  uiStore.setAiCopilotAutoScroll(scopeKey.value, shouldFollow);
+  if (shouldFollow) {
+    hasUnseenLatest.value = false;
+  }
+}
+
+function handleLiveBubbleScroll() {
+  if (!liveBubbleContentRef.value) {
+    return;
+  }
+
+  liveBubbleStickToBottom.value = isNearBottom(liveBubbleContentRef.value, 12);
+}
+
+async function scrollDialogueToLatest() {
+  await nextTick();
+  if (timelineRef.value) {
+    timelineRef.value.scrollTop = timelineRef.value.scrollHeight;
+  }
+  if (liveBubbleContentRef.value) {
+    liveBubbleContentRef.value.scrollTop = liveBubbleContentRef.value.scrollHeight;
+  }
+  uiStore.setAiCopilotAutoScroll(scopeKey.value, true);
+  liveBubbleStickToBottom.value = true;
+  hasUnseenLatest.value = false;
+}
+
+function formatSystemMessage(message: AiConversationMessage) {
+  const text = message.text.trim();
+  if (text.startsWith("based_on_version ")) {
+    const versionId = text.split(/\s+/)[1] ?? "";
+    return `Restored version ${versionId.slice(-6)} to the current canvas`;
+  }
+  if (text === "artifact_applied") {
+    return "Applied to the current document";
+  }
+  return text.replaceAll("_", " ");
+}
+
+function isSystemMessage(message: AiConversationMessage) {
+  return message.role === "system";
+}
+
+function isUserMessage(message: AiConversationMessage) {
+  return message.role === "user";
+}
+
+function getAssistantTitle() {
+  if (conversationStore.activeTool === "drawio") {
+    return "draw.io XML";
+  }
+  if (conversationStore.activeTool === "mindmap") {
+    return "Mindmap Markdown";
+  }
+  return "Mermaid";
 }
 
 async function triggerFilePicker() {
@@ -109,13 +269,18 @@ async function cancelRun() {
 
 async function restoreVersion(versionId: string) {
   await runtimeStore.restoreVersion(versionId);
+  panelView.value = "dialogue";
+  await scrollDialogueToLatest();
 }
 
-async function createConversation() {
-  await conversationStore.createConversationForActiveFile();
+async function undoRestore() {
+  const undone = await runtimeStore.undoLastRestoreForCurrentFile();
+  if (undone) {
+    await scrollDialogueToLatest();
+  }
 }
 
-async function copyText(target: "artifact" | "error", text: string) {
+async function copyText(target: string, text: string) {
   if (!text.trim()) {
     return;
   }
@@ -129,337 +294,492 @@ async function copyText(target: "artifact" | "error", text: string) {
   }, 1400);
 }
 
-function openDock() {
-  void aiStore.switchAiShellForCurrentFile("copilot");
+async function copyVersion(version: AiArtifactVersion) {
+  await copyText(`version:${version.id}`, version.canonicalContent || version.content);
 }
 
 function closeFloating() {
   void aiStore.closeFloatingAiForCurrentFile();
 }
 
+function openFloating() {
+  void aiStore.switchAiShellForCurrentFile("floating");
+}
+
 function closeDock() {
   aiStore.closeDockAiForCurrentFile();
 }
 
-function openFloating() {
-  void aiStore.switchAiShellForCurrentFile("floating");
-}
+watch(
+  () => scopeKey.value,
+  () => {
+    uiStore.setAiCopilotAutoScroll(scopeKey.value, true);
+    hasUnseenLatest.value = false;
+    liveBubbleStickToBottom.value = true;
+  },
+  { immediate: true }
+);
+
+watch(
+  dialogueSignature,
+  async () => {
+    if (panelView.value !== "dialogue") {
+      return;
+    }
+
+    await nextTick();
+    if (autoScrollEnabled.value) {
+      await scrollDialogueToLatest();
+      return;
+    }
+
+    hasUnseenLatest.value = true;
+
+    if (liveBubbleContentRef.value && liveBubbleStickToBottom.value) {
+      liveBubbleContentRef.value.scrollTop = liveBubbleContentRef.value.scrollHeight;
+    }
+  }
+);
 </script>
 
 <template>
   <section
     :class="[
-      'flex min-h-0 min-w-0 flex-col overflow-hidden border border-border bg-bg shadow-lg',
+      'flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg',
       props.mode === 'floating'
-        ? 'h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] rounded-[var(--radius-12)]'
-        : 'h-full w-full border-0 shadow-none'
+        ? 'h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] rounded-[var(--radius-12)] border border-border shadow-lg'
+        : 'h-full w-full'
     ]"
   >
-    <header class="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+    <header class="flex items-center justify-between gap-3 border-b border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_78%,var(--color-bg))] px-4 py-3">
       <div class="min-w-0">
         <p class="text-caption uppercase tracking-[0.14em] text-text-soft">
           {{ props.mode === "dock" ? "AI Copilot" : "AI Assistant" }}
         </p>
-        <p class="truncate text-ui text-text">
-          {{ activeConversation?.conversation.title || "Conversation" }}
-        </p>
+        <p class="truncate text-ui font-medium text-text">{{ titleText }}</p>
+        <p class="truncate text-[11px] text-text-soft">{{ subtitleText }}</p>
       </div>
 
-      <div class="flex items-center gap-1">
-        <button
-          type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
-          title="New chat"
-          @click="createConversation"
+      <div class="flex items-center gap-2">
+        <div
+          v-if="props.mode === 'dock'"
+          class="inline-flex rounded-[var(--radius-10)] border border-border bg-bg p-1"
         >
-          <Plus class="h-4 w-4" />
-        </button>
-        <button
-          v-if="props.mode === 'floating'"
-          type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
-          title="Open copilot dock"
-          @click="openDock"
-        >
-          <PanelRight class="h-4 w-4" />
-        </button>
-        <button
-          v-if="props.mode === 'floating'"
-          type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
-          title="Close"
-          @click="closeFloating"
-        >
-          <X class="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            :class="[
+              'inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] px-3 text-ui transition',
+              panelView === 'dialogue'
+                ? 'bg-[color:color-mix(in_srgb,var(--color-accent)_12%,var(--color-bg))] text-text'
+                : 'text-text-soft hover:text-text'
+            ]"
+            @click="panelView = 'dialogue'"
+          >
+            Dialogue
+          </button>
+          <button
+            type="button"
+            :class="[
+              'inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] px-3 text-ui transition',
+              panelView === 'versions'
+                ? 'bg-[color:color-mix(in_srgb,var(--color-accent)_12%,var(--color-bg))] text-text'
+                : 'text-text-soft hover:text-text'
+            ]"
+            @click="panelView = 'versions'"
+          >
+            Versions
+          </button>
+        </div>
+
         <button
           v-if="props.mode === 'dock'"
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:text-text"
           title="Open floating assistant"
           @click="openFloating"
         >
-          <Bot class="h-4 w-4" />
+          <PanelRight class="h-4 w-4 rotate-180" />
         </button>
+
         <button
-          v-if="props.mode === 'dock'"
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg-subtle text-text-soft transition hover:text-text"
-          title="Close copilot dock"
-          @click="closeDock"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-8)] border border-border bg-bg text-text-soft transition hover:text-text"
+          :title="props.mode === 'dock' ? 'Close copilot dock' : 'Close'"
+          @click="props.mode === 'dock' ? closeDock() : closeFloating()"
         >
           <X class="h-4 w-4" />
         </button>
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3">
-      <div class="flex flex-wrap gap-2">
-        <button
-          v-for="conversation in conversationStore.activeConversationSummaries"
-          :key="conversation.id"
-          type="button"
-          :class="[
-            'rounded-full border px-3 py-1 text-ui transition',
-            conversation.id === conversationStore.activeConversationId
-              ? 'border-accent bg-[color-mix(in_srgb,var(--color-accent)_12%,var(--color-bg))] text-text'
-              : 'border-border bg-bg-subtle text-text-muted hover:text-text'
-          ]"
-          @click="conversationStore.activateConversation(conversation.id)"
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        v-if="runtimeStore.activeRestoreUndo"
+        class="flex items-center justify-between gap-3 border-b border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_8%,var(--color-bg))] px-4 py-2"
+      >
+        <div class="min-w-0">
+          <p class="text-ui font-medium text-text">Version restored to the current canvas</p>
+          <p class="truncate text-[11px] text-text-soft">You can undo this restore once before making more changes.</p>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          @click="undoRestore"
         >
-          {{ conversation.title }}
-        </button>
+          <Undo2 class="h-4 w-4" />
+          Undo restore
+        </Button>
       </div>
 
-      <div class="grid min-h-0 flex-1 gap-3" :class="props.mode === 'dock' ? 'grid-cols-[minmax(0,1fr)_minmax(0,180px)]' : 'grid-cols-1'">
-        <div class="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-10)] border border-border bg-bg-subtle">
-          <div class="flex items-center justify-between border-b border-border px-3 py-2">
-            <div class="flex items-center gap-2 text-ui font-medium text-text">
-              <Bot class="h-4 w-4 text-text-soft" />
-              Dialogue
-            </div>
-            <div class="flex items-center gap-1">
-              <button
-                type="button"
-                class="inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border px-2 text-ui text-text-muted transition hover:text-text"
-                :disabled="!runtimeStore.activeRuntime.artifact"
-                @click="copyText('artifact', runtimeStore.activeRuntime.artifact)"
-              >
-                <Copy class="mr-1 h-3.5 w-3.5" />
-                {{ copiedTarget === "artifact" ? "Copied" : "Artifact" }}
-              </button>
-              <button
-                type="button"
-                class="inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border px-2 text-ui text-text-muted transition hover:text-text"
-                :disabled="!runtimeStore.activeRuntime.error"
-                @click="copyText('error', runtimeStore.activeRuntime.error)"
-              >
-                <Copy class="mr-1 h-3.5 w-3.5" />
-                {{ copiedTarget === "error" ? "Copied" : "Error" }}
-              </button>
-            </div>
-          </div>
+      <div
+        v-if="previewNotice"
+        class="border-b border-border bg-[color:color-mix(in_srgb,var(--color-warning)_10%,var(--color-bg))] px-4 py-2 text-ui text-text"
+      >
+        {{ previewNotice }}
+      </div>
 
-          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
-            <article
-              v-for="message in activeMessages"
-              :key="message.id"
-              class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2"
-            >
-              <div class="flex items-center justify-between gap-3">
-                <p class="text-ui font-medium text-text">{{ roleLabel(message.role) }}</p>
-                <p class="text-[11px] text-text-soft">{{ formatTimestamp(message.createdAt) }}</p>
-              </div>
-              <pre class="mt-2 whitespace-pre-wrap break-words text-[12px] leading-5 text-text">{{ message.text }}</pre>
-              <pre
-                v-if="message.error"
-                class="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-[color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-2 py-2 text-[12px] leading-5 text-danger"
-              >{{ message.error }}</pre>
-              <div v-if="message.attachments.length" class="mt-2 flex flex-wrap gap-2">
-                <span
-                  v-for="attachment in message.attachments"
-                  :key="attachment.id"
-                  class="inline-flex items-center gap-1 rounded-full border border-border bg-bg-subtle px-2 py-1 text-[11px] text-text-muted"
+      <template v-if="panelView === 'dialogue'">
+        <div class="relative min-h-0 flex-1 overflow-hidden">
+          <div
+            ref="timelineRef"
+            class="h-full space-y-4 overflow-y-auto px-4 py-4"
+            @scroll="handleTimelineScroll"
+          >
+            <template v-if="visibleMessages.length || liveRunVisible">
+              <template
+                v-for="message in visibleMessages"
+                :key="message.id"
+              >
+                <div
+                  v-if="isSystemMessage(message)"
+                  class="flex justify-center"
                 >
-                  <Paperclip class="h-3 w-3" />
-                  {{ attachment.name }}
-                </span>
-              </div>
-            </article>
+                  <div class="rounded-full border border-border bg-bg px-3 py-1 text-[11px] text-text-soft">
+                    {{ formatSystemMessage(message) }}
+                  </div>
+                </div>
 
-            <article
-              v-if="runtimeStore.activeRuntime.pending || runtimeStore.activeRuntime.error || runtimeStore.activeRuntime.validationError"
-              class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2"
-            >
-              <div class="flex items-center justify-between">
-                <p class="text-ui font-medium text-text">Current run</p>
-                <p class="text-[11px] text-text-soft">{{ runtimeStore.activeRuntime.status }}</p>
-              </div>
-              <pre
-                v-if="runtimeStore.activeRuntime.reasoning"
-                class="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-bg-subtle px-2 py-2 text-[11px] leading-5 text-text-muted"
-              >{{ runtimeStore.activeRuntime.reasoning }}</pre>
-              <pre
-                v-if="runtimeStore.activeRuntime.content"
-                class="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-bg-subtle px-2 py-2 text-[12px] leading-5 text-text"
-              >{{ runtimeStore.activeRuntime.content }}</pre>
-              <pre
-                v-if="runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error"
-                class="mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-[color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-2 py-2 text-[12px] leading-5 text-danger"
-              >{{ runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error }}</pre>
-            </article>
-          </div>
-        </div>
+                <div
+                  v-else
+                  class="flex"
+                  :class="isUserMessage(message) ? 'justify-end' : 'justify-start'"
+                >
+                  <article
+                    :class="[
+                      'max-w-[92%] min-w-0 rounded-[var(--radius-12)] border px-3 py-3 shadow-sm',
+                      isUserMessage(message)
+                        ? 'border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_8%,var(--color-bg))]'
+                        : 'border-border bg-bg'
+                    ]"
+                  >
+                    <div class="flex items-center justify-between gap-3">
+                      <p class="text-[11px] font-medium uppercase tracking-[0.08em] text-text-soft">
+                        {{ isUserMessage(message) ? "You" : "AI" }}
+                      </p>
+                      <p class="text-[11px] text-text-soft">{{ formatTimestamp(message.createdAt) }}</p>
+                    </div>
 
-        <aside
-          v-if="props.mode === 'dock'"
-          class="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-10)] border border-border bg-bg-subtle"
-        >
-          <div class="border-b border-border px-3 py-2">
-            <p class="text-ui font-medium text-text">Versions</p>
-          </div>
+                    <p
+                      v-if="isUserMessage(message)"
+                      class="mt-2 whitespace-pre-wrap break-words text-ui leading-6 text-text"
+                    >
+                      {{ message.text }}
+                    </p>
 
-          <div class="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
-            <article
-              v-for="version in activeVersions"
-              :key="version.id"
-              class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <p class="truncate text-ui font-medium text-text">{{ version.valid ? "Valid" : "Needs review" }}</p>
-                <p class="text-[11px] text-text-soft">{{ formatTimestamp(version.createdAt) }}</p>
-              </div>
-              <p class="mt-1 line-clamp-3 text-[11px] text-text-muted">
-                {{ version.validationError || version.canonicalContent || version.content }}
-              </p>
-              <button
-                type="button"
-                class="mt-2 inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border px-2 text-ui text-text transition hover:bg-bg-hover"
-                @click="restoreVersion(version.id)"
+                    <div
+                      v-else
+                      class="mt-2 space-y-2"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <p class="text-ui font-medium text-text">{{ getAssistantTitle() }}</p>
+                        <button
+                          type="button"
+                          class="inline-flex h-7 items-center justify-center rounded-[var(--radius-8)] border border-border px-2 text-[11px] text-text-soft transition hover:text-text"
+                          @click="copyText(`message:${message.id}`, message.text)"
+                        >
+                          <Copy class="mr-1 h-3.5 w-3.5" />
+                          {{ copiedTarget === `message:${message.id}` ? "Copied" : "Copy" }}
+                        </button>
+                      </div>
+                      <pre class="scrollbar-subtle max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text">{{ message.text }}</pre>
+                    </div>
+
+                    <pre
+                      v-if="message.error"
+                      class="mt-2 scrollbar-subtle max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-3 font-mono text-[12px] leading-5 text-danger"
+                    >{{ message.error }}</pre>
+
+                    <div
+                      v-if="message.attachments.length"
+                      class="mt-3 flex flex-wrap gap-2"
+                    >
+                      <span
+                        v-for="attachment in message.attachments"
+                        :key="attachment.id"
+                        class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-bg-subtle px-2 py-1 text-[11px] text-text-soft"
+                      >
+                        <Paperclip class="h-3.5 w-3.5 shrink-0" />
+                        <span class="truncate">{{ attachment.name }}</span>
+                      </span>
+                    </div>
+                  </article>
+                </div>
+              </template>
+
+              <div
+                v-if="liveRunVisible"
+                class="flex justify-start"
               >
-                <RotateCcw class="mr-1 h-3.5 w-3.5" />
-                Restore
-              </button>
-            </article>
-          </div>
-        </aside>
-      </div>
+                <article class="max-w-[92%] min-w-0 rounded-[var(--radius-12)] border border-border bg-bg px-3 py-3 shadow-sm">
+                  <div class="flex items-center justify-between gap-3">
+                    <p class="text-[11px] font-medium uppercase tracking-[0.08em] text-text-soft">AI</p>
+                    <p class="text-[11px] text-text-soft">{{ runtimeStore.activeRuntime.status }}</p>
+                  </div>
 
-      <div v-if="props.mode === 'floating' && activeVersions.length" class="space-y-2 rounded-[var(--radius-10)] border border-border bg-bg-subtle px-3 py-3">
-        <p class="text-ui font-medium text-text">Recent versions</p>
-        <div class="flex flex-wrap gap-2">
+                  <div
+                    ref="liveBubbleContentRef"
+                    class="scrollbar-subtle mt-2 max-h-72 space-y-2 overflow-y-auto"
+                    @scroll="handleLiveBubbleScroll"
+                  >
+                    <pre
+                      v-if="runtimeStore.activeRuntime.reasoning"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[11px] leading-5 text-text-soft"
+                    >{{ runtimeStore.activeRuntime.reasoning }}</pre>
+                    <pre
+                      v-if="liveRunText"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text"
+                    >{{ liveRunText }}</pre>
+                    <pre
+                      v-if="liveRunError"
+                      class="whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-3 font-mono text-[12px] leading-5 text-danger"
+                    >{{ liveRunError }}</pre>
+                  </div>
+                </article>
+              </div>
+            </template>
+
+            <div
+              v-else
+              class="flex h-full min-h-[220px] items-center justify-center"
+            >
+              <div class="max-w-sm space-y-2 text-center">
+                <Bot class="mx-auto h-5 w-5 text-text-soft" />
+                <p class="text-body text-text">Ask Copilot to draft, repair, or refine this file.</p>
+                <p class="text-ui text-text-soft">Your messages and accepted versions stay attached to the current file.</p>
+              </div>
+            </div>
+          </div>
+
           <button
-            v-for="version in activeVersions"
-            :key="version.id"
+            v-if="hasUnseenLatest"
             type="button"
-            class="inline-flex items-center rounded-full border border-border px-3 py-1 text-ui text-text-muted transition hover:text-text"
-            @click="restoreVersion(version.id)"
+            class="absolute bottom-4 right-4 inline-flex items-center gap-2 rounded-full border border-border bg-bg px-3 py-2 text-ui text-text shadow-sm transition hover:bg-bg-hover"
+            @click="scrollDialogueToLatest"
           >
-            <RotateCcw class="mr-1 h-3.5 w-3.5" />
-            {{ formatTimestamp(version.createdAt) || version.id.slice(-6) }}
+            <ArrowDown class="h-4 w-4" />
+            Jump to latest
           </button>
         </div>
-      </div>
 
-      <div class="space-y-3 rounded-[var(--radius-10)] border border-border bg-bg-subtle px-3 py-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            class="inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] border border-border px-3 text-ui text-text transition hover:bg-bg-hover"
-            @click="triggerFilePicker"
-          >
-            <Upload class="mr-1.5 h-4 w-4" />
-            Upload
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-8 items-center justify-center rounded-[var(--radius-8)] border border-border px-3 text-ui text-text transition hover:bg-bg-hover"
-            @click="showUrlInput = !showUrlInput"
-          >
-            <Link2 class="mr-1.5 h-4 w-4" />
-            URL
-          </button>
+        <div class="border-t border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))] px-4 py-3">
           <input
             ref="fileInputRef"
             class="hidden"
             type="file"
-            accept="image/*,.pdf,.txt,.md,.markdown,.drawio,.mindmap,.json,.csv,.yaml,.yml,.xml"
             multiple
+            accept="image/*,.pdf,.txt,.md,.markdown,.mmd,.drawio,.mindmap,.json,.csv,.yaml,.yml,.xml"
             @change="onFilesSelected"
-          />
-        </div>
-
-        <div v-if="showUrlInput" class="flex gap-2">
-          <input
-            v-model="urlDraft"
-            type="url"
-            class="min-w-0 flex-1 rounded-[var(--radius-8)] border border-border bg-bg px-3 py-2 text-ui text-text outline-none"
-            placeholder="https://example.com"
-          />
-          <Button size="sm" variant="secondary" @click="addUrl">Add</Button>
-        </div>
-
-        <div v-if="composerStore.inputSources.length" class="flex flex-wrap gap-2">
-          <button
-            v-for="source in composerStore.inputSources"
-            :key="source.id"
-            type="button"
-            class="inline-flex items-center gap-2 rounded-full border border-border bg-bg px-3 py-1 text-[11px] text-text-muted"
-            @click="composerStore.removeInputSource(source.id)"
           >
-            <Paperclip class="h-3 w-3" />
-            {{ source.name }}
-            <X class="h-3 w-3" />
-          </button>
-        </div>
 
-        <textarea
-          :value="composerStore.prompt"
-          class="min-h-[96px] w-full resize-y rounded-[var(--radius-10)] border border-border bg-bg px-3 py-3 text-ui text-text outline-none"
-          placeholder="Describe what to generate or refine..."
-          @input="composerStore.setPrompt(($event.target as HTMLTextAreaElement).value)"
-        />
-
-        <p v-if="composerStore.inputError" class="text-ui text-danger">
-          {{ composerStore.inputError }}
-        </p>
-
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2 text-[11px] text-text-soft">
-            <span>{{ composerStore.inputSources.length }} inputs</span>
-            <span v-if="runtimeStore.activeRuntime.pending">Running</span>
+          <div
+            v-if="composerStore.inputSources.length"
+            class="mb-3 flex flex-wrap gap-2"
+          >
+            <span
+              v-for="source in composerStore.inputSources"
+              :key="source.id"
+              class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
+            >
+              <Paperclip class="h-3.5 w-3.5 shrink-0" />
+              <span class="truncate">{{ source.name }}</span>
+              <span class="truncate text-text-disabled">{{ resolveSourceDetail(source) }}</span>
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 items-center justify-center rounded-full text-text-soft transition hover:bg-bg-hover hover:text-text"
+                @click="composerStore.removeInputSource(source.id)"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </span>
           </div>
-          <div class="flex items-center gap-2">
-            <Button
-              v-if="runtimeStore.activeRuntime.pending"
-              size="sm"
-              variant="subtle"
-              @click="cancelRun"
+
+          <div
+            v-if="showUrlInput"
+            class="mb-3 flex items-center gap-2 rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2"
+          >
+            <Link2 class="h-4 w-4 shrink-0 text-text-soft" />
+            <input
+              v-model="urlDraft"
+              type="url"
+              class="min-w-0 flex-1 bg-transparent text-ui text-text outline-none placeholder:text-text-disabled"
+              placeholder="Paste a URL to add as context"
+              @keydown.enter.prevent="addUrl"
             >
-              <X class="mr-1.5 h-4 w-4" />
-              Cancel
-            </Button>
             <Button
+              variant="ghost"
               size="sm"
-              variant="subtle"
-              :disabled="runtimeStore.activeRuntime.pending || !(runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error)"
-              @click="send('repair')"
+              :disabled="composerStore.inputBusy || !urlDraft.trim()"
+              @click="addUrl"
             >
-              <RotateCcw class="mr-1.5 h-4 w-4" />
-              Repair
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              :disabled="!canRun"
-              @click="send('generate')"
-            >
-              <Send class="mr-1.5 h-4 w-4" />
-              Send
+              Add
             </Button>
           </div>
+
+          <div class="rounded-[var(--radius-12)] border border-border bg-bg px-3 py-3">
+            <textarea
+              :value="composerStore.prompt"
+              rows="4"
+              class="min-h-[108px] w-full resize-none bg-transparent text-ui leading-6 text-text outline-none placeholder:text-text-disabled"
+              placeholder="Describe the change you want. Copilot will keep working inside this file's thread."
+              @input="composerStore.setPrompt(($event.target as HTMLTextAreaElement).value)"
+            />
+
+            <div
+              v-if="composerStore.inputError"
+              class="mt-2 rounded-[var(--radius-10)] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))] px-3 py-2 text-ui text-danger"
+            >
+              {{ composerStore.inputError }}
+            </div>
+
+            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="composerStore.inputBusy || runtimeStore.activeRuntime.pending"
+                @click="triggerFilePicker"
+              >
+                <Upload class="h-4 w-4" />
+                Upload
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="composerStore.inputBusy || runtimeStore.activeRuntime.pending"
+                @click="showUrlInput = !showUrlInput"
+              >
+                <Link2 class="h-4 w-4" />
+                URL
+              </Button>
+              <span class="text-[11px] text-text-soft">
+                {{ composerStore.inputSources.length ? `${composerStore.inputSources.length} source${composerStore.inputSources.length === 1 ? "" : "s"} attached` : "No extra sources attached" }}
+              </span>
+
+              <div class="ml-auto flex items-center gap-2">
+                <Button
+                  v-if="canRepair"
+                  variant="ghost"
+                  size="sm"
+                  :disabled="runtimeStore.activeRuntime.pending"
+                  @click="send('repair')"
+                >
+                  <RotateCcw class="h-4 w-4" />
+                  Repair
+                </Button>
+                <Button
+                  v-if="runtimeStore.activeRuntime.pending"
+                  variant="ghost"
+                  size="sm"
+                  @click="cancelRun"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="!canRun"
+                  @click="send('generate')"
+                >
+                  <Send class="h-4 w-4" />
+                  Send
+                </Button>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
+      </template>
+
+      <template v-else>
+        <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div class="flex items-center justify-between border-b border-border px-4 py-3">
+            <div>
+              <p class="text-ui font-medium text-text">Version history</p>
+              <p class="text-[11px] text-text-soft">{{ versionCountLabel }}</p>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              @click="panelView = 'dialogue'"
+            >
+              Back to dialogue
+            </Button>
+          </div>
+
+          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            <article
+              v-for="version in activeVersions"
+              :key="version.id"
+              class="rounded-[var(--radius-12)] border border-border bg-bg px-4 py-4 shadow-sm"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-ui font-medium text-text">
+                    {{ version.valid ? "Valid artifact" : "Needs review" }}
+                  </p>
+                  <p class="text-[11px] text-text-soft">
+                    {{ formatTimestamp(version.createdAt) || version.id.slice(-6) }}
+                    <span v-if="version.applied"> · Applied</span>
+                  </p>
+                </div>
+                <div class="rounded-full border border-border bg-bg-subtle px-2 py-1 text-[11px] text-text-soft">
+                  {{ version.valid ? getAssistantTitle() : "Validation issue" }}
+                </div>
+              </div>
+
+              <pre class="scrollbar-subtle mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-10)] bg-bg-subtle px-3 py-3 font-mono text-[12px] leading-5 text-text">{{ version.validationError || version.canonicalContent || version.content }}</pre>
+
+              <div class="mt-3 flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  @click="restoreVersion(version.id)"
+                >
+                  <RotateCcw class="h-4 w-4" />
+                  Restore
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  @click="copyVersion(version)"
+                >
+                  <Copy class="h-4 w-4" />
+                  {{ copiedTarget === `version:${version.id}` ? "Copied" : "Copy artifact" }}
+                </Button>
+              </div>
+            </article>
+
+            <div
+              v-if="!activeVersions.length"
+              class="flex h-full min-h-[220px] items-center justify-center"
+            >
+              <div class="max-w-sm space-y-2 text-center">
+                <RotateCcw class="mx-auto h-5 w-5 text-text-soft" />
+                <p class="text-body text-text">No saved versions yet.</p>
+                <p class="text-ui text-text-soft">Accepted or finalized AI results will show up here for restore and comparison.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
   </section>
 </template>

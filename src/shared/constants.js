@@ -28,6 +28,7 @@ export const aiDockOpenStorageKey = "mermaid-tool.ai-dock-open";
 export const aiDockWidthStorageKey = "mermaid-tool.ai-dock-width";
 export const aiActiveConversationStorageKey = "mermaid-tool.ai-active-conversations";
 export const aiShellModeStorageKey = "mermaid-tool.ai-shell-mode-by-file";
+export const aiCopilotPanelViewStorageKey = "mermaid-tool.ai-copilot-panel-view-by-file";
 export const aiStreamEventName = "ai://generate-chunk";
 export const aiConversationEventName = "ai://conversation-event";
 

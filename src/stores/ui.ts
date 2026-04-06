@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import {
   loadAiDockOpen,
   loadAiDockWidth,
+  loadAiCopilotPanelViewMap,
   loadAiShellModeMap,
   loadEditorPaneWidth,
   loadSettingsSection,
@@ -12,6 +13,7 @@ import {
   loadWorkspaceSidebarWidth,
   saveAiDockOpen,
   saveAiDockWidth,
+  saveAiCopilotPanelViewMap,
   saveAiShellModeMap,
   saveEditorPaneWidth,
   saveSettingsSection,
@@ -19,7 +21,7 @@ import {
   saveSidebarCollapsed
 } from "@/services/storage";
 import { currentLanguage, setLanguage, t } from "@/services/i18n";
-import type { AiShellMode, SettingsSectionId, UiDensity, UiLanguage } from "@/types/workbench";
+import type { AiCopilotPanelView, AiShellMode, SettingsSectionId, UiDensity, UiLanguage } from "@/types/workbench";
 
 export const useUiStore = defineStore("ui", () => {
   const density = ref<UiDensity>("compact");
@@ -31,6 +33,8 @@ export const useUiStore = defineStore("ui", () => {
   const aiPanelOpen = ref(false);
   const aiDockOpen = ref(loadAiDockOpen());
   const aiDockWidth = ref(loadAiDockWidth());
+  const aiCopilotPanelViewByFile = ref<Record<string, AiCopilotPanelView>>(loadAiCopilotPanelViewMap());
+  const aiCopilotAutoScrollStateByFile = ref<Record<string, boolean>>({});
   const aiShellModeByFile = ref<Record<string, AiShellMode>>(loadAiShellModeMap());
   const editorPaneWidth = ref(loadEditorPaneWidth());
   const workbenchMainMode = ref<"default" | "create">("default");
@@ -77,6 +81,22 @@ export const useUiStore = defineStore("ui", () => {
     return aiShellModeByFile.value[scopeKey] ?? "floating";
   }
 
+  function getAiCopilotPanelView(scopeKey: string) {
+    return aiCopilotPanelViewByFile.value[scopeKey] ?? "dialogue";
+  }
+
+  function setAiCopilotPanelView(scopeKey: string, view: AiCopilotPanelView) {
+    if (!scopeKey) {
+      return;
+    }
+
+    aiCopilotPanelViewByFile.value = {
+      ...aiCopilotPanelViewByFile.value,
+      [scopeKey]: view
+    };
+    saveAiCopilotPanelViewMap(aiCopilotPanelViewByFile.value);
+  }
+
   function setAiShellMode(scopeKey: string, mode: AiShellMode) {
     if (!scopeKey) {
       return;
@@ -87,6 +107,21 @@ export const useUiStore = defineStore("ui", () => {
       [scopeKey]: mode
     };
     saveAiShellModeMap(aiShellModeByFile.value);
+  }
+
+  function getAiCopilotAutoScroll(scopeKey: string) {
+    return aiCopilotAutoScrollStateByFile.value[scopeKey] ?? true;
+  }
+
+  function setAiCopilotAutoScroll(scopeKey: string, enabled: boolean) {
+    if (!scopeKey) {
+      return;
+    }
+
+    aiCopilotAutoScrollStateByFile.value = {
+      ...aiCopilotAutoScrollStateByFile.value,
+      [scopeKey]: enabled
+    };
   }
 
   function setEditorPaneWidth(nextWidth: number) {
@@ -114,6 +149,8 @@ export const useUiStore = defineStore("ui", () => {
     aiPanelOpen,
     aiDockOpen,
     aiDockWidth,
+    aiCopilotPanelViewByFile,
+    aiCopilotAutoScrollStateByFile,
     aiShellModeByFile,
     editorPaneWidth,
     workbenchMainMode,
@@ -126,6 +163,10 @@ export const useUiStore = defineStore("ui", () => {
     setAiPanelOpen,
     setAiDockOpen,
     setAiDockWidth,
+    getAiCopilotPanelView,
+    setAiCopilotPanelView,
+    getAiCopilotAutoScroll,
+    setAiCopilotAutoScroll,
     getAiShellMode,
     setAiShellMode,
     setEditorPaneWidth,

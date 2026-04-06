@@ -2200,6 +2200,8 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
+    const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
+    useAiRuntimeStore().clearRestoreUndo();
     documentStore.applyProposal(proposal);
     await appendFloatingOutcomeTrace(mermaidSession.value.conversationId, "artifact_applied");
     await closeMermaidInline({ restorePreview: false, recordOutcome: false });
@@ -3225,6 +3227,8 @@ export const useAiStore = defineStore("ai", () => {
       await replaceDrawioPreview(drawioSession.value.proposal);
     }
 
+    const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
+    useAiRuntimeStore().clearRestoreUndo();
     await editorStore.drawioHost.stageXmlForSave(drawioSession.value.proposal, "ai-apply");
     await appendFloatingOutcomeTrace(drawioSession.value.conversationId, "artifact_applied");
     await releaseSourceIds(collectInputSourceIds(drawioSession.value));
@@ -3911,6 +3915,8 @@ export const useAiStore = defineStore("ai", () => {
       await replaceMindmapPreviewDocument(validation.document);
     }
 
+    const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
+    useAiRuntimeStore().clearRestoreUndo();
     await documentStore.persistExternalSource(editorStore.mindmapHost.serializeDocument());
     await appendFloatingOutcomeTrace(mindmapSession.value.conversationId, "artifact_applied");
     await releaseSourceIds(collectInputSourceIds(mindmapSession.value));
@@ -3984,11 +3990,6 @@ export const useAiStore = defineStore("ai", () => {
     uiStore.setAiShellMode(scopeKey, mode);
 
     if (mode === "copilot") {
-      const closed = await closeActiveContextualAi();
-      if (!closed) {
-        return false;
-      }
-
       await conversationStore.ensureActiveFileConversations();
       uiStore.setAiDockOpen(true);
       uiStore.setAiPanelOpen(false);

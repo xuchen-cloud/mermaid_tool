@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
 import {
@@ -35,6 +35,15 @@ type RuntimeState = {
   error: string;
   validationError: string;
   lastVersionId: string;
+};
+
+type RestoreUndoSnapshot = {
+  scopeKey: string;
+  tool: AiTool;
+  content: string;
+  restoredContent: string;
+  versionId: string;
+  createdAt: number;
 };
 
 function createDefaultRuntimeState(): RuntimeState {
@@ -104,7 +113,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   const runtimeByConversationId = ref<Record<string, RuntimeState>>({});
   const listenerReady = ref(false);
   const drawioPacks = ref<ShapeLibraryPack[]>([]);
-  const managedConversationIds = ref<Record<string, true>>({});
+  const autoFinalizeConversationIds = ref<Record<string, true>>({});
+  const pendingRestoreUndoByFile = ref<Record<string, RestoreUndoSnapshot>>({});
+  const suppressUndoInvalidation = ref(false);
 
   const activeRuntime = computed(() =>
     conversationStore.activeConversationId
@@ -123,6 +134,37 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     }
     return "idle";
   });
+  const activeRestoreUndo = computed(() => {
+    const scopeKey = buildCurrentFileRuntimeScopeKey();
+    return scopeKey ? pendingRestoreUndoByFile.value[scopeKey] ?? null : null;
+  });
+
+  function buildCurrentFileRuntimeScopeKey() {
+    const normalizedPath = documentStore.snapshot.path || "__temporary__";
+    if (documentStore.snapshot.kind === "drawio-file") {
+      return `drawio:${normalizedPath}`;
+    }
+
+    if (documentStore.snapshot.kind === "mindmap-file") {
+      return `mindmap:${normalizedPath}`;
+    }
+
+    if (documentStore.snapshot.kind === "mermaid-file" || documentStore.snapshot.kind === "empty") {
+      return `mermaid:${normalizedPath}`;
+    }
+
+    return "";
+  }
+
+  function clearRestoreUndo(scopeKey = buildCurrentFileRuntimeScopeKey()) {
+    if (!scopeKey || !(scopeKey in pendingRestoreUndoByFile.value)) {
+      return;
+    }
+
+    const nextSnapshots = { ...pendingRestoreUndoByFile.value };
+    delete nextSnapshots[scopeKey];
+    pendingRestoreUndoByFile.value = nextSnapshots;
+  }
 
   function updateRuntimeState(conversationId: string, updater: (state: RuntimeState) => RuntimeState) {
     if (!conversationId) {
@@ -150,10 +192,6 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
 
   async function handleConversationEvent(payload?: AiConversationEvent) {
     if (!payload?.conversationId) {
-      return;
-    }
-
-    if (!managedConversationIds.value[payload.conversationId]) {
       return;
     }
 
@@ -200,7 +238,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         artifact: payload.artifact ?? state.artifact,
         status: payload.status || state.status
       }));
-      await validateAndFinalizeArtifact(payload.conversationId, payload.runId, payload.artifact ?? "");
+      if (autoFinalizeConversationIds.value[payload.conversationId]) {
+        await validateAndFinalizeArtifact(payload.conversationId, payload.runId, payload.artifact ?? "");
+      }
       return;
     }
 
@@ -211,8 +251,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         status: payload.status || "completed"
       }));
       await conversationStore.refreshConversationDetail(payload.conversationId);
-      managedConversationIds.value = Object.fromEntries(
-        Object.entries(managedConversationIds.value).filter(([key]) => key !== payload.conversationId)
+      autoFinalizeConversationIds.value = Object.fromEntries(
+        Object.entries(autoFinalizeConversationIds.value).filter(([key]) => key !== payload.conversationId)
       ) as Record<string, true>;
       return;
     }
@@ -226,8 +266,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         content: payload.text ?? state.content
       }));
       await conversationStore.refreshConversationDetail(payload.conversationId);
-      managedConversationIds.value = Object.fromEntries(
-        Object.entries(managedConversationIds.value).filter(([key]) => key !== payload.conversationId)
+      autoFinalizeConversationIds.value = Object.fromEntries(
+        Object.entries(autoFinalizeConversationIds.value).filter(([key]) => key !== payload.conversationId)
       ) as Record<string, true>;
     }
   }
@@ -385,7 +425,10 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       return null;
     }
 
-    const mergeMode = resolveAiActionMode(documentStore.snapshot.source) === "modify";
+    const currentContent = conversationStore.activeTool
+      ? await captureCurrentDocumentSnapshot(conversationStore.activeTool)
+      : documentStore.snapshot.source;
+    const mergeMode = resolveAiActionMode(currentContent) === "modify";
     const previousArtifact = stage === "repair" ? activeRuntime.value.artifact || activeRuntime.value.content : null;
     const executionPlan =
       conversationStore.activeTool === "drawio"
@@ -419,8 +462,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       content: "",
       reasoning: ""
     }));
-    managedConversationIds.value = {
-      ...managedConversationIds.value,
+    autoFinalizeConversationIds.value = {
+      ...autoFinalizeConversationIds.value,
       [conversationId]: true
     };
 
@@ -428,7 +471,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       conversationId,
       userMessageId: userMessage.id,
       mergeMode,
-      currentContent: documentStore.snapshot.source,
+      currentContent,
       previousContent: previousArtifact,
       validationError: stage === "repair" ? activeRuntime.value.validationError || activeRuntime.value.error : null,
       shellMode,
@@ -441,12 +484,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     return run;
   }
 
-  async function applyVersionToDocument(content: string) {
-    const tool = conversationStore.activeTool;
-    if (!tool) {
-      return;
-    }
-
+  async function applyVersionToDocument(tool: AiTool, content: string, reason = "ai-version-restore") {
     if (tool === "mermaid") {
       documentStore.applyProposal(content);
       return;
@@ -454,7 +492,11 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
 
     if (tool === "drawio") {
       if (editorStore.drawioHost) {
-        await editorStore.drawioHost.stageXmlForSave(content, "ai-version-restore");
+        await editorStore.drawioHost.replaceXml({
+          xml: content,
+          title: documentStore.snapshot.name
+        });
+        await editorStore.drawioHost.stageXmlForSave(content, reason);
       } else {
         await documentStore.persistExternalSource(content);
       }
@@ -477,9 +519,54 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     await documentStore.persistExternalSource(serializeMindmapDocument(nextDocument));
   }
 
+  async function captureCurrentDocumentSnapshot(tool: AiTool) {
+    if (tool === "mermaid") {
+      return documentStore.snapshot.source;
+    }
+
+    if (tool === "drawio") {
+      if (editorStore.drawioHost?.exportXml) {
+        return await editorStore.drawioHost.exportXml();
+      }
+      return documentStore.snapshot.source;
+    }
+
+    if (editorStore.mindmapHost?.serializeDocument) {
+      return editorStore.mindmapHost.serializeDocument();
+    }
+
+    return documentStore.snapshot.source;
+  }
+
   async function restoreVersion(versionId: string) {
+    const tool = conversationStore.activeTool;
+    const scopeKey = buildCurrentFileRuntimeScopeKey();
+    if (!tool || !scopeKey) {
+      return null;
+    }
+
+    const contentBeforeRestore = await captureCurrentDocumentSnapshot(tool);
     const version = await conversationStore.restoreVersion(versionId);
-    await applyVersionToDocument(version.canonicalContent || version.content);
+    const restoredContent = version.canonicalContent || version.content;
+
+    suppressUndoInvalidation.value = true;
+    try {
+      await applyVersionToDocument(tool, restoredContent);
+    } finally {
+      suppressUndoInvalidation.value = false;
+    }
+
+    pendingRestoreUndoByFile.value = {
+      ...pendingRestoreUndoByFile.value,
+      [scopeKey]: {
+        scopeKey,
+        tool,
+        content: contentBeforeRestore,
+        restoredContent,
+        versionId: version.id,
+        createdAt: Date.now()
+      }
+    };
     updateRuntimeState(version.conversationId, (state) => ({
       ...state,
       lastVersionId: version.id,
@@ -489,6 +576,66 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     }));
     return version;
   }
+
+  async function undoLastRestoreForCurrentFile() {
+    const snapshot = activeRestoreUndo.value;
+    if (!snapshot) {
+      return false;
+    }
+
+    suppressUndoInvalidation.value = true;
+    try {
+      await applyVersionToDocument(snapshot.tool, snapshot.content, "ai-version-undo");
+    } finally {
+      suppressUndoInvalidation.value = false;
+    }
+
+    clearRestoreUndo(snapshot.scopeKey);
+    return true;
+  }
+
+  watch(
+    () => [documentStore.snapshot.kind, documentStore.snapshot.path],
+    (_nextValue, previousValue) => {
+      if (!previousValue) {
+        return;
+      }
+
+      const [previousKind, previousPath] = previousValue;
+      const normalizedPath = previousPath || "__temporary__";
+      const previousScopeKey =
+        previousKind === "drawio-file"
+          ? `drawio:${normalizedPath}`
+          : previousKind === "mindmap-file"
+            ? `mindmap:${normalizedPath}`
+            : previousKind === "mermaid-file" || previousKind === "empty"
+              ? `mermaid:${normalizedPath}`
+              : "";
+      const nextScopeKey = buildCurrentFileRuntimeScopeKey();
+
+      if (previousScopeKey && previousScopeKey !== nextScopeKey) {
+        clearRestoreUndo(previousScopeKey);
+      }
+    }
+  );
+
+  watch(
+    () => documentStore.snapshot.source,
+    (nextSource, previousSource) => {
+      if (suppressUndoInvalidation.value || nextSource === previousSource) {
+        return;
+      }
+
+      const snapshot = activeRestoreUndo.value;
+      if (!snapshot) {
+        return;
+      }
+
+      if (String(nextSource ?? "").trim() !== String(snapshot.restoredContent ?? "").trim()) {
+        clearRestoreUndo(snapshot.scopeKey);
+      }
+    }
+  );
 
   async function cancelActiveRun() {
     const runId = activeRuntime.value.runId;
@@ -503,9 +650,13 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   return {
     activeRuntime,
     activeTriggerState,
+    activeRestoreUndo,
+    pendingRestoreUndoByFile,
     ensureEventListener,
     startConversationRun,
     cancelActiveRun,
-    restoreVersion
+    restoreVersion,
+    undoLastRestoreForCurrentFile,
+    clearRestoreUndo
   };
 });
