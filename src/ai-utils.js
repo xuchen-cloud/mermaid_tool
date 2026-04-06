@@ -2,6 +2,13 @@ const MERMAID_DECLARATION_PATTERN =
   /^\s*(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie(?:\s+showData)?|mindmap|timeline|quadrantChart|requirementDiagram|gitGraph|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|architecture-beta|packet-beta|xychart-beta|kanban|block-beta|sankey-beta)\b/i;
 const FLOWCHART_DECLARATION_PATTERN = /^\s*(?:flowchart|graph)\b/i;
 
+/**
+ * @typedef {import("@/types/workbench").AiExecutionStage} AiExecutionStage
+ * @typedef {import("@/types/workbench").GenerateAiMermaidPayload} GenerateAiMermaidPayload
+ * @typedef {import("@/types/workbench").GenerateAiDrawioPayload} GenerateAiDrawioPayload
+ * @typedef {import("@/types/workbench").GenerateAiMindmapPayload} GenerateAiMindmapPayload
+ */
+
 export function normalizeAiBaseUrl(value) {
   return String(value ?? "").trim().replace(/\/+$/u, "");
 }
@@ -63,6 +70,52 @@ export function sanitizeAiDrawioXml(value) {
   return text;
 }
 
+export function normalizeAiDrawioXmlProposal(value) {
+  const xml = sanitizeAiDrawioXml(value);
+  if (!xml) {
+    return "";
+  }
+
+  const parser = new DOMParser();
+  const document = parser.parseFromString(xml, "application/xml");
+  if (document.querySelector("parsererror")) {
+    return xml;
+  }
+
+  const cells = Array.from(document.querySelectorAll("mxCell"));
+  for (const cell of cells) {
+    const styleMap = parseDrawioStyleMap(cell.getAttribute("style") ?? "");
+    const isVertex = cell.getAttribute("vertex") === "1";
+    const isEdge = cell.getAttribute("edge") === "1";
+    const value = cell.getAttribute("value");
+
+    if (typeof value === "string" && /<\s*br\s*\/?>/iu.test(value)) {
+      cell.setAttribute("value", value.replace(/<\s*br\s*\/?>/giu, "<br>"));
+      styleMap.html = "1";
+      styleMap.whiteSpace ||= "wrap";
+    }
+
+    if (isVertex) {
+      styleMap.whiteSpace ||= "wrap";
+    }
+
+    if (isEdge) {
+      styleMap.html ||= "1";
+      styleMap.edgeStyle ||= "orthogonalEdgeStyle";
+      styleMap.rounded ||= "0";
+      styleMap.orthogonalLoop ||= "1";
+      styleMap.jettySize ||= "auto";
+    }
+
+    const nextStyle = serializeDrawioStyleMap(styleMap);
+    if (nextStyle) {
+      cell.setAttribute("style", nextStyle);
+    }
+  }
+
+  return new XMLSerializer().serializeToString(document);
+}
+
 export function sanitizeAiMindmapMarkdown(value) {
   let text = String(value ?? "").trim();
   if (!text) {
@@ -106,6 +159,29 @@ export function normalizeAiMermaidCompatibility(value) {
     .split(/\r?\n/u)
     .map((line, index) => (index === 0 ? line : normalizeFlowchartNodeLabels(line)))
     .join("\n");
+}
+
+function parseDrawioStyleMap(style) {
+  return String(style ?? "")
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .reduce((accumulator, entry) => {
+      const [key, ...rest] = entry.split("=");
+      if (!key) {
+        return accumulator;
+      }
+
+      accumulator[key] = rest.join("=").trim();
+      return accumulator;
+    }, {});
+}
+
+function serializeDrawioStyleMap(styleMap) {
+  return Object.entries(styleMap)
+    .filter(([, value]) => String(value ?? "").trim())
+    .map(([key, value]) => `${key}=${String(value).trim()}`)
+    .join(";");
 }
 
 export function hasMeaningfulDiagram(source, sampleCode = "") {
@@ -162,13 +238,32 @@ export function validateAiSettingsDraft(draft) {
   };
 }
 
+/**
+ * @param {{
+ *   prompt: string;
+ *   mode: "merge" | "new";
+ *   currentCode?: string | null;
+ *   previousCode?: string | null;
+ *   validationError?: string | null;
+ *   inputSourceIds?: string[] | null;
+ *   requestToken?: number | null;
+ *   executionPlanId?: string | null;
+ *   executionSnapshotHash?: string | null;
+ *   executionStage?: AiExecutionStage | null;
+ * }} options
+ * @returns {GenerateAiMermaidPayload}
+ */
 export function buildAiRequestPayload({
   prompt,
   mode,
   currentCode,
   previousCode,
   validationError,
-  requestToken
+  inputSourceIds,
+  requestToken,
+  executionPlanId,
+  executionSnapshotHash,
+  executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -182,17 +277,40 @@ export function buildAiRequestPayload({
     currentCode: normalizedCurrentCode || null,
     previousCode: normalizedPreviousCode || null,
     validationError: normalizedValidationError || null,
-    requestToken: Number.isInteger(requestToken) ? requestToken : null
+    inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
+    requestToken: Number.isInteger(requestToken) ? requestToken : null,
+    executionPlanId: normalizeOptionalId(executionPlanId),
+    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    executionStage: normalizeExecutionStage(executionStage)
   };
 }
 
+/**
+ * @param {{
+ *   prompt: string;
+ *   mode: "merge" | "new";
+ *   currentXml?: string | null;
+ *   previousXml?: string | null;
+ *   validationError?: string | null;
+ *   inputSourceIds?: string[] | null;
+ *   requestToken?: number | null;
+ *   executionPlanId?: string | null;
+ *   executionSnapshotHash?: string | null;
+ *   executionStage?: AiExecutionStage | null;
+ * }} options
+ * @returns {GenerateAiDrawioPayload}
+ */
 export function buildAiDrawioRequestPayload({
   prompt,
   mode,
   currentXml,
   previousXml,
   validationError,
-  requestToken
+  inputSourceIds,
+  requestToken,
+  executionPlanId,
+  executionSnapshotHash,
+  executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -206,17 +324,40 @@ export function buildAiDrawioRequestPayload({
     currentXml: normalizedCurrentXml || null,
     previousXml: normalizedPreviousXml || null,
     validationError: normalizedValidationError || null,
-    requestToken: Number.isInteger(requestToken) ? requestToken : null
+    inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
+    requestToken: Number.isInteger(requestToken) ? requestToken : null,
+    executionPlanId: normalizeOptionalId(executionPlanId),
+    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    executionStage: normalizeExecutionStage(executionStage)
   };
 }
 
+/**
+ * @param {{
+ *   prompt: string;
+ *   mode: "merge" | "new";
+ *   currentMarkdown?: string | null;
+ *   previousMarkdown?: string | null;
+ *   validationError?: string | null;
+ *   inputSourceIds?: string[] | null;
+ *   requestToken?: number | null;
+ *   executionPlanId?: string | null;
+ *   executionSnapshotHash?: string | null;
+ *   executionStage?: AiExecutionStage | null;
+ * }} options
+ * @returns {GenerateAiMindmapPayload}
+ */
 export function buildAiMindmapRequestPayload({
   prompt,
   mode,
   currentMarkdown,
   previousMarkdown,
   validationError,
-  requestToken
+  inputSourceIds,
+  requestToken,
+  executionPlanId,
+  executionSnapshotHash,
+  executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -230,8 +371,39 @@ export function buildAiMindmapRequestPayload({
     currentMarkdown: normalizedCurrentMarkdown || null,
     previousMarkdown: normalizedPreviousMarkdown || null,
     validationError: normalizedValidationError || null,
-    requestToken: Number.isInteger(requestToken) ? requestToken : null
+    inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
+    requestToken: Number.isInteger(requestToken) ? requestToken : null,
+    executionPlanId: normalizeOptionalId(executionPlanId),
+    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    executionStage: normalizeExecutionStage(executionStage)
   };
+}
+
+function normalizeAiInputSourceIds(value) {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+
+  const ids = value
+    .map((entry) => String(entry ?? "").trim())
+    .filter(Boolean);
+
+  return ids.length
+    ? Array.from(new Set(ids))
+    : null;
+}
+
+function normalizeOptionalId(value) {
+  const normalized = String(value ?? "").trim();
+  return normalized || null;
+}
+
+/**
+ * @param {AiExecutionStage | string | null | undefined} value
+ * @returns {AiExecutionStage | null}
+ */
+function normalizeExecutionStage(value) {
+  return value === "repair" ? "repair" : value === "generate" ? "generate" : null;
 }
 
 export function buildLineDiffSummary(currentCode, nextCode) {

@@ -1,0 +1,348 @@
+{
+  "packs": [
+    {
+      "id": "aws4",
+      "tool": "drawio",
+      "syntaxKind": "drawio-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["aws", "amazon web services"],
+      "searchTags": ["cloud", "architecture", "ec2", "lambda", "s3", "rds", "alb", "elb", "vpc", "api gateway"],
+      "stylePrefixes": ["shape=mxgraph.aws4.", "resIcon=mxgraph.aws4."],
+      "allowedShapes": [
+        "resourceIcon",
+        "aws_cloud",
+        "internet",
+        "user",
+        "vpc",
+        "lambda_function",
+        "ecs_service",
+        "ecs_task",
+        "application",
+        "deployment",
+        "queue",
+        "topic",
+        "table",
+        "generic_database",
+        "elastic_load_balancing",
+        "api_gateway"
+      ],
+      "allowedParams": {
+        "resIcon": [
+          "analytics",
+          "api_gateway",
+          "app_mesh",
+          "application_integration",
+          "athena",
+          "aurora",
+          "auto_scaling2",
+          "batch",
+          "cloudfront",
+          "cloudwatch",
+          "codebuild",
+          "codepipeline",
+          "compute",
+          "dynamodb",
+          "ec2",
+          "ecr",
+          "ecs",
+          "eks",
+          "elastic_beanstalk",
+          "elastic_load_balancing",
+          "eventbridge",
+          "fargate",
+          "glue",
+          "guardduty",
+          "iam",
+          "kinesis",
+          "lambda",
+          "mq",
+          "rds",
+          "redshift",
+          "route_53",
+          "s3",
+          "secrets_manager",
+          "simple_email_service",
+          "sns",
+          "sqs",
+          "step_functions",
+          "systems_manager",
+          "transit_gateway",
+          "vpc",
+          "waf"
+        ]
+      },
+      "usageTemplates": [
+        "Use AWS service icons with `shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.<icon>`.",
+        "If a requested service is missing, fall back to a labeled rounded rectangle or container."
+      ],
+      "degradeTo": ["rounded=1", "rectangle", "swimlane"],
+      "snippetTemplates": {
+        "generate": "AWS library is enabled. Only use `shape=mxgraph.aws4.*` or `shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.*` with registered values. Do not guess unknown AWS icons. Prefer visible labels together with the icon.",
+        "repair": "Repair AWS tokens only with registered `mxgraph.aws4` values. If an icon is still uncertain, replace it with a standard container or rectangle and keep the label."
+      },
+      "assetRefs": [
+        "vendor/drawio/stencils/aws4.xml",
+        "vendor/drawio/js/diagramly/Extensions.js",
+        "vendor/drawio/js/diagramly/sidebar/Sidebar-AWS4.js"
+      ]
+    },
+    {
+      "id": "gcp2",
+      "tool": "drawio",
+      "syntaxKind": "drawio-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["gcp", "google cloud", "google cloud platform"],
+      "searchTags": ["cloud", "architecture", "gke", "bigquery", "pubsub", "storage", "compute engine"],
+      "stylePrefixes": ["shape=mxgraph.gcp2."],
+      "allowedShapes": [
+        "application",
+        "compute_engine_icon",
+        "database",
+        "double",
+        "frontend_platform_services",
+        "gateway",
+        "gateway_icon",
+        "google_cloud_platform",
+        "google_network_edge_cache",
+        "storage",
+        "users",
+        "laptop",
+        "mobile_devices",
+        "desktop_and_mobile",
+        "modifiers_autoscaling",
+        "modifiers_storage",
+        "modifiers_standard_machine"
+      ],
+      "allowedParams": {},
+      "usageTemplates": [
+        "Use GCP icons with `shape=mxgraph.gcp2.<shape>` and keep a human-readable label nearby.",
+        "If a requested GCP service is missing, degrade to standard rectangles inside a clearly labeled GCP container."
+      ],
+      "degradeTo": ["rounded=1", "rectangle", "swimlane"],
+      "snippetTemplates": {
+        "generate": "GCP library is enabled. Only use registered `shape=mxgraph.gcp2.*` values from the provided allowlist. Do not invent Google Cloud icon names.",
+        "repair": "Repair invalid `mxgraph.gcp2` shape names with a registered shape. If none fits, keep the node and downgrade it to a standard labeled shape."
+      },
+      "assetRefs": [
+        "vendor/drawio/js/diagramly/Extensions.js",
+        "vendor/drawio/templates/cloud/gcp"
+      ]
+    },
+    {
+      "id": "azure2",
+      "tool": "drawio",
+      "syntaxKind": "drawio-image-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["azure", "microsoft azure"],
+      "searchTags": ["cloud", "architecture", "vm", "storage", "front door", "app service", "aks"],
+      "stylePrefixes": ["image=img/lib/azure2/"],
+      "allowedShapes": [],
+      "allowedParams": {
+        "image": [
+          "img/lib/azure2/app_services/App_Services.svg",
+          "img/lib/azure2/app_services/API_Management_Services.svg",
+          "img/lib/azure2/app_services/App_Service_Plans.svg",
+          "img/lib/azure2/ai_machine_learning/Cognitive_Services.svg",
+          "img/lib/azure2/analytics/Azure_Workbooks.svg",
+          "img/lib/azure2/compute/Azure_Spring_Cloud.svg",
+          "img/lib/azure2/databases/Azure_Cosmos_DB.svg",
+          "img/lib/azure2/networking/Front_Doors.svg",
+          "img/lib/azure2/storage/Azure_Stack_Edge.svg",
+          "img/lib/azure2/storage/Data_Box_Edge.svg",
+          "img/lib/azure2/identity/Managed_Identities.svg"
+        ]
+      },
+      "usageTemplates": [
+        "Use Azure icons with `shape=image;image=img/lib/azure2/...` and do not invent new paths.",
+        "If the requested Azure asset path is unknown, use a standard rectangle with an Azure label instead of guessing."
+      ],
+      "degradeTo": ["rounded=1", "rectangle", "swimlane"],
+      "snippetTemplates": {
+        "generate": "Azure library is enabled. Only use `shape=image;image=img/lib/azure2/...` with registered paths. Do not guess folder names or image file names.",
+        "repair": "Repair Azure icon paths only to registered `img/lib/azure2/...` values. If no safe path exists, downgrade to a standard labeled shape."
+      },
+      "assetRefs": [
+        "vendor/drawio/js/diagramly/sidebar/Sidebar-Azure2.js",
+        "vendor/drawio/js/diagramly/sidebar/Sidebar.js"
+      ]
+    },
+    {
+      "id": "kubernetes",
+      "tool": "drawio",
+      "syntaxKind": "drawio-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["k8s", "kubernetes"],
+      "searchTags": ["cluster", "pod", "service", "deployment", "namespace", "node", "ingress"],
+      "stylePrefixes": ["shape=mxgraph.kubernetes.icon", "shape=mxgraph.kubernetes.icon2", "prIcon="],
+      "allowedShapes": ["icon", "icon2"],
+      "allowedParams": {
+        "prIcon": [
+          "api",
+          "c_c_m",
+          "c_m",
+          "c_role",
+          "cm",
+          "control_plane",
+          "crb",
+          "crd",
+          "cronjob",
+          "deploy",
+          "ds",
+          "ep",
+          "etcd",
+          "group",
+          "hpa",
+          "ing",
+          "job",
+          "k_proxy",
+          "kubelet",
+          "limits",
+          "master",
+          "netpol",
+          "node",
+          "ns",
+          "pod",
+          "psp",
+          "pv",
+          "pvc",
+          "quota",
+          "rb",
+          "role",
+          "rs",
+          "sa",
+          "sc",
+          "sched",
+          "secret",
+          "sts",
+          "svc",
+          "user",
+          "vol"
+        ]
+      },
+      "usageTemplates": [
+        "Use Kubernetes icons with `shape=mxgraph.kubernetes.icon;prIcon=<type>` or `icon2`.",
+        "If the workload type is unclear, downgrade to a standard rounded rectangle with a Kubernetes label."
+      ],
+      "degradeTo": ["rounded=1", "rectangle", "swimlane"],
+      "snippetTemplates": {
+        "generate": "Kubernetes library is enabled. Only use `shape=mxgraph.kubernetes.icon` or `icon2` with a registered `prIcon` value. Do not invent new `prIcon` names.",
+        "repair": "Repair invalid Kubernetes `prIcon` values to the closest registered one. If uncertain, keep the label and downgrade to a standard container or rectangle."
+      },
+      "assetRefs": [
+        "vendor/drawio/stencils/kubernetes.xml",
+        "vendor/drawio/shapes/mxKubernetes.js"
+      ]
+    },
+    {
+      "id": "flowchart",
+      "tool": "drawio",
+      "syntaxKind": "drawio-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["flowchart", "process", "workflow"],
+      "searchTags": ["process", "decision", "terminator", "document", "database"],
+      "stylePrefixes": ["shape=mxgraph.flowchart.", "shape=mxGraph.flowchart."],
+      "allowedShapes": [
+        "process",
+        "decision",
+        "document",
+        "data",
+        "database",
+        "display",
+        "manual_input",
+        "manual_operation",
+        "predefined_process",
+        "terminator",
+        "internal_storage"
+      ],
+      "allowedParams": {},
+      "usageTemplates": [
+        "Use flowchart shapes for safe fallback when domain-specific icon syntax is unavailable.",
+        "Flowchart is the baseline fallback library and should not override a more specific cloud/BPMN library."
+      ],
+      "degradeTo": ["rounded=1", "rectangle", "swimlane"],
+      "snippetTemplates": {
+        "generate": "Flowchart fallback library is available for generic processes. Prefer standard flowchart shapes when no domain-specific pack is selected.",
+        "repair": "When a specialty icon cannot be repaired safely, downgrade to a flowchart-safe shape such as process, decision, or database."
+      },
+      "assetRefs": [
+        "vendor/drawio/stencils/flowchart.xml",
+        "vendor/drawio/templates/basic/flowchart.xml"
+      ]
+    },
+    {
+      "id": "bpmn",
+      "tool": "drawio",
+      "syntaxKind": "drawio-style",
+      "vendorRevision": "drawio-vendor-2026-04",
+      "aliases": ["bpmn", "business process model and notation"],
+      "searchTags": ["process", "gateway", "event", "task", "swimlane", "lane"],
+      "stylePrefixes": ["shape=mxgraph.bpmn.", "symbol=", "background=", "outline="],
+      "allowedShapes": [
+        "shape",
+        "event",
+        "gateway2",
+        "task",
+        "task2",
+        "user_task",
+        "manual_task",
+        "business_rule_task",
+        "service_task",
+        "script_task",
+        "loop",
+        "ad_hoc",
+        "compensation",
+        "data",
+        "data2",
+        "swimlane",
+        "conversation",
+        "conversation2"
+      ],
+      "allowedParams": {
+        "symbol": [
+          "general",
+          "message",
+          "timer",
+          "escalation",
+          "conditional",
+          "link",
+          "error",
+          "cancel",
+          "compensation",
+          "signal",
+          "multiple",
+          "parallelMultiple",
+          "terminate",
+          "exclusiveGw",
+          "parallelGw",
+          "complexGw",
+          "star"
+        ],
+        "background": ["gateway"],
+        "outline": [
+          "none",
+          "standard",
+          "eventInt",
+          "eventNonint",
+          "catching",
+          "throwing",
+          "boundInt",
+          "boundNonint",
+          "end"
+        ]
+      },
+      "usageTemplates": [
+        "Use BPMN symbols only with registered `mxgraph.bpmn` shapes and registered `symbol/background/outline` values.",
+        "If the exact BPMN marker is uncertain, degrade to a safe flowchart decision, event, or task shape."
+      ],
+      "degradeTo": ["mxgraph.flowchart.process", "mxgraph.flowchart.decision", "rounded=1"],
+      "snippetTemplates": {
+        "generate": "BPMN library is enabled. Only use registered `mxgraph.bpmn.*` shapes and registered `symbol`, `background`, and `outline` values. Do not invent BPMN markers.",
+        "repair": "Repair invalid BPMN tokens only to registered values. If the requested marker remains uncertain, downgrade to a standard flowchart-safe task, event, or decision shape."
+      },
+      "assetRefs": [
+        "vendor/drawio/shapes/bpmn/mxBpmnShape2.js",
+        "vendor/drawio/js/diagramly/sidebar/Sidebar-BPMN.js"
+      ]
+    }
+  ]
+}

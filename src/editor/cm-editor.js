@@ -1,6 +1,6 @@
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { lineNumbers, drawSelection, EditorView, keymap } from "@codemirror/view";
+import { lineNumbers, drawSelection, EditorView, keymap, placeholder } from "@codemirror/view";
 
 import {
   buildEditorDecorations,
@@ -15,7 +15,13 @@ export function createCodeEditorAdapter(host, options = {}) {
   let suppressCallbacks = false;
   let view = null;
   const editableCompartment = new Compartment();
+  const placeholderCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
+
+  const buildPlaceholderExtension = (value) => {
+    const normalizedValue = String(value ?? "");
+    return normalizedValue ? placeholder(normalizedValue) : [];
+  };
 
   const emitSelection = () => {
     if (!view || suppressCallbacks) {
@@ -45,6 +51,7 @@ export function createCodeEditorAdapter(host, options = {}) {
       extensions: [
         EditorView.lineWrapping,
         editableCompartment.of(EditorView.editable.of(options.editable !== false)),
+        placeholderCompartment.of(buildPlaceholderExtension(options.placeholder)),
         readOnlyCompartment.of(EditorState.readOnly.of(options.editable === false)),
         lineNumbers(),
         history(),
@@ -142,6 +149,13 @@ export function createCodeEditorAdapter(host, options = {}) {
           editableCompartment.reconfigure(EditorView.editable.of(Boolean(isEditable))),
           readOnlyCompartment.reconfigure(EditorState.readOnly.of(!isEditable))
         ]
+      });
+      suppressCallbacks = false;
+    },
+    setPlaceholder(nextPlaceholder) {
+      suppressCallbacks = true;
+      view.dispatch({
+        effects: placeholderCompartment.reconfigure(buildPlaceholderExtension(nextPlaceholder))
       });
       suppressCallbacks = false;
     },

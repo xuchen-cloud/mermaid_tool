@@ -1,4 +1,9 @@
 import { cloneSerializable, normalizeMindmapDocument } from "@/mindmap/mindmap-document.js";
+import {
+  createResolvedMindmapThemeConfig,
+  replaceMindmapDocumentThemeConfig,
+  updateMindmapDocumentThemeConfig
+} from "@/mindmap/inspector.js";
 
 export const mindmapThemePresetIds = ["default", "ocean", "sunset", "graphite"] as const;
 
@@ -113,6 +118,28 @@ export function applyMindmapThemePreset(document: unknown, preset: unknown) {
     ...normalized,
     theme: createMindmapTheme(preset)
   };
+}
+
+export function replaceMindmapThemePreset(document: unknown, preset: unknown) {
+  return replaceMindmapDocumentThemeConfig(document, createMindmapTheme(preset).config);
+}
+
+export function mergeMindmapThemeSection(
+  document: unknown,
+  section: "root" | "second" | "node" | "canvas",
+  patch: Record<string, unknown>
+) {
+  if (section === "canvas") {
+    return updateMindmapDocumentThemeConfig(document, patch);
+  }
+
+  return updateMindmapDocumentThemeConfig(document, {
+    [section]: patch
+  });
+}
+
+export function resolveMindmapThemeConfig(themeConfig: unknown, preset: unknown) {
+  return createResolvedMindmapThemeConfig(themeConfig, createMindmapTheme(preset).config);
 }
 
 export function ensureMindmapThemePreset(document: unknown, preset: unknown) {

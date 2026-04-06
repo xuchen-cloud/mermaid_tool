@@ -1,11 +1,11 @@
-# Mermaid Tool
+# FlowDesk
 <img width="1400" height="900" alt="Snipaste_2026-03-22_23-58-51" src="https://github.com/user-attachments/assets/b06b8b1e-71e6-44c5-9e7c-4a502422b0db" />
 
 中文 | [English](#english)
 
 ## 中文
 
-`Mermaid Tool` 是一个基于 `Tauri` 的桌面 Mermaid / draw.io 图形工具。
+`FlowDesk` 是一个基于 `Tauri` 的桌面 Mermaid / draw.io 图形工具。
 它提供 Mermaid 实时渲染、`.mmd` 与 `.drawio` 工作目录管理、原生 draw.io 嵌入编辑、图片导出、`Mermaid -> draw.io` 转换导出，以及可编辑 `PPTX` 导出的能力，适合日常绘制流程图、时序图和内部方案图。
 
 ### 当前功能
@@ -293,7 +293,7 @@ npm run regression:flowchart
 
 ## English
 
-`Mermaid Tool` is a Tauri-based desktop Mermaid / draw.io diagram tool.
+`FlowDesk` is a Tauri-based desktop Mermaid / draw.io diagram tool.
 It combines Mermaid live preview, `.mmd` and `.drawio` workspace management, embedded draw.io editing, image export, `Mermaid -> draw.io` conversion export, and editable `PPTX` export for day-to-day diagram work.
 
 ### Current Features

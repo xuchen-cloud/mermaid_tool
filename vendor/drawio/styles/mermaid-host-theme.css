@@ -25,15 +25,19 @@
   --mermaid-shadow-md: 0 10px 28px rgba(15, 15, 15, 0.08);
   --mermaid-ease-soft: cubic-bezier(0.2, 0, 0, 1);
   --mermaid-ease-decel: cubic-bezier(0.16, 1, 0.3, 1);
-  --mermaid-toolbar-height: 44px;
+  --mermaid-toolbar-height: 40px;
   --mermaid-icon-button-size: 28px;
   --mermaid-icon-menu: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E");
-  --mermaid-icon-shapes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4.5' y='4.5' width='15' height='15' rx='2.4'/%3E%3Cpath d='M9.5 4.5v15'/%3E%3Crect x='12.25' y='7.25' width='4.75' height='3.25' rx='0.85'/%3E%3Crect x='12.25' y='13.5' width='4.75' height='3.25' rx='0.85'/%3E%3C/svg%3E");
-  --mermaid-icon-format: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6h14'/%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='M5 18h14'/%3E%3Ccircle cx='9' cy='6' r='2' fill='black' stroke='none'/%3E%3Ccircle cx='15' cy='12' r='2' fill='black' stroke='none'/%3E%3Ccircle cx='11' cy='18' r='2' fill='black' stroke='none'/%3E%3C/svg%3E");
+  /* Keep embedded draw.io toolbar glyphs aligned with Lucide where possible. */
+  --mermaid-icon-shapes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z'/%3E%3Crect x='3' y='14' width='7' height='7' rx='1'/%3E%3Ccircle cx='17.5' cy='17.5' r='3.5'/%3E%3C/svg%3E");
+  --mermaid-icon-format: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13h4'/%3E%3Cpath d='M12 6v7'/%3E%3Cpath d='M16 8V6H8v2'/%3E%3Cpath d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20'/%3E%3C/svg%3E");
   --mermaid-icon-insert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4.5' y='4.5' width='15' height='15' rx='2.5'/%3E%3Cpath d='M12 8v8M8 12h8'/%3E%3C/svg%3E");
-  --mermaid-icon-delete: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 7.5h15'/%3E%3Cpath d='M9 7.5v-2h6v2'/%3E%3Cpath d='M7.5 7.5 8.4 19a1.5 1.5 0 0 0 1.5 1.4h4.2a1.5 1.5 0 0 0 1.5-1.4l.9-11.5'/%3E%3Cpath d='M10 10.5v6M14 10.5v6'/%3E%3C/svg%3E");
+  /* Keep the embedded draw.io delete button aligned with Lucide's Trash icon. */
+  --mermaid-icon-delete: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6'/%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/%3E%3C/svg%3E");
   --mermaid-icon-undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7 5 11l4 4'/%3E%3Cpath d='M5 11h8a6 6 0 0 1 0 12h-3'/%3E%3C/svg%3E");
   --mermaid-icon-redo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m15 7 4 4-4 4'/%3E%3Cpath d='M19 11h-8a6 6 0 0 0 0 12h3'/%3E%3C/svg%3E");
+  --mermaid-icon-collapse-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m14 7-5 5 5 5'/%3E%3C/svg%3E");
+  --mermaid-icon-collapse-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10 7 5 5-5 5'/%3E%3C/svg%3E");
   --mermaid-icon-zoom-out: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='5.5'/%3E%3Cpath d='M8 10.5h5'/%3E%3Cpath d='m15 15 4 4'/%3E%3C/svg%3E");
   --mermaid-icon-zoom-in: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='5.5'/%3E%3Cpath d='M10.5 8v5M8 10.5h5'/%3E%3Cpath d='m15 15 4 4'/%3E%3C/svg%3E");
   --mermaid-icon-zoom-fit: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4H5a1 1 0 0 0-1 1v4'/%3E%3Cpath d='M15 4h4a1 1 0 0 1 1 1v4'/%3E%3Cpath d='M9 20H5a1 1 0 0 1-1-1v-4'/%3E%3Cpath d='M15 20h4a1 1 0 0 0 1-1v-4'/%3E%3Crect x='8.25' y='8.25' width='7.5' height='7.5' rx='1.25'/%3E%3C/svg%3E");
@@ -255,6 +259,42 @@ body.geEditor::selection,
   background: var(--mermaid-bg);
 }
 
+.geMinimal .geMenubarContainer.mermaid-shell-mounted > :not(.mermaid-shell-toolbar) {
+  display: none !important;
+}
+
+.mermaid-shell-toolbar {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.mermaid-shell-toolbar__section,
+.mermaid-shell-toolbar__cluster {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+.mermaid-shell-toolbar__section--secondary {
+  margin-left: auto;
+}
+
+.mermaid-shell-toolbar__spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+.mermaid-shell-toolbar__divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: color-mix(in srgb, var(--mermaid-border-strong) 72%, transparent);
+}
+
 .geButtonGroup {
   display: inline-flex;
   align-items: center;
@@ -279,7 +319,7 @@ body.geEditor::selection,
 .geMenubarSecondaryControls {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -291,10 +331,13 @@ body.geEditor::selection,
   display: none !important;
 }
 
+/* Match the host app's small ghost icon buttons inside the embedded menubar. */
 .geMenubarStandaloneButton,
+.geMenubarToggleButton,
 .geMinimal .geMenubarContainer .geButtonGroup .geButton {
   position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   min-width: var(--mermaid-icon-button-size);
@@ -305,6 +348,7 @@ body.geEditor::selection,
   background: transparent;
   box-shadow: none;
   color: var(--mermaid-text-muted);
+  line-height: 0;
   opacity: 1 !important;
   background-position: center !important;
   background-repeat: no-repeat !important;
@@ -331,7 +375,7 @@ body.geEditor::selection,
   padding: 0 !important;
   background-position: center !important;
   background-repeat: no-repeat !important;
-  background-size: 18px !important;
+  background-size: 16px !important;
 }
 
 .geMenubarButton--menu:empty::before,
@@ -345,8 +389,8 @@ body.geEditor::selection,
 .geMenubarButton--zoom-in:empty::before,
 .geMenubarButton--zoom-fit:empty::before {
   content: "";
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   background-color: currentColor;
   -webkit-mask: center / contain no-repeat;
   mask: center / contain no-repeat;
@@ -404,11 +448,11 @@ body.geEditor::selection,
 
 .geSimpleMainMenu .geButton:not(.geZoomInput),
 .geMinimal .geMenubarContainer .geButtonGroup .geButton:not(.geZoomInput) {
-  background-size: 18px;
+  background-size: 16px;
 }
 
 .geMinimal .geMenubarContainer .geButtonGroup {
-  gap: 6px;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -432,6 +476,7 @@ body.geEditor::selection,
 }
 
 .geMenubarStandaloneButton:hover:not(.mxDisabled, .mxDisabled *, [disabled]),
+.geMenubarToggleButton:hover:not(.mxDisabled, .mxDisabled *, [disabled]),
 .geMinimal .geMenubarContainer .geButtonGroup .geButton:hover:not(.mxDisabled, .mxDisabled *, [disabled], .geZoomInput) {
   background: var(--mermaid-bg-hover);
   border-color: transparent;
@@ -443,23 +488,10 @@ body.geEditor::selection,
 }
 
 .geMenubarToggleButton.geMenubarToggleButton-active {
-  border-color: var(--mermaid-border-strong) !important;
+  border-color: var(--mermaid-border) !important;
   background: var(--mermaid-bg-muted) !important;
   color: var(--mermaid-text) !important;
   box-shadow: none !important;
-}
-
-.geMenubarToggleButton.geMenubarToggleButton-active::after {
-  content: "";
-  position: absolute;
-  left: 7px;
-  right: 7px;
-  bottom: 4px;
-  height: 1.5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--mermaid-accent) 28%, var(--mermaid-border-strong));
-  opacity: 0.88;
-  pointer-events: none;
 }
 
 .geMenubarToggleButton.geMenubarToggleButton-active:hover:not(.mxDisabled, .mxDisabled *, [disabled]) {
@@ -468,7 +500,10 @@ body.geEditor::selection,
   color: var(--mermaid-text) !important;
 }
 
-.geMenubarStandaloneButton[disabled] {
+.geMenubarStandaloneButton[disabled],
+.geMenubarStandaloneButton.mxDisabled,
+.geMenubarToggleButton[disabled],
+.geMenubarToggleButton.mxDisabled {
   opacity: 1 !important;
   color: var(--mermaid-text-disabled);
   border-color: transparent;
@@ -476,7 +511,8 @@ body.geEditor::selection,
   box-shadow: none;
 }
 
-.geMinimal .geMenubarContainer .geButtonGroup .geButton[disabled] {
+.geMinimal .geMenubarContainer .geButtonGroup .geButton[disabled],
+.geMinimal .geMenubarContainer .geButtonGroup .geButton.mxDisabled {
   opacity: 1 !important;
   color: var(--mermaid-text-disabled);
   border-color: transparent;
@@ -532,6 +568,10 @@ body.geEditor::selection,
 
 .geMinimal .geMenubarContainer .geButtonGroup.geMenubarActionCluster {
   margin-left: 2px;
+}
+
+.mermaid-shell-button {
+  margin: 0 !important;
 }
 
 .geButton:hover:not(.mxDisabled, .mxDisabled *, [disabled], .gePageTab *, .geSimpleMainMenu *, .geBtn *, .geButtonGroup *, .geAdaptiveAsset, .gePrimaryBtn),
@@ -759,55 +799,106 @@ div td.mxWindowTitle {
   width: var(--mermaid-docked-rail-width);
   z-index: 9999;
   cursor: pointer;
+  overflow: visible;
   background-color: transparent;
-  transition: background-color 160ms var(--mermaid-ease-soft);
+  color: var(--mermaid-text-muted);
+  transition:
+    left 180ms var(--mermaid-ease-soft),
+    color 160ms var(--mermaid-ease-soft);
+}
+
+.mermaid-sidebar-toggle::before,
+.mermaid-sidebar-toggle::after {
+  content: "";
+  position: absolute;
+}
+
+.mermaid-sidebar-toggle::before {
+  top: 10px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--mermaid-border);
+  border-radius: var(--mermaid-radius-6);
+  background: color-mix(in srgb, var(--mermaid-bg) 94%, var(--mermaid-bg-subtle));
+  box-shadow: var(--mermaid-shadow-sm);
+  transition:
+    transform 160ms var(--mermaid-ease-soft),
+    border-color 160ms var(--mermaid-ease-soft),
+    background-color 160ms var(--mermaid-ease-soft),
+    box-shadow 160ms var(--mermaid-ease-soft);
 }
 
 .mermaid-sidebar-toggle::after {
-  content: "";
-  display: block;
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--mermaid-border-strong);
+  top: 16px;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
   transition:
-    width 140ms var(--mermaid-ease-soft),
-    background-color 140ms var(--mermaid-ease-soft);
+    transform 160ms var(--mermaid-ease-soft),
+    opacity 160ms var(--mermaid-ease-soft);
+}
+
+.mermaid-sidebar-toggle[data-role="shapes"]::after {
+  -webkit-mask-image: var(--mermaid-icon-shapes);
+  mask-image: var(--mermaid-icon-shapes);
+}
+
+.mermaid-sidebar-toggle[data-role="format"]::after {
+  -webkit-mask-image: var(--mermaid-icon-format);
+  mask-image: var(--mermaid-icon-format);
+}
+
+.mermaid-sidebar-toggle[data-side="left"]::before {
+  left: 6px;
 }
 
 .mermaid-sidebar-toggle[data-side="left"]::after {
-  left: 0;
+  left: 12px;
+}
+
+.mermaid-sidebar-toggle[data-side="right"]::before {
+  right: 6px;
 }
 
 .mermaid-sidebar-toggle[data-side="right"]::after {
-  right: 0;
+  right: 12px;
 }
 
-.mermaid-sidebar-toggle[data-side="left"][data-state="collapsed"]::after {
-  left: var(--mermaid-docked-rail-collapsed-line-inset);
+.mermaid-sidebar-toggle[data-state="expanded"]::before {
+  border-color: var(--mermaid-border);
+  background: var(--mermaid-bg-muted);
 }
 
-.mermaid-sidebar-toggle[data-side="right"][data-state="collapsed"]::after {
-  right: var(--mermaid-docked-rail-collapsed-line-inset);
-}
-
-.mermaid-sidebar-toggle[data-side="left"][data-state="collapsed"][data-nested="true"]::after {
-  left: 0;
-}
-
-.mermaid-sidebar-toggle[data-side="right"][data-state="collapsed"][data-nested="true"]::after {
-  right: 0;
+.mermaid-sidebar-toggle[data-state="expanded"] {
+  color: var(--mermaid-text);
 }
 
 .mermaid-sidebar-toggle:hover {
   background-color: transparent;
 }
 
+.mermaid-sidebar-toggle:hover::before,
+.mermaid-sidebar-toggle:focus-visible::before {
+  border-color: var(--mermaid-border-strong);
+  background: var(--mermaid-bg-hover);
+  box-shadow: var(--mermaid-shadow-sm);
+}
+
 .mermaid-sidebar-toggle:hover::after,
 .mermaid-sidebar-toggle:focus-visible::after {
-  width: 2px;
-  background: color-mix(in srgb, var(--mermaid-accent) 34%, var(--mermaid-border-strong));
+  transform: translateX(0);
+}
+
+.mermaid-sidebar-toggle[data-side="left"]:hover::before,
+.mermaid-sidebar-toggle[data-side="left"]:focus-visible::before {
+  transform: translateX(1px);
+}
+
+.mermaid-sidebar-toggle[data-side="right"]:hover::before,
+.mermaid-sidebar-toggle[data-side="right"]:focus-visible::before {
+  transform: translateX(-1px);
 }
 
 .mxWindow.mermaid-docked-collapsed {

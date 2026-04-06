@@ -20,7 +20,6 @@ import {
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
 
-import AppScrollArea from "@/ui/components/AppScrollArea.vue";
 import Button from "@/ui/components/Button.vue";
 import IconButton from "@/ui/components/IconButton.vue";
 import SplitPaneHandle from "@/ui/components/SplitPaneHandle.vue";
@@ -156,6 +155,10 @@ function openBlankAreaMenu(event: MouseEvent) {
   blankAreaMenuOpen.value = true;
 }
 
+function preventCreateMenuAutoFocus(event: Event) {
+  event.preventDefault();
+}
+
 function handleWorkspacePaneContextMenu(event: MouseEvent) {
   if (!workspaceStore.state.rootPath) {
     return;
@@ -284,14 +287,21 @@ function toggleWorkspaceSidebarFromBoundary() {
 
 function handlePointerMove(event: PointerEvent) {
   handleSidebarResizePointerMove(event);
+  handleDragMove(event.clientX, event.clientY, () => event.preventDefault());
+}
 
+function handleMouseMove(event: MouseEvent) {
+  handleDragMove(event.clientX, event.clientY, () => event.preventDefault());
+}
+
+function handleDragMove(clientX: number, clientY: number, preventDefault: () => void) {
   const dragState = workspaceStore.state.dragState;
   if (!dragState) {
     return;
   }
 
-  const deltaX = event.clientX - (dragState.startX ?? event.clientX);
-  const deltaY = event.clientY - (dragState.startY ?? event.clientY);
+  const deltaX = clientX - (dragState.startX ?? clientX);
+  const deltaY = clientY - (dragState.startY ?? clientY);
   if (!dragState.active) {
     const distance = Math.hypot(deltaX, deltaY);
     if (distance < 6) {
@@ -303,11 +313,11 @@ function handlePointerMove(event: PointerEvent) {
     blankAreaMenuOpen.value = false;
     document.body.style.userSelect = "none";
   } else {
-    event.preventDefault();
+    preventDefault();
   }
 
-  updateDragPreviewPosition(event.clientX, event.clientY);
-  const nextTarget = resolveDropTargetFromPoint(event.clientX, event.clientY);
+  updateDragPreviewPosition(clientX, clientY);
+  const nextTarget = resolveDropTargetFromPoint(clientX, clientY);
   if (!nextTarget || !workspaceStore.canDropPath(dragState.path, nextTarget)) {
     workspaceStore.setDropTarget(null);
     return;
@@ -318,6 +328,14 @@ function handlePointerMove(event: PointerEvent) {
 
 async function handlePointerUp(event: PointerEvent) {
   stopSidebarResize();
+  await handleDragRelease(event.clientX, event.clientY);
+}
+
+async function handleMouseUp(event: MouseEvent) {
+  await handleDragRelease(event.clientX, event.clientY);
+}
+
+async function handleDragRelease(clientX: number, clientY: number) {
   const dragState = workspaceStore.state.dragState;
   if (!dragState) {
     return;
@@ -330,7 +348,7 @@ async function handlePointerUp(event: PointerEvent) {
   }
 
   workspaceStore.suppressRowClick(220);
-  const nextTarget = resolveDropTargetFromPoint(event.clientX, event.clientY);
+  const nextTarget = resolveDropTargetFromPoint(clientX, clientY);
   await workspaceStore.commitDropTarget(nextTarget);
 }
 
@@ -347,12 +365,16 @@ onMounted(() => {
   window.addEventListener("pointermove", handlePointerMove);
   window.addEventListener("pointerup", handlePointerUp);
   window.addEventListener("pointercancel", handlePointerCancel);
+  window.addEventListener("mousemove", handleMouseMove);
+  window.addEventListener("mouseup", handleMouseUp);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("pointermove", handlePointerMove);
   window.removeEventListener("pointerup", handlePointerUp);
   window.removeEventListener("pointercancel", handlePointerCancel);
+  window.removeEventListener("mousemove", handleMouseMove);
+  window.removeEventListener("mouseup", handleMouseUp);
   stopSidebarResize();
   clearPointerSideEffects();
 });
@@ -363,9 +385,12 @@ onBeforeUnmount(() => {
     data-testid="workspace-shell"
     :data-collapsed="uiStore.workspaceSidebarCollapsed ? 'true' : 'false'"
     :class="[
-      'relative flex h-dvh shrink-0 flex-col border-r border-border bg-bg-subtle transition-[width] ease-[var(--ease-soft)]',
+      'relative h-dvh shrink-0 border-r border-border bg-bg-subtle transition-[width] ease-[var(--ease-soft)]',
+      uiStore.workspaceSidebarCollapsed
+        ? 'flex flex-col'
+        : 'grid [grid-template-rows:auto_minmax(0,1fr)]',
       resizingSidebar ? 'duration-0' : 'duration-160',
-      workspaceStore.state.dragState?.active ? 'workspace-drag-active' : ''
+      workspaceStore.state.dragState?.active ? 'cursor-default [&_*]:cursor-default' : ''
     ]"
     :style="{ width: `${shellWidth}px` }"
   >
@@ -414,7 +439,7 @@ onBeforeUnmount(() => {
       
       <div
         ref="workspacePaneRef"
-        class="flex min-h-0 flex-1 flex-col"
+        class="min-h-0 flex flex-col overflow-hidden"
         @contextmenu.capture="handleWorkspacePaneContextMenu"
       >
         <div
@@ -434,6 +459,7 @@ onBeforeUnmount(() => {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
+              @close-auto-focus="preventCreateMenuAutoFocus"
               class="z-50 min-w-[180px] rounded-[var(--radius-8)] border border-border bg-bg p-1 shadow-md"
             >
               <DropdownMenuItem
@@ -449,17 +475,15 @@ onBeforeUnmount(() => {
           </DropdownMenuRoot>
         </div>
 
-        <AppScrollArea
-          root-class="min-h-0 h-full"
-          viewport-class="px-2 pb-3"
-          content-class="flex min-h-full flex-col"
-        >
+        <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3 scrollbar-subtle">
           <div
             ref="workspaceSurfaceRef"
             data-testid="workspace-tree-surface"
             :class="[
-              'workspace-tree-surface flex min-h-full flex-col',
-              isRootDropTarget ? 'workspace-tree-drop-root' : ''
+              'flex min-h-full flex-col transition-[background-color,box-shadow] duration-120 ease-[var(--ease-soft)]',
+              isRootDropTarget
+                ? 'bg-[color-mix(in_srgb,var(--color-bg-active)_72%,var(--color-bg-subtle))] shadow-[inset_0_0_0_1px_var(--color-border-strong)]'
+                : ''
             ]"
           >
             <div
@@ -486,7 +510,7 @@ onBeforeUnmount(() => {
               v-else
               class="flex min-h-0 flex-1 flex-col"
             >
-              <div class="workspace-tree space-y-0.5">
+              <div class="workspace-tree shrink-0 space-y-0.5">
                 <WorkspaceTreeNode
                   v-for="node in rootChildren"
                   :key="node.path"
@@ -498,13 +522,15 @@ onBeforeUnmount(() => {
               <div
                 data-testid="workspace-blank-area"
                 :class="[
-                  'workspace-empty min-h-10 w-full flex-1 rounded-[var(--radius-6)] transition-[background-color,box-shadow] duration-120 ease-[var(--ease-soft)]',
-                  isRootDropTarget ? 'workspace-tree-drop-root' : ''
+                  'min-h-10 w-full flex-1 rounded-[var(--radius-6)] transition-[background-color,box-shadow] duration-120 ease-[var(--ease-soft)]',
+                  isRootDropTarget
+                    ? 'bg-[color-mix(in_srgb,var(--color-bg-active)_72%,var(--color-bg-subtle))] shadow-[inset_0_0_0_1px_var(--color-border-strong)]'
+                    : ''
                 ]"
               />
             </div>
           </div>
-        </AppScrollArea>
+        </div>
       </div>
     </template>
     
@@ -523,6 +549,7 @@ onBeforeUnmount(() => {
       <DropdownMenuContent
         align="start"
         :side-offset="4"
+        @close-auto-focus="preventCreateMenuAutoFocus"
         class="z-50 min-w-[180px] rounded-[var(--radius-8)] border border-border bg-bg p-1 shadow-md"
       >
         <DropdownMenuItem
@@ -574,7 +601,7 @@ onBeforeUnmount(() => {
       <div
         v-if="dragPreviewNode && workspaceStore.state.dragState?.active"
         data-testid="workspace-drag-preview"
-        class="workspace-drag-preview pointer-events-none fixed z-[90] flex h-8 max-w-[240px] items-center gap-2 rounded-[var(--radius-8)] border border-border bg-bg px-2.5 text-body text-text shadow-md"
+        class="pointer-events-none fixed z-[90] flex h-8 max-w-[240px] items-center gap-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border-strong)_78%,white)] bg-[color-mix(in_srgb,var(--color-bg)_96%,var(--color-bg-subtle))] px-2.5 text-body text-text opacity-92 shadow-[0_1px_2px_rgba(15,15,15,0.05),0_6px_16px_rgba(15,15,15,0.06)] [transform:translate3d(0,0,0)]"
         :style="{
           left: `${dragPreviewPosition.x}px`,
           top: `${dragPreviewPosition.y}px`
@@ -605,6 +632,7 @@ onBeforeUnmount(() => {
       :hit-area-width="WORKSPACE_HANDLE_HIT_AREA"
       :label="sidebarHandleLabel"
       :mode="uiStore.workspaceSidebarCollapsed ? 'toggle' : 'resize'"
+      position-mode="absolute"
       :style="sidebarHandleStyle"
       @click="toggleWorkspaceSidebarFromBoundary"
       @pointerdown.prevent="startSidebarResize"

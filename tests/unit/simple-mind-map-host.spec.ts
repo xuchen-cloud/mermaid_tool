@@ -16,8 +16,16 @@ const mindMapModuleMock = vi.hoisted(() => {
     eventHandlers: Map<string, Function[]>;
     execCommand: ReturnType<typeof vi.fn>;
     setFullData: ReturnType<typeof vi.fn>;
+    setTheme: ReturnType<typeof vi.fn>;
+    getTheme: ReturnType<typeof vi.fn>;
+    setThemeConfig: ReturnType<typeof vi.fn>;
+    getCustomThemeConfig: ReturnType<typeof vi.fn>;
+    setLayout: ReturnType<typeof vi.fn>;
+    getData: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     resize: ReturnType<typeof vi.fn>;
+    clearDraw: ReturnType<typeof vi.fn>;
+    render: ReturnType<typeof vi.fn>;
 
     constructor(options: Record<string, any>) {
       this.opt = options;
@@ -32,10 +40,48 @@ const mindMapModuleMock = vi.hoisted(() => {
         }
       };
       this.richText = null;
+      this.opt.theme = options.theme ?? "default";
+      this.opt.themeConfig = options.themeConfig ?? {};
+      this.opt.layout = options.layout ?? "mindMap";
+      this.opt.data = options.data;
       this.execCommand = vi.fn();
-      this.setFullData = vi.fn();
+      this.setFullData = vi.fn((nextData: Record<string, any>) => {
+        this.opt.data = nextData.root ?? nextData.data ?? this.opt.data;
+        this.opt.layout = nextData.layout ?? this.opt.layout;
+        this.opt.theme = nextData.theme?.template ?? this.opt.theme;
+        this.opt.themeConfig = nextData.theme?.config ?? this.opt.themeConfig;
+      });
+      this.setTheme = vi.fn((theme: string) => {
+        this.opt.theme = theme;
+      });
+      this.getTheme = vi.fn(() => this.opt.theme);
+      this.setThemeConfig = vi.fn((themeConfig: Record<string, any>) => {
+        this.opt.themeConfig = themeConfig;
+      });
+      this.getCustomThemeConfig = vi.fn(() => this.opt.themeConfig);
+      this.setLayout = vi.fn((layout: string) => {
+        this.opt.layout = layout;
+      });
+      this.getData = vi.fn((withConfig?: boolean) => {
+        if (!withConfig) {
+          return this.opt.data;
+        }
+
+        return {
+          root: this.opt.data,
+          layout: this.opt.layout,
+          theme: {
+            template: this.opt.theme,
+            config: this.opt.themeConfig
+          },
+          view: {}
+        };
+      });
+      this.execCommand = vi.fn();
       this.destroy = vi.fn();
       this.resize = vi.fn();
+      this.clearDraw = vi.fn();
+      this.render = vi.fn();
       state.instance = this;
     }
 
@@ -67,6 +113,10 @@ vi.mock("simple-mind-map/src/parse/markdown.js", () => ({ default: {} }));
 import { createSimpleMindMapHost } from "@/mindmap/simple-mind-map-host.js";
 
 describe("createSimpleMindMapHost", () => {
+  beforeEach(() => {
+    mindMapModuleMock.state.instance = null;
+  });
+
   it("submits text edit and inserts a sibling when Enter is pressed in the edit box", async () => {
     const mountNode = document.createElement("div");
     document.body.appendChild(mountNode);
@@ -105,6 +155,92 @@ describe("createSimpleMindMapHost", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(instance.renderer.textEdit.hideEditTextBox).toHaveBeenCalled();
     expect(instance.execCommand).toHaveBeenCalledWith("INSERT_NODE");
+
+    host.destroy();
+  });
+
+  it("builds inspector snapshots and updates theme/layout through host helpers", async () => {
+    const mountNode = document.createElement("div");
+    document.body.appendChild(mountNode);
+
+    const host = createSimpleMindMapHost({
+      mountNode,
+      resolveThemeDefaults() {
+        return {
+          template: "default",
+          config: {
+            backgroundColor: "#f6fbff",
+            lineColor: "#4f8ff7",
+            second: {
+              fillColor: "#ffffff",
+              color: "#1f3b67"
+            }
+          }
+        };
+      }
+    });
+
+    await host.openDocument({
+      filePath: "/ws/map.mindmap",
+      document: {
+        root: {
+          data: {
+            text: "Root"
+          },
+          children: [
+            {
+              data: {
+                text: "Branch"
+              },
+              children: []
+            }
+          ]
+        }
+      }
+    });
+
+    const instance = mindMapModuleMock.state.instance;
+    const rootNode = { isRoot: true, parent: null, nodeData: { children: [] }, getData: vi.fn(() => "Root") };
+    const secondNode = {
+      isRoot: false,
+      parent: rootNode,
+      nodeData: { children: [] },
+      getData: vi.fn((key: string) => (key === "text" ? "Branch" : true))
+    };
+
+    instance.renderer.activeNodeList = [secondNode];
+
+    expect(host.getSelectionScope()).toBe("second");
+    expect(host.getInspectorSnapshot()).toEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({
+          scope: "second",
+          titleKey: "mindmap.inspector.scope.second"
+        }),
+        theme: expect.objectContaining({
+          backgroundColor: "#f6fbff",
+          lineColor: "#4f8ff7",
+          second: expect.objectContaining({
+            fillColor: "#ffffff",
+            color: "#1f3b67"
+          })
+        })
+      })
+    );
+
+    expect(host.updateThemeSection("second", { fillColor: "#123456", borderWidth: 2 })).toBe(true);
+    expect(instance.setThemeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        second: expect.objectContaining({
+          fillColor: "#123456",
+          borderWidth: 2
+        })
+      })
+    );
+
+    expect(host.updateLayout("organizationStructure")).toBe(true);
+    expect(instance.setLayout).toHaveBeenCalledWith("organizationStructure");
+    expect(instance.setThemeConfig).toHaveBeenCalledTimes(1);
 
     host.destroy();
   });

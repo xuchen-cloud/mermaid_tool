@@ -19,4 +19,13 @@ describe("ui language", () => {
     expect(window.localStorage.getItem(storageKeys.uiLanguage)).toBe("zh-CN");
     expect(uiStore.t("settings.label")).toBe("设置");
   });
+
+  it("persists the last active settings section", () => {
+    const uiStore = useUiStore();
+
+    uiStore.setLastSettingsSection("ai-prompts");
+
+    expect(uiStore.lastSettingsSection).toBe("ai-prompts");
+    expect(window.localStorage.getItem(storageKeys.settingsSection)).toBe("ai-prompts");
+  });
 });

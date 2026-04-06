@@ -20,6 +20,7 @@ vi.mock("@/services/exportService", async () => {
 });
 
 import EditorPane from "@/features/editor/EditorPane.vue";
+import { useAiStore } from "@/stores/ai";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
@@ -40,8 +41,7 @@ function mountEditorPane(pinia: ReturnType<typeof createPinia>) {
           DrawioEditorSurface: true,
           MindmapEditorSurface: true,
           CodeMirrorEditor: true,
-          CanvasAiFloatingPanel: true,
-          MermaidAiInlinePanel: true
+          CanvasAiFloatingPanel: true
         }
       },
       attachTo: document.body
@@ -135,6 +135,97 @@ describe("EditorPane", () => {
       format: "png",
       title: "brainstorm.mindmap"
     });
+
+    wrapper.unmount();
+  });
+
+  it("removes Mermaid save and AI actions from the editor header", async () => {
+    const documentStore = useDocumentStore();
+
+    Object.assign(documentStore.snapshot, {
+      name: "diagram.mmd",
+      path: "/ws/diagram.mmd",
+      kind: "mermaid-file",
+      source: "flowchart TD\n  A-->B\n",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mountEditorPane(pinia);
+
+    await flushPromises();
+
+    const buttonLabels = wrapper.findAll("button").map((button) => button.attributes("aria-label") ?? button.text());
+
+    expect(buttonLabels).toContain("Copy source");
+    expect(buttonLabels).not.toContain("Save");
+    expect(buttonLabels).not.toContain("AI+");
+
+    wrapper.unmount();
+  });
+
+  it("hides draw.io and mindmap AI buttons when AI is disabled", async () => {
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+
+    aiStore.settings = {
+      ...aiStore.settings,
+      enabled: false,
+      baseUrl: "https://example.test/v1",
+      model: "mock-model"
+    };
+
+    Object.assign(documentStore.snapshot, {
+      name: "architecture.drawio",
+      path: "/ws/architecture.drawio",
+      kind: "drawio-file",
+      source: "<mxfile/>",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mountEditorPane(pinia);
+
+    await flushPromises();
+
+    const buttonLabels = wrapper.findAll("button").map((button) => button.attributes("aria-label") ?? button.text());
+    expect(buttonLabels).not.toContain("AI+");
+
+    wrapper.unmount();
+  });
+
+  it("routes draw.io menu and insert actions through the outer editor header", async () => {
+    const documentStore = useDocumentStore();
+    const editorStore = useEditorStore();
+
+    editorStore.drawioHost = {
+      openMenu: vi.fn(),
+      openInsertMenu: vi.fn()
+    };
+    Object.assign(documentStore.snapshot, {
+      name: "architecture.drawio",
+      path: "/ws/architecture.drawio",
+      kind: "drawio-file",
+      source: "<mxfile/>",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mountEditorPane(pinia);
+
+    await flushPromises();
+
+    const menuButton = wrapper.find('button[aria-label="Open draw.io menu"]');
+    const insertButton = wrapper.find('button[aria-label="Insert in draw.io"]');
+
+    expect(menuButton.exists()).toBe(true);
+    expect(insertButton.exists()).toBe(true);
+
+    await menuButton.trigger("click");
+    await insertButton.trigger("click");
+
+    expect(editorStore.drawioHost.openMenu).toHaveBeenCalledTimes(1);
+    expect(editorStore.drawioHost.openInsertMenu).toHaveBeenCalledTimes(1);
 
     wrapper.unmount();
   });

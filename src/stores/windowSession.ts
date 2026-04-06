@@ -217,10 +217,10 @@ export const useWindowSessionStore = defineStore("windowSession", () => {
     const documentStore = useDocumentStore();
     const workspaceStore = useWorkspaceStore();
     const titleBase = mode.value === "workspace"
-      ? workspaceStore.state.rootNode?.name || documentStore.snapshot.name || "Mermaid Tool"
-      : documentStore.snapshot.name || "Mermaid Tool";
+      ? workspaceStore.state.rootNode?.name || documentStore.snapshot.name || "FlowDesk"
+      : documentStore.snapshot.name || "FlowDesk";
 
-    await getCurrentWindow().setTitle(`${titleBase} - Mermaid Tool`);
+    await getCurrentWindow().setTitle(`${titleBase} - FlowDesk`);
   }
 
   return {

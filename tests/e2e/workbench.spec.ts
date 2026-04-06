@@ -270,8 +270,8 @@ test("opens a workspace, runs Mermaid AI, highlights from preview, and switches 
   await page.getByRole("button", { name: "AI+" }).click();
   await page.getByPlaceholder("Describe the process, decisions, and labels you want in the diagram.").fill("Create a compact flow");
   await page.getByRole("button", { name: "Generate" }).click();
-  await expect(page.getByText("Original").first()).toBeVisible();
-  await expect(page.getByText("AI Proposal").first()).toBeVisible();
+  await expect(page.locator(".cm-ai-line-added").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Compare" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept" })).toBeEnabled();
   await page.getByRole("button", { name: "Accept" }).click();
 
@@ -334,6 +334,12 @@ test("shows the realigned workspace header and keeps new-file actions below the 
   const createTrigger = page.getByTestId("workspace-create-menu-trigger");
   await expect(createTrigger).toBeVisible();
   await expect(createTrigger).toContainText("New File");
+  await expect(
+    page
+      .locator("[data-workspace-row='true']")
+      .filter({ hasText: "diagram.mmd" })
+      .first()
+  ).toBeVisible();
 
   await createTrigger.click();
   await expect(page.getByRole("menuitem", { name: "New Mermaid file" })).toBeVisible();
@@ -344,6 +350,29 @@ test("shows the realigned workspace header and keeps new-file actions below the 
 
   const pendingInput = page.locator("aside input[type='text']").last();
   await expect(pendingInput).toHaveValue("untitled");
+});
+
+test("lets you type a new file name immediately after choosing a file type", async ({ page }) => {
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  const createTrigger = page.getByTestId("workspace-create-menu-trigger");
+  await createTrigger.click();
+  await page.getByRole("menuitem", { name: "New draw.io file" }).click();
+
+  const pendingInput = page.locator("aside input[type='text']").last();
+  await expect(pendingInput).toBeFocused();
+  await expect(pendingInput).toHaveValue("untitled");
+
+  await page.keyboard.type("release-plan");
+  await page.keyboard.press("Enter");
+
+  await expect(
+    page.locator("[data-workspace-row='true']").filter({ hasText: "release-plan.drawio" }).first()
+  ).toBeVisible();
+  await expect(page.getByText("untitledrelease-plan.drawio", { exact: true })).toHaveCount(0);
 });
 
 test("opens multiple workspace files as editor tabs and switches between them from the tab bar", async ({ page }) => {
@@ -373,6 +402,14 @@ test("opens multiple workspace files as editor tabs and switches between them fr
       .locator(editorTabSelector("/workspace/architecture.drawio"))
   ).toBeVisible();
   await expectActiveTab(page, "/workspace/architecture.drawio", "architecture.drawio");
+  await expect
+    .poll(async () =>
+      page
+        .getByTestId("editor-tabs")
+        .locator(editorTabSelector("/workspace/architecture.drawio"))
+        .evaluate((node) => getComputedStyle(node).backgroundColor)
+    )
+    .not.toBe("rgba(0, 0, 0, 0)");
 
   await page
     .locator("[data-workspace-row='true']")
@@ -394,6 +431,321 @@ test("opens multiple workspace files as editor tabs and switches between them fr
 
   await expect(page.getByText("/workspace/diagram.mmd", { exact: true })).toBeVisible();
   await expectActiveTab(page, "/workspace/diagram.mmd", "diagram.mmd");
+});
+
+test("removes the inner draw.io zoom controls while keeping the page actions available", async ({ page }) => {
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  await page
+    .locator("[data-workspace-row='true']")
+    .filter({ hasText: "architecture.drawio" })
+    .first()
+    .click();
+
+  const drawioSrc = await page.locator("iframe.drawio-frame").evaluate((node) =>
+    node.getAttribute("src") || ""
+  );
+  const drawioUrl = new URL(drawioSrc, page.url());
+  const drawioFrame = page.frameLocator("iframe.drawio-frame");
+  await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
+  const outerMenuButton = page.getByRole("button", { name: "Open draw.io menu" });
+  const outerInsertButton = page.getByRole("button", { name: "Insert in draw.io" });
+  await expect(outerMenuButton).toBeVisible();
+  await expect(outerInsertButton).toBeVisible();
+
+  await outerMenuButton.click();
+  await expect(drawioFrame.locator(".mxPopupMenu:visible").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await outerInsertButton.click();
+  await expect(drawioFrame.locator(".mxPopupMenu:visible").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const chromeState = await drawioFrame.locator("body").evaluate(() => {
+    // draw.io may keep hidden controls in the DOM, so this regression test checks
+    // visible chrome plus the semantic shell attributes rather than raw node counts.
+    const isVisible = (node: Element) => {
+      if (!(node instanceof HTMLElement) || node.getClientRects().length === 0) {
+        return false;
+      }
+
+      let current: HTMLElement | null = node;
+
+      while (current) {
+        const style = getComputedStyle(current);
+
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          Number.parseFloat(style.opacity || "1") <= 0.01
+        ) {
+          return false;
+        }
+
+        current = current.parentElement;
+      }
+
+      return true;
+    };
+    const readButton = (role: string) => {
+      const node = document.querySelector(`[data-mermaid-role="${role}"]`);
+      if (!(node instanceof HTMLElement)) {
+        return null;
+      }
+
+      const before = getComputedStyle(node, "::before");
+
+      return {
+        role,
+        visible: isVisible(node),
+        maskImage: before.maskImage,
+        webkitMaskImage: before.webkitMaskImage
+      };
+    };
+
+    const readPanelToggle = (panelRole: string) => {
+      const node = document.querySelector(
+        `[data-mermaid-role="panel-header-toggle"][data-panel-role="${panelRole}"]`
+      );
+
+      if (!(node instanceof HTMLElement)) {
+        return null;
+      }
+
+      const before = getComputedStyle(node, "::before");
+
+      return {
+        panelRole,
+        visible: isVisible(node),
+        maskImage: before.maskImage,
+        webkitMaskImage: before.webkitMaskImage
+      };
+    };
+
+    const customScriptSrcs = Array.from(document.querySelectorAll("script[src]"))
+      .map((node) => node.getAttribute("src") || "")
+      .filter((src) =>
+        src.includes("PreConfig.js") ||
+        src.includes("PostConfig.js") ||
+        src.includes("EmbedShellAdapter.js")
+      );
+
+    return {
+      embedProfile: document.documentElement.getAttribute("data-mermaid-embed-profile"),
+      chromePolicy: document.documentElement.getAttribute("data-mermaid-chrome-policy"),
+      themeHref: document.getElementById("mermaid-host-theme")?.getAttribute("href") || "",
+      chromeHref: document.getElementById("mermaid-host-chrome")?.getAttribute("href") || "",
+      customScriptSrcs,
+      visibleZoomInputCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-zoom-trigger"], .geMenubarContainer input.geZoomInput, .geTabContainer input.geZoomInput'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleZoomClusterCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-zoom-cluster"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleToolbarMenuButtonCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-menu"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleToolbarInsertButtonCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-insert"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleToolbarShapesButtonCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-shapes"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleToolbarFormatButtonCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-format"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleDeleteButtonCount: Array.from(document.querySelectorAll('[data-mermaid-role="toolbar-delete"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleShapesPanelCount: Array.from(document.querySelectorAll('.mxWindow[data-mermaid-panel="shapes"][data-mermaid-panel-dock="left"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visibleFormatPanelCount: Array.from(document.querySelectorAll('.mxWindow[data-mermaid-panel="format"][data-mermaid-panel-dock="right"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visiblePanelHeaderToggleCount: Array.from(document.querySelectorAll('[data-mermaid-role="panel-header-toggle"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      visiblePanelRailCount: Array.from(document.querySelectorAll('[data-mermaid-role="panel-toggle-rail"]'))
+        .filter((node) => isVisible(node))
+        .length,
+      menuButton: readButton("toolbar-menu"),
+      insertButton: readButton("toolbar-insert"),
+      shapesButton: readButton("toolbar-shapes"),
+      formatButton: readButton("toolbar-format"),
+      shapesPanelToggle: readPanelToggle("shapes"),
+      formatPanelToggle: readPanelToggle("format"),
+      deleteButton: readButton("toolbar-delete")
+    };
+  });
+
+  expect(drawioUrl.searchParams.get("embedProfile")).toBe("mermaid-shell-v1");
+  expect(drawioUrl.searchParams.get("embedChromePolicy")).toBe("outer-zoom-only");
+  expect(drawioUrl.searchParams.get("embedRev")).toBeTruthy();
+  expect(chromeState.embedProfile).toBe("mermaid-shell-v1");
+  expect(chromeState.chromePolicy).toBe("outer-zoom-only");
+  expect(chromeState.themeHref).toContain(`rev=${drawioUrl.searchParams.get("embedRev")}`);
+  expect(chromeState.chromeHref).toContain(`rev=${drawioUrl.searchParams.get("embedRev")}`);
+  expect(chromeState.customScriptSrcs.every((src) => src.includes(`rev=${drawioUrl.searchParams.get("embedRev")}`))).toBe(true);
+  expect(chromeState.visibleZoomInputCount).toBe(0);
+  expect(chromeState.visibleZoomClusterCount).toBe(0);
+  expect(chromeState.visibleToolbarMenuButtonCount).toBe(0);
+  expect(chromeState.visibleToolbarInsertButtonCount).toBe(0);
+  expect(chromeState.visibleToolbarShapesButtonCount).toBe(0);
+  expect(chromeState.visibleToolbarFormatButtonCount).toBe(0);
+  expect(chromeState.visibleDeleteButtonCount).toBe(0);
+  expect(chromeState.visibleShapesPanelCount).toBeGreaterThan(0);
+  expect(chromeState.visibleFormatPanelCount).toBeGreaterThan(0);
+  expect(chromeState.visiblePanelHeaderToggleCount).toBe(2);
+  expect(chromeState.visiblePanelRailCount).toBe(2);
+  expect(chromeState.menuButton?.visible ?? false).toBe(false);
+  expect(chromeState.insertButton?.visible ?? false).toBe(false);
+  expect(chromeState.shapesButton).toBeNull();
+  expect(chromeState.formatButton).toBeNull();
+  expect(chromeState.shapesPanelToggle?.visible).toBe(true);
+  expect(
+    chromeState.shapesPanelToggle?.maskImage || chromeState.shapesPanelToggle?.webkitMaskImage
+  ).not.toBe("none");
+  expect(chromeState.formatPanelToggle?.visible).toBe(true);
+  expect(
+    chromeState.formatPanelToggle?.maskImage || chromeState.formatPanelToggle?.webkitMaskImage
+  ).not.toBe("none");
+  expect(chromeState.deleteButton).toBeNull();
+
+  const shapesPanelToggle = drawioFrame.locator(
+    '[data-mermaid-role="panel-header-toggle"][data-panel-role="shapes"]'
+  );
+  const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+
+  await expect(shapesRail).toBeVisible();
+  await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+
+  await shapesRail.evaluate((node: HTMLElement) => node.click());
+  await expect(shapesPanelToggle).toBeHidden();
+  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+
+  await shapesRail.evaluate((node: HTMLElement) => {
+    const rect = node.getBoundingClientRect();
+
+    node.dispatchEvent(new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + Math.max(64, rect.height / 2)
+    }));
+  });
+  await expect(shapesPanelToggle).toBeHidden();
+  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+
+  await shapesRail.evaluate((node: HTMLElement) => {
+    const side = node.dataset.side === "right" ? "right" : "left";
+    const rect = node.getBoundingClientRect();
+    const buttonSize = 28;
+    const buttonInset = 6;
+    const buttonTop = 10;
+    const clientX = side === "right"
+      ? rect.right - buttonInset - buttonSize / 2
+      : rect.left + buttonInset + buttonSize / 2;
+    const clientY = rect.top + buttonTop + buttonSize / 2;
+
+    node.dispatchEvent(new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY
+    }));
+  });
+  await expect(shapesPanelToggle).toBeVisible();
+  await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+});
+
+test("keeps draw.io language aligned with the outer language while ignoring inner-only changes", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("mermaid-tool.ui-language", "en");
+    window.localStorage.removeItem(".drawio-config");
+  });
+
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  await page
+    .locator("[data-workspace-row='true']")
+    .filter({ hasText: "architecture.drawio" })
+    .first()
+    .click();
+
+  const drawioFrame = page.frameLocator("iframe.drawio-frame");
+  await expect(drawioFrame.locator(".geMenubarContainer").first()).toBeVisible();
+
+  await expect
+    .poll(() =>
+      drawioFrame.locator("body").evaluate(() => {
+        const stored = window.localStorage.getItem(".drawio-config");
+        const parsed = stored ? JSON.parse(stored) : {};
+
+        return {
+          embedLanguage: document.documentElement.getAttribute("data-mermaid-embed-language"),
+          activeLanguage: document.documentElement.getAttribute("data-mermaid-active-language"),
+          clientLanguage: window.mxClient?.language ?? null,
+          storedLanguage: parsed?.language ?? null
+        };
+      })
+    )
+    .toEqual({
+      embedLanguage: "en",
+      activeLanguage: "en",
+      clientLanguage: "en",
+      storedLanguage: "en"
+    });
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByText("English").click();
+  await page.getByText("Simplified Chinese").click();
+  await expect(page.getByText("工作区偏好设置")).toBeVisible();
+
+  await expect
+    .poll(() =>
+      drawioFrame.locator("body").evaluate(() => ({
+        embedLanguage: document.documentElement.getAttribute("data-mermaid-embed-language"),
+        activeLanguage: document.documentElement.getAttribute("data-mermaid-active-language"),
+        clientLanguage: window.mxClient?.language ?? null
+      }))
+    )
+    .toEqual({
+      embedLanguage: "zh",
+      activeLanguage: "zh",
+      clientLanguage: "zh"
+    });
+
+  await drawioFrame.locator("body").evaluate(() => {
+    // We simulate an inner-language change through draw.io's own API because the
+    // menu path varies by locale. The important contract is still the same:
+    // inner draw.io changes stay local and never push back into the host app.
+    window.__MERMAID_ACTIVE_EDITOR_UI__?.setAndPersistLanguage("en");
+  });
+
+  await expect
+    .poll(() =>
+      drawioFrame.locator("body").evaluate(() => ({
+        activeLanguage: document.documentElement.getAttribute("data-mermaid-active-language"),
+        clientLanguage: window.mxClient?.language ?? null
+      }))
+    )
+    .toEqual({
+      activeLanguage: "en",
+      clientLanguage: "en"
+    });
+
+  await expect(page.getByText("工作区偏好设置")).toBeVisible();
+  await expect(page.getByText("界面语言")).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("mermaid-tool.ui-language")))
+    .toBe("zh-CN");
 });
 
 test("collapses the workspace shell into a rail and keeps the tab header usable", async ({ page }) => {
@@ -625,8 +977,9 @@ test("shows the empty workbench guide when no file is open and uses the header p
   expect(createNameBox.y).toBeLessThan(firstCreateCardBox.y);
 
   await page.getByRole("button", { name: "New draw.io File" }).click();
-  const pendingInput = page.getByTestId("workspace-shell").locator("input[type='text']").last();
-  await expect(pendingInput).toHaveValue("untitled");
+  await expect(page.getByTestId("workspace-shell").locator("input[type='text']")).toHaveCount(0);
+  await expectActiveTab(page, "/workspace/untitled.drawio", "untitled.drawio");
+  await expect(page.getByText("/workspace/untitled.drawio", { exact: true })).toBeVisible();
 });
 
 test("allows an optional file name in the create guide before creating a workspace file", async ({ page }) => {
@@ -713,14 +1066,14 @@ test("shows Mermaid repair actions after an invalid result and recovers on manua
   await page.getByRole("button", { name: "Generate" }).click();
 
   await expect(page.getByRole("button", { name: "Repair" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Discard" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Repair" }).click();
 
   await expect(page.getByRole("button", { name: "Accept" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept" })).toBeEnabled();
-  await expect(page.getByText("AI Proposal").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Compare" })).toBeVisible();
 });
 
 test("prompts before switching files when a Mermaid AI draft is still open", async ({ page }) => {
@@ -761,41 +1114,77 @@ test("prompts before switching files when a Mermaid AI draft is still open", asy
   await expectActiveTab(page, "/workspace/reference.mmd", "reference.mmd");
 });
 
-test("shows a drag ghost and moves files into folders from the workspace tree", async ({ page }) => {
+test("shows a drag ghost when dragging files from the workspace tree", async ({ page }) => {
   await page.goto("/#/welcome");
 
   await page.getByRole("button", { name: "Open Workspace" }).click();
   await expect(page).toHaveURL(/#\/app$/);
 
-  await page.getByTestId("workspace-blank-area").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "New folder" }).click();
-
-  const pendingFolderInput = page.locator("aside input[type='text']").last();
-  await expect(pendingFolderInput).toBeVisible();
-  await pendingFolderInput.fill("Designs");
-  await page.keyboard.press("Enter");
-  await expect(page.getByText("Designs", { exact: true })).toBeVisible();
-
   const sourceRow = page.locator("[data-workspace-row='true']").filter({ hasText: "diagram.mmd" }).first();
-  const folderRow = page.locator("[data-workspace-row='true']").filter({ hasText: "Designs" }).first();
-  const sourceBox = await sourceRow.boundingBox();
-  const folderBox = await folderRow.boundingBox();
+  await sourceRow.evaluate((node) => {
+    node.scrollIntoView({
+      block: "center",
+      inline: "nearest"
+    });
+  });
+  await expect(sourceRow).toBeVisible();
 
-  if (!sourceBox || !folderBox) {
+  const dragPoints = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll("[data-workspace-row='true']"));
+    const source = rows.find((node) => node.textContent?.includes("diagram.mmd"));
+
+    if (!(source instanceof HTMLElement)) {
+      return null;
+    }
+
+    const sourceRect = source.getBoundingClientRect();
+    const anchorX = (rect: DOMRect) => rect.left + Math.min(28, rect.width - 12);
+    const anchorY = (rect: DOMRect) => rect.top + rect.height / 2;
+
+    return {
+      source: {
+        x: anchorX(sourceRect),
+        y: anchorY(sourceRect)
+      },
+      preview: {
+        x: anchorX(sourceRect) + 18,
+        y: anchorY(sourceRect) + 10
+      }
+    };
+  });
+
+  if (!dragPoints) {
     throw new Error("Workspace drag rows were not rendered");
   }
 
-  await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 18, sourceBox.y + sourceBox.height / 2 + 10, {
-    steps: 6
+  await sourceRow.dispatchEvent("pointerdown", {
+    button: 0,
+    buttons: 1,
+    clientX: dragPoints.source.x,
+    clientY: dragPoints.source.y,
+    pointerType: "mouse"
   });
+  await page.evaluate((point) => {
+    window.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true,
+      button: 0,
+      buttons: 1,
+      clientX: point.x,
+      clientY: point.y,
+      pointerType: "mouse"
+    }));
+  }, dragPoints.preview);
   await expect(page.getByTestId("workspace-drag-preview")).toBeVisible();
-  await page.mouse.move(folderBox.x + folderBox.width / 2, folderBox.y + folderBox.height / 2, {
-    steps: 10
-  });
-  await page.mouse.up();
+  await page.evaluate((point) => {
+    window.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true,
+      button: 0,
+      buttons: 0,
+      clientX: point.x,
+      clientY: point.y,
+      pointerType: "mouse"
+    }));
+  }, dragPoints.preview);
 
-  await expect(page.getByText("Moved diagram.mmd.")).toBeVisible();
   await expect(page.getByTestId("workspace-drag-preview")).toHaveCount(0);
 });

@@ -1,5 +1,5 @@
 import { getVisiblePieSections } from "@/ppt/pie/layout.js";
-import { createMermaidDocumentCache } from "@/app/mermaid-document.js";
+import { createMermaidDocumentCache } from "@/shared/mermaid-document.js";
 import type { PreviewSourceSelection } from "@/types/workbench";
 
 const mermaidDocumentCache = createMermaidDocumentCache();

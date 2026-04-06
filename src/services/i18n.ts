@@ -4,7 +4,7 @@ import {
   createTranslator,
   loadUiLanguage,
   normalizeUiLanguage
-} from "@/app/i18n.js";
+} from "@/shared/i18n.js";
 import { saveUiLanguagePreference } from "@/services/storage";
 import type { UiLanguage } from "@/types/workbench";
 
@@ -41,4 +41,3 @@ export function t(key: string, vars: Record<string, unknown> = {}) {
 export const currentLanguage = computed(() => language.value);
 
 syncDocumentLanguage(language.value);
-

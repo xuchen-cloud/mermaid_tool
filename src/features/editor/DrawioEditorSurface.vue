@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { createDrawioHost } from "@/drawio/drawio-host.js";
 import { DRAWIO_RAIL_HIT_AREA, resolveDrawioLeftSafeInset } from "@/drawio/layout";
 import { useAppStore } from "@/stores/app";
+import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { useUiStore } from "@/stores/ui";
@@ -11,6 +12,7 @@ import { useWindowSessionStore } from "@/stores/windowSession";
 
 const hostRef = ref<HTMLElement | null>(null);
 const appStore = useAppStore();
+const aiStore = useAiStore();
 const documentStore = useDocumentStore();
 const editorStore = useEditorStore();
 const uiStore = useUiStore();
@@ -23,6 +25,12 @@ let lastSyncedSource = "";
 let lastOpenedPath = "";
 let pendingXmlForSave: string | null = null;
 let flushOnFocusExitPromise: Promise<void> | null = null;
+
+function isAiOverlayTarget(target: EventTarget | null) {
+  return target instanceof Element && Boolean(
+    target.closest("[data-ai-contextual-panel='true'], [data-ai-trigger='true']")
+  );
+}
 
 function resolveDrawioLayoutInsets() {
   return {
@@ -81,6 +89,13 @@ async function flushAndSaveDrawioDocument() {
   }
 
   flushOnFocusExitPromise = (async () => {
+    if (aiStore.activeAiKind === "drawio" && aiStore.drawioSession.open && !aiStore.drawioSession.panelCollapsed) {
+      const collapsed = await aiStore.collapseActiveContextualAiPanel();
+      if (collapsed === false) {
+        return;
+      }
+    }
+
     await drawioHost?.flush?.();
     const nextXml = pendingXmlForSave;
 
@@ -101,6 +116,10 @@ async function flushAndSaveDrawioDocument() {
 
 function saveOnFocusExit(nextTarget: EventTarget | null) {
   if (!hostRef.value) {
+    return;
+  }
+
+  if (isAiOverlayTarget(nextTarget)) {
     return;
   }
 
@@ -135,6 +154,7 @@ function mountDrawioHost() {
 
   drawioHost = createDrawioHost({
     mountNode: hostRef.value,
+    language: uiStore.language,
     onSave({ xml }: { xml: string }) {
       pendingXmlForSave = String(xml ?? "");
     },
@@ -212,6 +232,13 @@ watch(
   () => [uiStore.workspaceSidebarCollapsed, windowSessionStore.mode],
   () => {
     syncDrawioLayoutInsets();
+  }
+);
+
+watch(
+  () => uiStore.language,
+  (nextLanguage) => {
+    drawioHost?.setLanguage(nextLanguage);
   }
 );
 </script>

@@ -10,7 +10,7 @@ use tauri::State;
 
 use crate::{WindowRoutingState, WindowWorkspaceContext};
 
-const DEFAULT_MERMAID_FILE_CONTENT: &str = "flowchart TD\n";
+const DEFAULT_MERMAID_FILE_CONTENT: &str = "";
 const DEFAULT_DRAWIO_FILE_CONTENT: &str = include_str!("../../assets/blank.drawio");
 const DEFAULT_MINDMAP_FILE_CONTENT: &str = include_str!("../../assets/blank.mindmap");
 const SKIPPED_WORKSPACE_DIRECTORY_NAMES: &[&str] = &[
@@ -1098,7 +1098,7 @@ mod tests {
         assert!(result.path.ends_with("untitled.mmd"));
         assert_eq!(result.file_type.as_deref(), Some("mermaid"));
         let text = fs::read_to_string(&result.path).unwrap();
-        assert_eq!(text, "flowchart TD\n");
+        assert_eq!(text, "");
 
         fs::remove_dir_all(root).unwrap();
     }

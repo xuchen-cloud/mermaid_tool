@@ -101,6 +101,19 @@ runTest("buildAiRequestPayload preserves merge context for repair pass", () => {
   assert.equal(payload.validationError, "Parse error");
 });
 
+runTest("buildAiRequestPayload forwards normalized input source ids", () => {
+  const payload = buildAiRequestPayload({
+    prompt: "",
+    mode: "new",
+    currentCode: "",
+    previousCode: "",
+    validationError: "",
+    inputSourceIds: ["source-1", " source-2 ", "source-1", ""]
+  });
+
+  assert.deepEqual(payload.inputSourceIds, ["source-1", "source-2"]);
+});
+
 runTest("buildAiDrawioRequestPayload preserves merge context for repair pass", () => {
   const payload = buildAiDrawioRequestPayload({
     prompt: "Add an approval swimlane",
@@ -116,6 +129,19 @@ runTest("buildAiDrawioRequestPayload preserves merge context for repair pass", (
   assert.equal(payload.validationError, "Invalid mxfile");
 });
 
+runTest("buildAiDrawioRequestPayload forwards normalized input source ids", () => {
+  const payload = buildAiDrawioRequestPayload({
+    prompt: "",
+    mode: "new",
+    currentXml: "",
+    previousXml: "",
+    validationError: "",
+    inputSourceIds: ["drawio-source", " drawio-source-2 "]
+  });
+
+  assert.deepEqual(payload.inputSourceIds, ["drawio-source", "drawio-source-2"]);
+});
+
 runTest("buildAiMindmapRequestPayload preserves merge context for repair pass", () => {
   const payload = buildAiMindmapRequestPayload({
     prompt: "Add a launch timeline branch",
@@ -129,6 +155,19 @@ runTest("buildAiMindmapRequestPayload preserves merge context for repair pass", 
   assert.equal(payload.currentMarkdown, "# Launch\n- Planning");
   assert.equal(payload.previousMarkdown, "# Launch\n- Planning\n-");
   assert.equal(payload.validationError, "Mindmap Markdown is empty.");
+});
+
+runTest("buildAiMindmapRequestPayload forwards normalized input source ids", () => {
+  const payload = buildAiMindmapRequestPayload({
+    prompt: "",
+    mode: "new",
+    currentMarkdown: "",
+    previousMarkdown: "",
+    validationError: "",
+    inputSourceIds: ["mindmap-source", "mindmap-source", " mindmap-source-2 "]
+  });
+
+  assert.deepEqual(payload.inputSourceIds, ["mindmap-source", "mindmap-source-2"]);
 });
 
 runTest("buildLineDiffSummary isolates changed lines", () => {

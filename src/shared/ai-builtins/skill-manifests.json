@@ -1,0 +1,225 @@
+{
+  "skills": [
+    {
+      "schemaVersion": 1,
+      "id": "architecture-block-diagram",
+      "tool": "drawio",
+      "title": "Architecture Block Diagram",
+      "version": "1.0.0",
+      "description": "Compose structured block diagrams for system, model, and pipeline architectures with grouped regions and repeated stacks.",
+      "enabled": true,
+      "match": {
+        "keywords": ["architecture", "block diagram", "system design", "pipeline", "transformer", "encoder", "decoder", "attention", "neural network", "model architecture", "stack"],
+        "intents": ["architecture", "topology"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 82
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as a structured architecture block diagram when it describes subsystems, layered stacks, mirrored regions, or model components.",
+          "Use grouped containers or swimlanes for major regions such as encoder and decoder, and use a nearby repetition marker like Nx when the request implies repeated layers.",
+          "Differentiate the primary flow from skip, cross, or feedback connections with routing and lighter secondary edges instead of flattening every connection into a single chain."
+        ],
+        "repair": [
+          "For architecture diagram repair, preserve the high-level grouping and repeated-stack cues while fixing invalid XML or style issues.",
+          "If multiline labels are needed, ensure the affected cells use draw.io-compatible HTML labels instead of leaving literal <br> text visible."
+        ]
+      },
+      "libraryRefs": ["flowchart"],
+      "protocolRules": [
+        "Prefer grouped containers, repeated-stack markers, and readable routing over a flat row of unrelated boxes.",
+        "Do not leave literal HTML break tags visible inside labels."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Draw a transformer architecture with encoder and decoder stacks, repeated layers, cross-attention, embeddings, and output probabilities."
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "aws-architecture",
+      "tool": "drawio",
+      "title": "AWS Architecture",
+      "version": "1.0.0",
+      "description": "Compose AWS deployment and service topology diagrams with registered aws4 syntax.",
+      "enabled": true,
+      "match": {
+        "keywords": ["aws", "amazon web services", "ec2", "lambda", "s3", "rds", "alb", "elb", "vpc", "cloudfront", "api gateway"],
+        "intents": ["architecture", "cloud"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 90
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as an AWS architecture diagram when the prompt clearly asks for AWS services or topology.",
+          "Use registered aws4 icons only when the exact icon is known; otherwise keep the diagram readable with labeled containers and standard shapes."
+        ],
+        "repair": [
+          "For AWS repair, preserve the layout and replace illegal aws4 tokens with registered values or standard labeled containers."
+        ]
+      },
+      "libraryRefs": ["aws4"],
+      "protocolRules": [
+        "Do not guess `resIcon=mxgraph.aws4.*` values.",
+        "Prefer visible labels even when using icons."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Draw an AWS three-tier web application with CloudFront, ALB, EC2, Lambda, RDS, and S3."
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "gcp-architecture",
+      "tool": "drawio",
+      "title": "GCP Architecture",
+      "version": "1.0.0",
+      "description": "Compose Google Cloud diagrams with registered gcp2 syntax and safe fallbacks.",
+      "enabled": true,
+      "match": {
+        "keywords": ["gcp", "google cloud", "google cloud platform", "gke", "bigquery", "pubsub", "cloud storage", "cloud sql"],
+        "intents": ["architecture", "cloud"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 88
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as a GCP architecture diagram when Google Cloud products or topology are mentioned.",
+          "Only use registered gcp2 shapes and keep a clean readable layout."
+        ],
+        "repair": [
+          "For GCP repair, swap invalid gcp2 shape names to registered ones or downgrade to standard labeled nodes."
+        ]
+      },
+      "libraryRefs": ["gcp2"],
+      "protocolRules": [
+        "Do not invent `shape=mxgraph.gcp2.*` values."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Create a GCP analytics pipeline with Compute Engine, BigQuery, Cloud Storage, and users."
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "azure-architecture",
+      "tool": "drawio",
+      "title": "Azure Architecture",
+      "version": "1.0.0",
+      "description": "Compose Azure architecture diagrams with safe azure2 image paths.",
+      "enabled": true,
+      "match": {
+        "keywords": ["azure", "microsoft azure", "app service", "front door", "aks", "virtual machine", "storage account", "managed identity"],
+        "intents": ["architecture", "cloud"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 88
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as an Azure architecture diagram when Azure services or topology are clearly mentioned.",
+          "Use only registered azure2 image paths and keep fallback labels visible."
+        ],
+        "repair": [
+          "For Azure repair, never guess image paths. Replace them with a registered path or a standard shape with the same label."
+        ]
+      },
+      "libraryRefs": ["azure2"],
+      "protocolRules": [
+        "Do not invent `image=img/lib/azure2/...` paths."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Create an Azure web app architecture with Front Door, App Services, Managed Identities, and storage."
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "kubernetes-topology",
+      "tool": "drawio",
+      "title": "Kubernetes Topology",
+      "version": "1.0.0",
+      "description": "Compose Kubernetes cluster and workload diagrams with registered icon/prIcon pairs.",
+      "enabled": true,
+      "match": {
+        "keywords": ["kubernetes", "k8s", "cluster", "namespace", "pod", "service", "deployment", "ingress", "node", "pvc", "pv"],
+        "intents": ["topology", "architecture", "cloud"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 86
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as a Kubernetes topology when cluster resources are the primary subject.",
+          "Only use registered kubernetes `prIcon` values and favor clear namespace/container grouping."
+        ],
+        "repair": [
+          "For Kubernetes repair, replace illegal `prIcon` values with registered ones or downgrade to safe labeled containers."
+        ]
+      },
+      "libraryRefs": ["kubernetes"],
+      "protocolRules": [
+        "Do not invent Kubernetes `prIcon` values."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Draw a Kubernetes cluster with ingress, services, deployments, pods, PVCs, and nodes."
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "bpmn-process",
+      "tool": "drawio",
+      "title": "BPMN Process",
+      "version": "1.0.0",
+      "description": "Compose BPMN-flavored business process diagrams with registered markers and safe downgrade rules.",
+      "enabled": true,
+      "match": {
+        "keywords": ["bpmn", "business process", "approval flow", "workflow", "swimlane", "gateway", "event", "task"],
+        "intents": ["process", "workflow"],
+        "mode": ["new", "modify"],
+        "inputSources": ["text", "url", "pdf", "image"],
+        "priority": 84
+      },
+      "promptFragments": {
+        "generate": [
+          "Treat the request as a BPMN process when gateways, events, tasks, and lanes are central to the task.",
+          "Use only registered BPMN markers. If the exact notation is uncertain, prefer a safe process diagram over a guessed BPMN token."
+        ],
+        "repair": [
+          "For BPMN repair, replace illegal `symbol/background/outline` tokens with registered values or downgrade to a flowchart-safe task or decision."
+        ]
+      },
+      "libraryRefs": ["bpmn", "flowchart"],
+      "protocolRules": [
+        "Do not invent BPMN marker tokens.",
+        "If notation is uncertain, degrade to flowchart-safe shapes."
+      ],
+      "outputPolicy": {
+        "preferVisibleLabels": true,
+        "fallbackToStandardShapes": true
+      },
+      "examples": [
+        "Draw a BPMN approval process with a start event, review task, gateway, approval task, rejection path, and end event."
+      ]
+    }
+  ]
+}

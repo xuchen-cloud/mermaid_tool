@@ -1,9 +1,16 @@
 import { computed, shallowRef, ref } from "vue";
 import { defineStore } from "pinia";
 
-import { loadEditorFontSize, saveEditorFontSize } from "@/services/storage";
+import {
+  loadEditorFontSize,
+  loadMindmapInspectorOpen,
+  loadMindmapInspectorWidth,
+  saveEditorFontSize,
+  saveMindmapInspectorOpen,
+  saveMindmapInspectorWidth
+} from "@/services/storage";
 import { t } from "@/services/i18n";
-import type { EditorSelection } from "@/types/workbench";
+import type { EditorSelection, MindmapInspectorSnapshot } from "@/types/workbench";
 
 export const useEditorStore = defineStore("editor", () => {
   const fontSize = ref(loadEditorFontSize());
@@ -15,6 +22,9 @@ export const useEditorStore = defineStore("editor", () => {
   const mermaidEditorAdapter = shallowRef<any | null>(null);
   const drawioHost = shallowRef<any | null>(null);
   const mindmapHost = shallowRef<any | null>(null);
+  const mindmapInspectorOpen = ref(loadMindmapInspectorOpen());
+  const mindmapInspectorWidth = ref(loadMindmapInspectorWidth());
+  const mindmapInspectorSnapshot = shallowRef<MindmapInspectorSnapshot | null>(null);
 
   const cursorLabel = computed(() => {
     return t("cursor.position", {
@@ -72,8 +82,23 @@ export const useEditorStore = defineStore("editor", () => {
     return () => {
       if (mindmapHost.value === nextHost) {
         mindmapHost.value = null;
+        mindmapInspectorSnapshot.value = null;
       }
     };
+  }
+
+  function setMindmapInspectorOpen(nextOpen: boolean) {
+    mindmapInspectorOpen.value = nextOpen;
+    saveMindmapInspectorOpen(nextOpen);
+  }
+
+  function setMindmapInspectorWidth(nextWidth: number) {
+    mindmapInspectorWidth.value = Math.max(280, Math.min(420, Math.round(nextWidth)));
+    saveMindmapInspectorWidth(mindmapInspectorWidth.value);
+  }
+
+  function setMindmapInspectorSnapshot(nextSnapshot: MindmapInspectorSnapshot | null) {
+    mindmapInspectorSnapshot.value = nextSnapshot;
   }
 
   return {
@@ -83,12 +108,18 @@ export const useEditorStore = defineStore("editor", () => {
     mermaidEditorAdapter,
     drawioHost,
     mindmapHost,
+    mindmapInspectorOpen,
+    mindmapInspectorWidth,
+    mindmapInspectorSnapshot,
     setFontSize,
     setSelection,
     registerExternalSession,
     flushExternalSession,
     registerMermaidEditorAdapter,
     registerDrawioHost,
-    registerMindmapHost
+    registerMindmapHost,
+    setMindmapInspectorOpen,
+    setMindmapInspectorWidth,
+    setMindmapInspectorSnapshot
   };
 });

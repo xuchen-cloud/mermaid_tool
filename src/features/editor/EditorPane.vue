@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from "vue";
-import { Bot, Copy, Download, FileText, Image, Save } from "@lucide/vue";
+import { Copy, Download, FileText, Image, Menu, Plus } from "@lucide/vue";
 import { ToolbarButton, ToolbarRoot, TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from "reka-ui";
 
+import AiTriggerButton from "@/features/ai/AiTriggerButton.vue";
 import CodeMirrorEditor from "@/features/editor/CodeMirrorEditor.vue";
 import CanvasAiFloatingPanel from "@/features/ai/CanvasAiFloatingPanel.vue";
 import DiagramImageActions from "@/features/diagram/DiagramImageActions.vue";
-import MermaidAiInlinePanel from "@/features/ai/MermaidAiInlinePanel.vue";
 import {
   copyDrawioImageToClipboard,
   copyMindmapImageToClipboard,
@@ -14,7 +14,6 @@ import {
   exportMindmapImageFile,
   exportMindmapMarkdownFile
 } from "@/services/exportService";
-import Button from "@/ui/components/Button.vue";
 import IconButton from "@/ui/components/IconButton.vue";
 import ZoomControlGroup from "@/ui/components/ZoomControlGroup.vue";
 import { t } from "@/services/i18n";
@@ -46,6 +45,7 @@ const showCanvasZoomControls = computed(
     documentStore.snapshot.kind === "drawio-file" ||
     documentStore.snapshot.kind === "mindmap-file"
 );
+const showDrawioHeaderActions = computed(() => documentStore.snapshot.kind === "drawio-file");
 const showSourceActions = computed(() => documentStore.isMermaidDocument);
 const extraExportItems = computed(() => {
   if (documentStore.snapshot.kind !== "mindmap-file") {
@@ -109,23 +109,6 @@ async function copySource() {
     appStore.setStatus({
       tone: "error",
       label: t("status.clipboardErrorBadge"),
-      message: error instanceof Error ? error.message : String(error)
-    });
-  }
-}
-
-async function saveCurrentDocument() {
-  try {
-    await documentStore.flushPendingChanges();
-    appStore.setStatus({
-      tone: "success",
-      label: t("status.savedBadge"),
-      message: `${documentStore.snapshot.name} · ${t("status.renderedMessage")}`
-    });
-  } catch (error) {
-    appStore.setStatus({
-      tone: "error",
-      label: t("status.fileErrorBadge"),
       message: error instanceof Error ? error.message : String(error)
     });
   }
@@ -233,20 +216,6 @@ async function exportDiagramAsset(target: string) {
   }
 }
 
-async function openContextualAi() {
-  if (documentStore.snapshot.kind === "drawio-file") {
-    await aiStore.openDrawioSession();
-    return;
-  }
-
-  if (documentStore.snapshot.kind === "mindmap-file") {
-    await aiStore.openMindmapSession();
-    return;
-  }
-
-  await aiStore.openMermaidInline();
-}
-
 function zoomCanvasOut() {
   if (documentStore.snapshot.kind === "drawio-file") {
     void editorStore.drawioHost?.zoomOut?.();
@@ -278,6 +247,22 @@ function zoomCanvasIn() {
   if (documentStore.snapshot.kind === "mindmap-file") {
     editorStore.mindmapHost?.zoomIn?.();
   }
+}
+
+function openDrawioMenu() {
+  if (documentStore.snapshot.kind !== "drawio-file") {
+    return;
+  }
+
+  void editorStore.drawioHost?.openMenu?.();
+}
+
+function openDrawioInsertMenu() {
+  if (documentStore.snapshot.kind !== "drawio-file") {
+    return;
+  }
+
+  void editorStore.drawioHost?.openInsertMenu?.();
 }
 
 </script>
@@ -313,14 +298,6 @@ function zoomCanvasIn() {
               </TooltipContent>
             </TooltipPortal>
           </TooltipRoot>
-
-          <IconButton
-            :label="t('settings.save')"
-            :disabled="documentStore.isMermaidDocument && aiStore.mermaidSession.open"
-            @click="saveCurrentDocument"
-          >
-            <Save class="h-4 w-4" />
-          </IconButton>
         </template>
 
         <ZoomControlGroup
@@ -332,7 +309,31 @@ function zoomCanvasIn() {
           @zoom-out="zoomCanvasOut"
           @zoom-fit="fitCanvas"
           @zoom-in="zoomCanvasIn"
-        />
+        >
+          <template
+            #prefix
+            v-if="showDrawioHeaderActions"
+          >
+            <IconButton
+              :label="t('editor.drawioMenuAria')"
+              :disabled="canvasZoomDisabled"
+              @click="openDrawioMenu"
+            >
+              <Menu class="h-4 w-4" />
+            </IconButton>
+            <IconButton
+              :label="t('editor.drawioInsertAria')"
+              :disabled="canvasZoomDisabled"
+              @click="openDrawioInsertMenu"
+            >
+              <Plus class="h-4 w-4" />
+            </IconButton>
+            <div
+              class="mx-1 h-4 w-px bg-border"
+              aria-hidden="true"
+            />
+          </template>
+        </ZoomControlGroup>
 
         <DiagramImageActions
           v-if="showDiagramImageActions"
@@ -344,24 +345,13 @@ function zoomCanvasIn() {
           @export="exportDiagramAsset"
         />
 
-        <Button
-          variant="secondary"
-          size="sm"
-          class="text-accent"
-          :disabled="documentStore.isMermaidDocument && aiStore.mermaidSession.open"
-          @click="openContextualAi"
-        >
-          <Bot class="h-4 w-4" />
-          {{ t("ai.label") }}
-        </Button>
+        <AiTriggerButton
+          v-if="!documentStore.isMermaidDocument && aiStore.isConfigured"
+        />
       </ToolbarRoot>
     </header>
 
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <MermaidAiInlinePanel
-        v-if="documentStore.isMermaidDocument && aiStore.mermaidSession.open"
-      />
-
       <div class="relative min-h-0 flex-1 overflow-hidden">
         <CodeMirrorEditor v-if="documentStore.isMermaidDocument" />
         <DrawioEditorSurface
@@ -371,8 +361,11 @@ function zoomCanvasIn() {
         <MindmapEditorSurface v-if="documentStore.snapshot.kind === 'mindmap-file'" />
         <CanvasAiFloatingPanel
           v-if="
-            (documentStore.snapshot.kind === 'drawio-file' && aiStore.drawioSession.open) ||
-              (documentStore.snapshot.kind === 'mindmap-file' && aiStore.mindmapSession.open)
+            aiStore.isConfigured &&
+              (
+                (documentStore.snapshot.kind === 'drawio-file' && aiStore.drawioSession.open) ||
+                  (documentStore.snapshot.kind === 'mindmap-file' && aiStore.mindmapSession.open)
+              )
           "
         />
       </div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { cn } from "@/ui/lib/cn";
 
-const model = defineModel<string>({
+const model = defineModel<string | number>({
   default: ""
 });
 

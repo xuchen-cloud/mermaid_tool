@@ -1,0 +1,391 @@
+{
+  "meta": {
+    "name": "FlowDesk Shared Tokens",
+    "updatedAt": "2026-04-06",
+    "source": [
+      "src/styles/app.css",
+      "src/ui/components",
+      "src/features/workbench/AppWorkbenchView.vue",
+      "src/features/workbench/WorkbenchHeader.vue",
+      "src/features/editor/EditorPane.vue",
+      "src/features/preview/PreviewPane.vue",
+      "src/features/editor/MindmapInspectorPanel.vue"
+    ],
+    "notes": [
+      "Color, typography, radius, shadow, and easing values are exported from the implemented design system.",
+      "Spacing, control sizing, and layout rhythm tokens are extracted from repeated component usage in the current app shell."
+    ]
+  },
+  "color": {
+    "surface": {
+      "default": {
+        "$value": "#ffffff",
+        "$type": "color"
+      },
+      "subtle": {
+        "$value": "#fbfbfa",
+        "$type": "color"
+      },
+      "muted": {
+        "$value": "#f7f6f3",
+        "$type": "color"
+      },
+      "canvas": {
+        "$value": "#f5f5f4",
+        "$type": "color"
+      },
+      "disabled": {
+        "$value": "#f3f1ed",
+        "$type": "color"
+      },
+      "hover": {
+        "$value": "rgba(55, 53, 47, 0.08)",
+        "$type": "color"
+      },
+      "active": {
+        "$value": "rgba(55, 53, 47, 0.12)",
+        "$type": "color"
+      },
+      "overlay": {
+        "$value": "rgba(15, 15, 15, 0.24)",
+        "$type": "color"
+      }
+    },
+    "border": {
+      "default": {
+        "$value": "rgba(55, 53, 47, 0.09)",
+        "$type": "color"
+      },
+      "strong": {
+        "$value": "rgba(55, 53, 47, 0.16)",
+        "$type": "color"
+      },
+      "disabled": {
+        "$value": "rgba(55, 53, 47, 0.06)",
+        "$type": "color"
+      }
+    },
+    "text": {
+      "primary": {
+        "$value": "#37352f",
+        "$type": "color"
+      },
+      "secondary": {
+        "$value": "rgba(55, 53, 47, 0.65)",
+        "$type": "color"
+      },
+      "tertiary": {
+        "$value": "rgba(55, 53, 47, 0.45)",
+        "$type": "color"
+      },
+      "disabled": {
+        "$value": "rgba(55, 53, 47, 0.3)",
+        "$type": "color"
+      }
+    },
+    "accent": {
+      "primary": {
+        "$value": "#2383e2",
+        "$type": "color"
+      },
+      "ring": {
+        "$value": "rgba(35, 131, 226, 0.18)",
+        "$type": "color"
+      }
+    },
+    "feedback": {
+      "success": {
+        "$value": "#0f7b6c",
+        "$type": "color"
+      },
+      "warning": {
+        "$value": "#9b6b24",
+        "$type": "color"
+      },
+      "danger": {
+        "$value": "#d44c47",
+        "$type": "color"
+      }
+    },
+    "utility": {
+      "scrollbarThumb": {
+        "$value": "rgba(55, 53, 47, 0.18)",
+        "$type": "color"
+      },
+      "scrollbarThumbHover": {
+        "$value": "rgba(55, 53, 47, 0.28)",
+        "$type": "color"
+      }
+    }
+  },
+  "fontFamily": {
+    "ui": {
+      "$value": "SF Pro Text, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Noto Sans CJK SC\", sans-serif",
+      "$type": "fontFamilies"
+    },
+    "serif": {
+      "$value": "\"Source Serif 4\", \"Noto Serif SC\", \"Songti SC\", Georgia, serif",
+      "$type": "fontFamilies"
+    },
+    "mono": {
+      "$value": "ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace",
+      "$type": "fontFamilies"
+    }
+  },
+  "fontWeight": {
+    "regular": {
+      "$value": "400",
+      "$type": "fontWeights"
+    },
+    "medium": {
+      "$value": "500",
+      "$type": "fontWeights"
+    },
+    "semibold": {
+      "$value": "600",
+      "$type": "fontWeights"
+    }
+  },
+  "typography": {
+    "caption": {
+      "fontSize": {
+        "$value": "11px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "16px",
+        "$type": "dimension"
+      }
+    },
+    "ui": {
+      "fontSize": {
+        "$value": "12px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "18px",
+        "$type": "dimension"
+      }
+    },
+    "body": {
+      "fontSize": {
+        "$value": "14px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "22px",
+        "$type": "dimension"
+      }
+    },
+    "title": {
+      "fontSize": {
+        "$value": "16px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "24px",
+        "$type": "dimension"
+      }
+    },
+    "headline": {
+      "fontSize": {
+        "$value": "20px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "28px",
+        "$type": "dimension"
+      }
+    },
+    "display": {
+      "fontSize": {
+        "$value": "24px",
+        "$type": "dimension"
+      },
+      "lineHeight": {
+        "$value": "32px",
+        "$type": "dimension"
+      }
+    }
+  },
+  "letterSpacing": {
+    "sectionLabelTight": {
+      "$value": "0.12em",
+      "$type": "dimension"
+    },
+    "sectionLabel": {
+      "$value": "0.14em",
+      "$type": "dimension"
+    },
+    "sectionLabelLoose": {
+      "$value": "0.18em",
+      "$type": "dimension"
+    }
+  },
+  "radius": {
+    "xs": {
+      "$value": "4px",
+      "$type": "dimension"
+    },
+    "sm": {
+      "$value": "6px",
+      "$type": "dimension"
+    },
+    "md": {
+      "$value": "8px",
+      "$type": "dimension"
+    },
+    "lg": {
+      "$value": "12px",
+      "$type": "dimension"
+    }
+  },
+  "shadow": {
+    "sm": {
+      "$value": "0 1px 2px rgba(15, 15, 15, 0.05)",
+      "$type": "boxShadow"
+    },
+    "md": {
+      "$value": "0 10px 28px rgba(15, 15, 15, 0.08)",
+      "$type": "boxShadow"
+    }
+  },
+  "motion": {
+    "duration": {
+      "fast": {
+        "$value": "120ms",
+        "$type": "duration"
+      },
+      "standard": {
+        "$value": "160ms",
+        "$type": "duration"
+      },
+      "enter": {
+        "$value": "220ms",
+        "$type": "duration"
+      }
+    },
+    "easing": {
+      "soft": {
+        "$value": "cubic-bezier(0.2, 0, 0, 1)",
+        "$type": "cubicBezier"
+      },
+      "decelerate": {
+        "$value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "$type": "cubicBezier"
+      }
+    }
+  },
+  "spacing": {
+    "stackTight": {
+      "$value": "8px",
+      "$type": "dimension"
+    },
+    "controlCompactX": {
+      "$value": "10px",
+      "$type": "dimension"
+    },
+    "controlX": {
+      "$value": "12px",
+      "$type": "dimension"
+    },
+    "section": {
+      "$value": "16px",
+      "$type": "dimension"
+    },
+    "dialog": {
+      "$value": "20px",
+      "$type": "dimension"
+    }
+  },
+  "size": {
+    "control": {
+      "badge": {
+        "$value": "24px",
+        "$type": "dimension"
+      },
+      "compact": {
+        "$value": "28px",
+        "$type": "dimension"
+      },
+      "default": {
+        "$value": "32px",
+        "$type": "dimension"
+      },
+      "prominent": {
+        "$value": "40px",
+        "$type": "dimension"
+      }
+    },
+    "panel": {
+      "header": {
+        "$value": "40px",
+        "$type": "dimension"
+      },
+      "headerTall": {
+        "$value": "44px",
+        "$type": "dimension"
+      },
+      "tabStrip": {
+        "$value": "32px",
+        "$type": "dimension"
+      },
+      "statusBar": {
+        "$value": "40px",
+        "$type": "dimension"
+      }
+    },
+    "layout": {
+      "sidebarDefault": {
+        "$value": "280px",
+        "$type": "dimension"
+      },
+      "sidebarMin": {
+        "$value": "220px",
+        "$type": "dimension"
+      },
+      "sidebarMax": {
+        "$value": "360px",
+        "$type": "dimension"
+      },
+      "sidebarCollapsed": {
+        "$value": "36px",
+        "$type": "dimension"
+      },
+      "editorDefault": {
+        "$value": "560px",
+        "$type": "dimension"
+      },
+      "editorMin": {
+        "$value": "420px",
+        "$type": "dimension"
+      },
+      "editorMax": {
+        "$value": "900px",
+        "$type": "dimension"
+      },
+      "previewMin": {
+        "$value": "380px",
+        "$type": "dimension"
+      }
+    },
+    "splitPane": {
+      "hitArea": {
+        "$value": "12px",
+        "$type": "dimension"
+      },
+      "sidebarHitArea": {
+        "$value": "14px",
+        "$type": "dimension"
+      },
+      "line": {
+        "$value": "1px",
+        "$type": "dimension"
+      },
+      "lineActive": {
+        "$value": "2px",
+        "$type": "dimension"
+      }
+    }
+  }
+}

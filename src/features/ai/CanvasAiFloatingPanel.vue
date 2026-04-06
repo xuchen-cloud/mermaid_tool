@@ -1,17 +1,46 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
-import { Bot, FileText, ListTree, RefreshCw, Sparkles } from "@lucide/vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import {
+  Bot,
+  Check,
+  Copy,
+  FileImage,
+  FileText,
+  Globe,
+  Link2,
+  ListTree,
+  Paperclip,
+  RefreshCw,
+  Sparkles,
+  X
+} from "@lucide/vue";
 
 import Button from "@/ui/components/Button.vue";
+import InputField from "@/ui/components/InputField.vue";
 import TextAreaField from "@/ui/components/TextAreaField.vue";
+import { applySlashSkillSelection as applySlashSkillSelectionToPrompt } from "@/services/aiCapabilityService";
 import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
+import type {
+  AiSkillDescriptor,
+  AiInputSourceSummary,
+  DrawioAiSession,
+  MermaidInlineAiSession,
+  MindmapAiSession
+} from "@/types/workbench";
 
 const aiStore = useAiStore();
 const documentStore = useDocumentStore();
 
 const thinkingRef = ref<HTMLElement | null>(null);
+const panelRef = ref<HTMLElement | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const urlDraft = ref("");
+const showUrlInput = ref(false);
+const dragDepth = ref(0);
+const copiedTarget = ref<"result" | "error" | null>(null);
+let copiedTargetTimer: ReturnType<typeof setTimeout> | null = null;
 
 type PanelStage =
   | "idle"
@@ -21,13 +50,22 @@ type PanelStage =
   | "failed-repairable"
   | "failed-nonrepairable";
 
+type ActiveSession = MermaidInlineAiSession | DrawioAiSession | MindmapAiSession;
+
 const activeKind = computed(() =>
-  documentStore.snapshot.kind === "drawio-file" || documentStore.snapshot.kind === "mindmap-file"
-    ? documentStore.snapshot.kind
+  documentStore.snapshot.kind === "empty" ||
+  documentStore.snapshot.kind === "mermaid-file" ||
+  documentStore.snapshot.kind === "drawio-file" ||
+  documentStore.snapshot.kind === "mindmap-file"
+    ? (documentStore.snapshot.kind === "empty" ? "mermaid-file" : documentStore.snapshot.kind)
     : null
 );
 
-const currentSession = computed(() => {
+const currentSession = computed<ActiveSession | null>(() => {
+  if (activeKind.value === "mermaid-file") {
+    return aiStore.mermaidSession;
+  }
+
   if (activeKind.value === "drawio-file") {
     return aiStore.drawioSession;
   }
@@ -38,8 +76,23 @@ const currentSession = computed(() => {
 
   return null;
 });
+const panelExpanded = computed(() => Boolean(currentSession.value?.open && !currentSession.value.panelCollapsed));
+const blurCollapseDisabled = computed(() =>
+  viewStage.value === "confirm" ||
+  viewStage.value === "failed-repairable" ||
+  viewStage.value === "failed-nonrepairable"
+);
+
+const isMermaidSession = computed(() => activeKind.value === "mermaid-file");
+const mermaidSession = computed<MermaidInlineAiSession | null>(() =>
+  activeKind.value === "mermaid-file" ? aiStore.mermaidSession : null
+);
 
 const title = computed(() => {
+  if (activeKind.value === "mermaid-file") {
+    return t("ai.title");
+  }
+
   if (activeKind.value === "drawio-file") {
     return t("drawio.ai.title");
   }
@@ -52,6 +105,12 @@ const title = computed(() => {
 });
 
 const description = computed(() => {
+  if (activeKind.value === "mermaid-file") {
+    return currentSession.value?.mode === "modify"
+      ? t("ai.context.merge")
+      : t("ai.context.new");
+  }
+
   if (activeKind.value === "drawio-file") {
     return t("drawio.ai.context.general");
   }
@@ -64,6 +123,10 @@ const description = computed(() => {
 });
 
 const promptPlaceholder = computed(() => {
+  if (activeKind.value === "mermaid-file") {
+    return t("ai.prompt.placeholder");
+  }
+
   return activeKind.value === "drawio-file"
     ? t("drawio.ai.prompt.placeholder")
     : t("mindmap.ai.prompt.placeholder");
@@ -72,9 +135,47 @@ const promptPlaceholder = computed(() => {
 const canGenerate = computed(() =>
   Boolean(
     currentSession.value &&
-      currentSession.value.prompt.trim() &&
-      !currentSession.value.generating
+      (
+        currentSession.value.prompt.trim() ||
+        currentSession.value.inputSources.length
+      ) &&
+      !currentSession.value.generating &&
+      !currentSession.value.inputBusy
   )
+);
+
+const promptDisabled = computed(() =>
+  Boolean(
+    currentSession.value &&
+      (
+        currentSession.value.generating ||
+        (!isMermaidSession.value &&
+          "previewApplied" in currentSession.value &&
+          currentSession.value.previewApplied)
+      )
+  )
+);
+
+const canManageInputs = computed(() =>
+  Boolean(
+    currentSession.value &&
+      !currentSession.value.generating &&
+      !(
+        !isMermaidSession.value &&
+        "previewApplied" in currentSession.value &&
+        currentSession.value.previewApplied
+      )
+  )
+);
+
+const sourceCount = computed(() => currentSession.value?.inputSources.length ?? 0);
+const dragOverlayVisible = computed(() =>
+  Boolean(currentSession.value?.inputDragActive && canManageInputs.value)
+);
+const composerMetaText = computed(() =>
+  sourceCount.value
+    ? t("ai.input.readyCount", { count: sourceCount.value })
+    : t("ai.input.helper")
 );
 
 const showThinking = computed(() =>
@@ -86,13 +187,61 @@ const showThinking = computed(() =>
   )
 );
 
+const canMermaidRepair = computed(() =>
+  Boolean(
+    mermaidSession.value &&
+      !mermaidSession.value.generating &&
+      mermaidSession.value.hasProposal &&
+      !mermaidSession.value.valid &&
+      (mermaidSession.value.lastValidationError || mermaidSession.value.error)
+  )
+);
+
+const isInlineInputError = computed(() =>
+  Boolean(
+    viewStage.value === "failed-nonrepairable" &&
+      currentSession.value &&
+      currentSession.value.requestToken === 0
+  )
+);
+
 const viewStage = computed<PanelStage>(() => {
   if (!currentSession.value) {
     return "idle";
   }
 
+  if (activeKind.value === "mermaid-file") {
+    if (
+      mermaidSession.value &&
+      !mermaidSession.value.generating &&
+      mermaidSession.value.valid &&
+      mermaidSession.value.hasProposal
+    ) {
+      return "confirm";
+    }
+
+    if (showThinking.value) {
+      return "thinking";
+    }
+
+    if (currentSession.value.generating) {
+      return "rendering";
+    }
+
+    if (canMermaidRepair.value) {
+      return "failed-repairable";
+    }
+
+    if (currentSession.value.error) {
+      return "failed-nonrepairable";
+    }
+
+    return "idle";
+  }
+
   if (
     !currentSession.value.generating &&
+    "previewApplied" in currentSession.value &&
     currentSession.value.previewApplied &&
     currentSession.value.valid
   ) {
@@ -108,7 +257,7 @@ const viewStage = computed<PanelStage>(() => {
   }
 
   if (currentSession.value.error) {
-    return currentSession.value.repairAvailable
+    return ("repairAvailable" in currentSession.value && currentSession.value.repairAvailable)
       ? "failed-repairable"
       : "failed-nonrepairable";
   }
@@ -118,7 +267,9 @@ const viewStage = computed<PanelStage>(() => {
 
 const showRawResult = computed(() =>
   Boolean(
+    activeKind.value !== "mermaid-file" &&
     currentSession.value &&
+      "proposal" in currentSession.value &&
       !currentSession.value.generating &&
       currentSession.value.error &&
       currentSession.value.proposal.trim()
@@ -126,6 +277,10 @@ const showRawResult = computed(() =>
 );
 
 const confirmMessage = computed(() => {
+  if (activeKind.value === "mermaid-file") {
+    return t("ai.confirm.message");
+  }
+
   return activeKind.value === "drawio-file"
     ? t("drawio.ai.confirm.message")
     : t("mindmap.ai.confirm.message");
@@ -134,6 +289,14 @@ const confirmMessage = computed(() => {
 const compareLabel = computed(() => {
   if (!currentSession.value || activeKind.value === null) {
     return "";
+  }
+
+  if (activeKind.value === "mermaid-file") {
+    return t(
+      currentSession.value.compareShowingOriginal
+        ? "ai.confirm.showingOriginal"
+        : "ai.confirm.compare"
+    );
   }
 
   if (activeKind.value === "drawio-file") {
@@ -152,12 +315,15 @@ const compareLabel = computed(() => {
 });
 
 const canCompare = computed(() =>
-  Boolean(
-    currentSession.value &&
-      currentSession.value.mode === "modify" &&
-      currentSession.value.previewApplied &&
-      currentSession.value.valid
-  )
+  activeKind.value === "mermaid-file"
+    ? aiStore.shouldShowMermaidComparePreview
+    : Boolean(
+        currentSession.value &&
+          currentSession.value.mode === "modify" &&
+          "previewApplied" in currentSession.value &&
+          currentSession.value.previewApplied &&
+          currentSession.value.valid
+      )
 );
 
 const processTitle = computed(() => {
@@ -180,6 +346,52 @@ const processMessage = computed(() => {
   return currentSession.value.error || t(currentSession.value.statusMessageKey);
 });
 
+const rawResultTitle = computed(() => {
+  return activeKind.value === "drawio-file"
+    ? t("drawio.ai.result.title")
+    : t("mindmap.ai.result.title");
+});
+
+const rawResultModel = computed(() => {
+  if (!currentSession.value || activeKind.value === "mermaid-file") {
+    return "";
+  }
+
+  return currentSession.value.model || (activeKind.value === "drawio-file"
+    ? t("drawio.ai.result.model")
+    : t("mindmap.ai.result.model"));
+});
+
+const rawResultText = computed(() => {
+  if (!currentSession.value || activeKind.value === "mermaid-file" || !("proposal" in currentSession.value)) {
+    return "";
+  }
+
+  return currentSession.value.proposal;
+});
+
+const errorDetailsText = computed(() => {
+  if (!currentSession.value || !currentSession.value.error.trim()) {
+    return "";
+  }
+
+  return [t(currentSession.value.statusKey), currentSession.value.error.trim()].join("\n\n");
+});
+
+const showDrawioExecutionPlan = computed(() =>
+  activeKind.value === "drawio-file" && Boolean(aiStore.drawioSession.executionPlan)
+);
+
+const drawioSelectionModeLabel = computed(() => {
+  const mode = aiStore.drawioSession.executionPlan?.selectionMode ?? "none";
+  return t(`drawio.ai.plan.selectionMode.${mode}`);
+});
+
+const drawioPlanReasonText = computed(() => {
+  const reason = aiStore.drawioSession.executionPlan?.reason ?? [];
+  return reason.map((entry) => entry.value).join(" · ");
+});
+
 watch(
   () => [showThinking.value, currentSession.value?.thinkingText ?? ""],
   async ([nextVisible]) => {
@@ -194,7 +406,249 @@ watch(
   }
 );
 
+async function collapsePanel() {
+  await aiStore.collapseActiveContextualAiPanel();
+}
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!panelExpanded.value || !panelRef.value) {
+    return;
+  }
+
+  const target = event.target;
+  if (target instanceof Node && panelRef.value.contains(target)) {
+    return;
+  }
+
+  if (blurCollapseDisabled.value) {
+    return;
+  }
+
+  void collapsePanel();
+}
+
+watch(
+  panelExpanded,
+  (nextExpanded) => {
+    if (nextExpanded) {
+      document.addEventListener("pointerdown", handleDocumentPointerDown, true);
+      return;
+    }
+
+    document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
+  },
+  {
+    immediate: true
+  }
+);
+
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
+  if (copiedTargetTimer) {
+    clearTimeout(copiedTargetTimer);
+  }
+});
+
+watch(
+  () => currentSession.value?.open,
+  (nextOpen) => {
+    if (!nextOpen) {
+      showUrlInput.value = false;
+      urlDraft.value = "";
+      dragDepth.value = 0;
+    }
+  }
+);
+
+function openFilePicker() {
+  if (!canManageInputs.value) {
+    return;
+  }
+
+  fileInputRef.value?.click();
+}
+
+async function handleFileSelection(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const files = Array.from(input?.files ?? []);
+  if (files.length) {
+    await aiStore.addActiveInputFiles(files);
+  }
+
+  if (input) {
+    input.value = "";
+  }
+}
+
+function toggleUrlInput() {
+  if (!canManageInputs.value) {
+    return;
+  }
+
+  showUrlInput.value = !showUrlInput.value;
+  if (!showUrlInput.value) {
+    urlDraft.value = "";
+  }
+}
+
+async function importUrl() {
+  const imported = await aiStore.addActiveInputUrl(urlDraft.value);
+  if (!imported) {
+    return;
+  }
+
+  urlDraft.value = "";
+  showUrlInput.value = false;
+}
+
+async function removeInputSource(sourceId: string) {
+  await aiStore.removeActiveInputSource(sourceId);
+}
+
+function hasDragPayload(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).length > 0;
+}
+
+function hasFileTransfer(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
+function resetDragState() {
+  dragDepth.value = 0;
+  aiStore.setActiveInputDragActive(false);
+}
+
+function handleDragEnter(event: DragEvent) {
+  if (!hasDragPayload(event)) {
+    return;
+  }
+
+  event.preventDefault();
+  if (!canManageInputs.value || !hasFileTransfer(event)) {
+    return;
+  }
+
+  dragDepth.value += 1;
+  aiStore.setActiveInputDragActive(true);
+}
+
+function handleDragOver(event: DragEvent) {
+  if (!hasDragPayload(event)) {
+    return;
+  }
+
+  event.preventDefault();
+  if (canManageInputs.value && hasFileTransfer(event)) {
+    aiStore.setActiveInputDragActive(true);
+  }
+}
+
+function handleDragLeave(event: DragEvent) {
+  if (!hasDragPayload(event)) {
+    return;
+  }
+
+  event.preventDefault();
+  if (!hasFileTransfer(event)) {
+    return;
+  }
+
+  dragDepth.value = Math.max(0, dragDepth.value - 1);
+  if (dragDepth.value === 0) {
+    aiStore.setActiveInputDragActive(false);
+  }
+}
+
+async function handleDrop(event: DragEvent) {
+  if (!hasDragPayload(event)) {
+    return;
+  }
+
+  event.preventDefault();
+  const isFileDrop = hasFileTransfer(event);
+  resetDragState();
+
+  if (!canManageInputs.value) {
+    return;
+  }
+
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (!isFileDrop || !files.length) {
+    aiStore.setActiveInputError(t("ai.input.error.dropFilesOnly"));
+    return;
+  }
+
+  await aiStore.addActiveInputFiles(files);
+}
+
+async function handlePromptPaste(event: ClipboardEvent) {
+  if (!canManageInputs.value) {
+    return;
+  }
+
+  const imageFiles = Array.from(event.clipboardData?.items ?? [])
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+
+  if (!imageFiles.length) {
+    return;
+  }
+
+  event.preventDefault();
+  await aiStore.addActiveInputFiles(imageFiles);
+}
+
+function resolveSourceKindLabel(source: AiInputSourceSummary) {
+  if (source.kind === "image") {
+    return t("ai.input.kind.image");
+  }
+
+  if (source.kind === "pdf") {
+    return t("ai.input.kind.pdf");
+  }
+
+  if (source.kind === "url") {
+    return t("ai.input.kind.url");
+  }
+
+  return t("ai.input.kind.text");
+}
+
+function resolveSourceDetail(source: AiInputSourceSummary) {
+  const details = [resolveSourceKindLabel(source)];
+
+  if (typeof source.charCount === "number" && Number.isFinite(source.charCount)) {
+    details.push(t("ai.input.charCount", { count: source.charCount }));
+  }
+
+  if (source.sourceUri) {
+    details.push(source.sourceUri);
+  } else if (source.mimeType && source.kind === "image") {
+    details.push(source.mimeType);
+  }
+
+  return details.join(" • ");
+}
+
+function resolveSourceIcon(source: AiInputSourceSummary) {
+  if (source.kind === "image") {
+    return FileImage;
+  }
+
+  if (source.kind === "url") {
+    return Globe;
+  }
+
+  return FileText;
+}
+
 async function generate() {
+  if (activeKind.value === "mermaid-file") {
+    await aiStore.generateMermaidInline();
+    return;
+  }
+
   if (activeKind.value === "drawio-file") {
     await aiStore.generateDrawioSession();
     return;
@@ -206,6 +660,11 @@ async function generate() {
 }
 
 async function reject() {
+  if (activeKind.value === "mermaid-file") {
+    await aiStore.closeMermaidInline();
+    return;
+  }
+
   if (activeKind.value === "drawio-file") {
     await aiStore.closeDrawioSession();
     return;
@@ -217,6 +676,11 @@ async function reject() {
 }
 
 async function accept() {
+  if (activeKind.value === "mermaid-file") {
+    await aiStore.acceptMermaidInline();
+    return;
+  }
+
   if (activeKind.value === "drawio-file") {
     await aiStore.applyDrawioSession();
     return;
@@ -228,6 +692,11 @@ async function accept() {
 }
 
 async function repair() {
+  if (activeKind.value === "mermaid-file") {
+    await aiStore.repairMermaidInline();
+    return;
+  }
+
   if (activeKind.value === "drawio-file") {
     await aiStore.repairDrawioSession();
     return;
@@ -239,6 +708,11 @@ async function repair() {
 }
 
 async function toggleCompare() {
+  if (activeKind.value === "mermaid-file") {
+    await aiStore.toggleMermaidComparePreview();
+    return;
+  }
+
   if (activeKind.value === "drawio-file") {
     await aiStore.toggleDrawioComparePreview();
     return;
@@ -248,14 +722,98 @@ async function toggleCompare() {
     await aiStore.toggleMindmapComparePreview();
   }
 }
+
+function applyDrawioSkill(skill: AiSkillDescriptor) {
+  if (activeKind.value !== "drawio-file" || !currentSession.value) {
+    return;
+  }
+
+  const next = applySlashSkillSelectionToPrompt(currentSession.value.prompt, skill);
+  currentSession.value.prompt = next.prompt;
+  aiStore.setDrawioManualSkills(next.manualSkillIds);
+}
+
+function clearDrawioManualSkills() {
+  aiStore.clearDrawioManualSkills();
+}
+
+function resetCopiedTargetLater() {
+  if (copiedTargetTimer) {
+    clearTimeout(copiedTargetTimer);
+  }
+
+  copiedTargetTimer = setTimeout(() => {
+    copiedTarget.value = null;
+    copiedTargetTimer = null;
+  }, 1600);
+}
+
+async function copyTextToClipboard(text: string) {
+  const nextText = String(text ?? "");
+  if (!nextText.trim()) {
+    return;
+  }
+
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(nextText);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = nextText;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  textarea.select();
+  textarea.setSelectionRange(0, textarea.value.length);
+
+  try {
+    document.execCommand("copy");
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyRawResult() {
+  if (!rawResultText.value.trim()) {
+    return;
+  }
+
+  await copyTextToClipboard(rawResultText.value);
+  copiedTarget.value = "result";
+  resetCopiedTargetLater();
+}
+
+async function copyErrorDetails() {
+  if (!errorDetailsText.value.trim()) {
+    return;
+  }
+
+  await copyTextToClipboard(errorDetailsText.value);
+  copiedTarget.value = "error";
+  resetCopiedTargetLater();
+}
 </script>
 
 <template>
-  <aside
-    v-if="currentSession"
-    class="pointer-events-auto absolute right-4 top-4 z-20 flex max-h-[calc(100%-2rem)] w-[min(560px,calc(100%-1rem),50%)] min-w-[min(360px,calc(100%-1rem))] flex-col overflow-hidden rounded-[var(--radius-12)] border border-border bg-bg shadow-md max-md:left-4 max-md:w-auto max-md:min-w-0"
+  <Transition
+    name="ai-floating-panel"
+    appear
   >
-    <header class="border-b border-border px-4 py-4">
+    <aside
+      v-if="currentSession && panelExpanded"
+      ref="panelRef"
+      class="pointer-events-auto absolute right-4 top-4 z-20 flex max-h-[calc(100%-2rem)] w-[min(560px,calc(100%-1rem),50%)] min-w-[min(360px,calc(100%-1rem))] flex-col overflow-hidden rounded-[var(--radius-12)] border bg-bg shadow-md transition-colors max-md:left-4 max-md:w-auto max-md:min-w-0"
+      :class="currentSession.inputDragActive ? 'border-text bg-[color:color-mix(in_srgb,var(--color-accent)_6%,var(--color-bg))]' : 'border-border'"
+      data-ai-contextual-panel="true"
+      @dragenter="handleDragEnter"
+      @dragover="handleDragOver"
+      @dragleave="handleDragLeave"
+      @drop="handleDrop"
+    >
+      <header class="border-b border-border px-4 py-4">
       <div class="flex items-start gap-3">
         <div class="rounded-full border border-border bg-bg-subtle p-2">
           <Bot class="h-4 w-4 text-accent" />
@@ -267,33 +825,257 @@ async function toggleCompare() {
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4">
-      <template v-if="viewStage === 'idle' || viewStage === 'failed-nonrepairable'">
+      <div class="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4">
+        <input
+          ref="fileInputRef"
+          class="hidden"
+          type="file"
+          multiple
+          accept="image/*,.pdf,.txt,.md,.markdown,.mmd,.drawio,.mindmap,.json,.csv,.yaml,.yml,.xml"
+          @change="handleFileSelection"
+        >
         <div
-          v-if="viewStage === 'failed-nonrepairable'"
+          v-if="showDrawioExecutionPlan"
+          class="space-y-2 rounded-[var(--radius-8)] border border-border bg-bg-subtle px-3 py-3"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-ui font-medium text-text">{{ t("drawio.ai.plan.title") }}</span>
+            <span class="rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] text-text-soft">
+              {{ drawioSelectionModeLabel }}
+            </span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <span
+              v-for="skill in aiStore.drawioAppliedSkillDescriptors"
+              :key="skill.id"
+              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text"
+            >
+              /{{ skill.id }}
+            </span>
+            <span
+              v-for="pack in aiStore.drawioAppliedLibraries"
+              :key="pack.id"
+              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
+            >
+              {{ pack.id }}
+            </span>
+          </div>
+          <p
+            v-if="drawioPlanReasonText"
+            class="text-ui text-text-muted"
+          >
+            {{ drawioPlanReasonText }}
+          </p>
+          <div
+            v-if="aiStore.drawioSession.manualSkillIds.length"
+            class="flex flex-wrap items-center gap-2"
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              @click="clearDrawioManualSkills"
+            >
+              {{ t("drawio.ai.plan.useAutomatic") }}
+            </Button>
+          </div>
+        </div>
+        <template v-if="viewStage === 'idle' || isInlineInputError">
+        <div
+          v-if="isInlineInputError"
           class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-3"
         >
           <p class="text-ui font-medium text-danger">{{ t(currentSession.statusKey) }}</p>
           <p class="text-ui text-danger">{{ currentSession.error }}</p>
         </div>
 
-        <TextAreaField
-          v-model="currentSession.prompt"
-          :rows="5"
-          :disabled="currentSession.generating || currentSession.previewApplied"
-          :placeholder="promptPlaceholder"
-        />
+        <div
+          class="overflow-hidden rounded-[var(--radius-8)] border bg-bg-subtle"
+          :class="currentSession.inputDragActive ? 'border-text shadow-[0_0_0_1px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]' : 'border-border'"
+          data-ai-input-dropzone="true"
+        >
+          <div
+            v-if="currentSession.inputSources.length"
+            class="flex flex-wrap gap-2 border-b border-border px-3 py-3"
+          >
+            <div
+              v-for="source in currentSession.inputSources"
+              :key="source.id"
+              class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-bg px-2 py-1.5 text-ui text-text"
+            >
+              <img
+                v-if="source.previewDataUrl"
+                :src="source.previewDataUrl"
+                :alt="source.name"
+                class="h-6 w-6 rounded-full border border-border object-cover"
+              >
+              <component
+                :is="resolveSourceIcon(source)"
+                v-else
+                class="h-4 w-4 shrink-0 text-text-soft"
+              />
+              <div class="min-w-0">
+                <p class="truncate text-ui font-medium text-text">{{ source.name }}</p>
+                <p class="truncate text-[11px] text-text-soft">{{ resolveSourceDetail(source) }}</p>
+              </div>
+              <button
+                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-soft transition-colors hover:bg-bg-hover hover:text-text disabled:pointer-events-none disabled:text-text-disabled"
+                :disabled="currentSession.inputBusy"
+                :aria-label="t('ai.input.remove')"
+                type="button"
+                @click="removeInputSource(source.id)"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="showUrlInput"
+            class="flex items-center gap-2 border-b border-border px-3 py-2"
+          >
+            <Link2 class="h-4 w-4 shrink-0 text-text-soft" />
+            <InputField
+              v-model="urlDraft"
+              class="border-0 bg-transparent px-0"
+              :disabled="currentSession.inputBusy"
+              :placeholder="t('ai.input.urlPlaceholder')"
+              @keydown.enter.prevent="importUrl"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              :disabled="currentSession.inputBusy || !urlDraft.trim()"
+              @click="importUrl"
+            >
+              {{ t("ai.input.urlImport") }}
+            </Button>
+          </div>
+
+          <div
+            v-if="currentSession.inputBusy"
+            class="flex items-center gap-2 border-b border-border px-3 py-2"
+          >
+            <RefreshCw class="h-4 w-4 animate-spin text-text-soft" />
+            <p class="text-ui text-text">{{ t("ai.input.processing") }}</p>
+          </div>
+
+          <div
+            v-if="currentSession.inputError"
+            class="space-y-1 border-b border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-2"
+          >
+            <p class="text-ui font-medium text-danger">{{ t("ai.input.error.title") }}</p>
+            <p class="whitespace-pre-wrap break-words text-ui text-danger">{{ currentSession.inputError }}</p>
+          </div>
+
+          <div class="relative px-3 py-3">
+            <div
+              v-if="dragOverlayVisible"
+              class="pointer-events-none absolute inset-2 flex items-center justify-center rounded-[var(--radius-8)] border border-dashed border-text bg-[color:color-mix(in_srgb,var(--color-accent)_7%,var(--color-bg))]"
+            >
+              <div class="space-y-1 text-center">
+                <p class="text-ui font-medium text-text">{{ t("ai.input.dropTitle") }}</p>
+                <p class="text-ui text-text-muted">{{ t("ai.input.dropBody") }}</p>
+              </div>
+            </div>
+
+            <TextAreaField
+              v-model="currentSession.prompt"
+              :rows="5"
+              :disabled="promptDisabled"
+              :placeholder="promptPlaceholder"
+              class="min-h-[132px] resize-none border-0 bg-transparent px-0 py-0 focus:border-transparent"
+              @paste="handlePromptPaste"
+            />
+          </div>
+
+          <div
+            v-if="activeKind === 'drawio-file' && aiStore.drawioSlashSkillSuggestions.length"
+            class="border-t border-border px-3 py-2"
+          >
+            <p class="mb-2 text-[11px] uppercase tracking-[0.12em] text-text-soft">
+              {{ t("drawio.ai.plan.slashHint") }}
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="skill in aiStore.drawioSlashSkillSuggestions"
+                :key="skill.id"
+                class="rounded-full border border-border bg-bg px-2 py-1 text-ui text-text transition-colors hover:bg-bg-hover"
+                type="button"
+                @click="applyDrawioSkill(skill)"
+              >
+                /{{ skill.id }}
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="!canManageInputs || currentSession.inputBusy"
+                @click="openFilePicker"
+              >
+                <Paperclip class="h-4 w-4" />
+                {{ t("ai.input.upload") }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="!canManageInputs || currentSession.inputBusy"
+                @click="toggleUrlInput"
+              >
+                <Link2 class="h-4 w-4" />
+                {{ t(showUrlInput ? "ai.input.urlClose" : "ai.input.url") }}
+              </Button>
+              <span class="text-ui text-text-soft">
+                {{ composerMetaText }}
+              </span>
+            </div>
+
+            <div class="ml-auto flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                size="md"
+                @click="reject"
+              >
+                {{ t("ai.inline.reject") }}
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                :disabled="!canGenerate"
+                @click="generate"
+              >
+                <Sparkles class="h-4 w-4" />
+                {{ t("ai.generate") }}
+              </Button>
+            </div>
+          </div>
+        </div>
+        </template>
+
+        <template v-else-if="viewStage === 'failed-nonrepairable'">
+        <div class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-3">
+          <div class="flex items-start gap-3">
+            <div class="min-w-0 flex-1 space-y-2">
+              <p class="text-ui font-medium text-danger">{{ t(currentSession.statusKey) }}</p>
+              <pre class="scrollbar-subtle max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-ui text-danger">{{ currentSession.error }}</pre>
+            </div>
+            <Button
+              data-testid="ai-copy-error"
+              variant="ghost"
+              size="sm"
+              :disabled="!errorDetailsText"
+              @click="copyErrorDetails"
+            >
+              <component :is="copiedTarget === 'error' ? Check : Copy" class="h-4 w-4" />
+              {{ copiedTarget === "error" ? t("ai.copied") : t("ai.copyError") }}
+            </Button>
+          </div>
+        </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            size="md"
-            :disabled="!canGenerate"
-            @click="generate"
-          >
-            <Sparkles class="h-4 w-4" />
-            {{ t("ai.generate") }}
-          </Button>
           <Button
             variant="ghost"
             size="md"
@@ -302,9 +1084,9 @@ async function toggleCompare() {
             {{ t("ai.inline.reject") }}
           </Button>
         </div>
-      </template>
+        </template>
 
-      <template v-else-if="viewStage === 'thinking'">
+        <template v-else-if="viewStage === 'thinking'">
         <div class="space-y-3 rounded-[var(--radius-8)] border border-border bg-bg-subtle px-3 py-3">
           <div class="flex items-center gap-2">
             <RefreshCw class="h-4 w-4 animate-spin text-text-soft" />
@@ -325,9 +1107,9 @@ async function toggleCompare() {
             {{ t("ai.inline.reject") }}
           </Button>
         </div>
-      </template>
+        </template>
 
-      <template v-else-if="viewStage === 'rendering'">
+        <template v-else-if="viewStage === 'rendering'">
         <div class="space-y-2 rounded-[var(--radius-8)] border border-border bg-bg-subtle px-3 py-3">
           <div class="flex items-center gap-2">
             <RefreshCw class="h-4 w-4 animate-spin text-text-soft" />
@@ -345,9 +1127,9 @@ async function toggleCompare() {
             {{ t("ai.inline.reject") }}
           </Button>
         </div>
-      </template>
+        </template>
 
-      <template v-else-if="viewStage === 'confirm'">
+        <template v-else-if="viewStage === 'confirm'">
         <div class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-success)_24%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-success)_10%,transparent)] px-3 py-3">
           <p class="text-ui font-medium text-[var(--color-success)]">{{ t(currentSession.statusKey) }}</p>
           <p class="text-ui text-text">{{ confirmMessage }}</p>
@@ -377,12 +1159,26 @@ async function toggleCompare() {
             {{ compareLabel }}
           </Button>
         </div>
-      </template>
+        </template>
 
-      <template v-else>
+        <template v-else>
         <div class="space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-3">
-          <p class="text-ui font-medium text-danger">{{ t(currentSession.statusKey) }}</p>
-          <p class="text-ui text-danger">{{ currentSession.error }}</p>
+          <div class="flex items-start gap-3">
+            <div class="min-w-0 flex-1 space-y-2">
+              <p class="text-ui font-medium text-danger">{{ t(currentSession.statusKey) }}</p>
+              <pre class="scrollbar-subtle max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-ui text-danger">{{ currentSession.error }}</pre>
+            </div>
+            <Button
+              data-testid="ai-copy-error"
+              variant="ghost"
+              size="sm"
+              :disabled="!errorDetailsText"
+              @click="copyErrorDetails"
+            >
+              <component :is="copiedTarget === 'error' ? Check : Copy" class="h-4 w-4" />
+              {{ copiedTarget === "error" ? t("ai.copied") : t("ai.copyError") }}
+            </Button>
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
@@ -392,7 +1188,13 @@ async function toggleCompare() {
             @click="repair"
           >
             <RefreshCw class="h-4 w-4" />
-            {{ activeKind === "drawio-file" ? t("drawio.ai.failed.repair") : t("mindmap.ai.failed.repair") }}
+            {{
+              activeKind === "drawio-file"
+                ? t("drawio.ai.failed.repair")
+                : activeKind === "mindmap-file"
+                  ? t("mindmap.ai.failed.repair")
+                  : t("ai.inline.repair")
+            }}
           </Button>
           <Button
             variant="ghost"
@@ -402,26 +1204,36 @@ async function toggleCompare() {
             {{ t("ai.inline.reject") }}
           </Button>
         </div>
-      </template>
+        </template>
 
-      <div
-        v-if="showRawResult"
-        class="min-h-0 flex-1 overflow-hidden rounded-[var(--radius-8)] border border-border bg-bg"
-      >
-        <div class="flex items-center gap-2 border-b border-border px-4 py-3">
-          <component
-            :is="activeKind === 'drawio-file' ? FileText : ListTree"
-            class="h-4 w-4 text-text-soft"
-          />
-          <p class="text-ui font-medium text-text">
-            {{ activeKind === "drawio-file" ? t("drawio.ai.result.title") : t("mindmap.ai.result.title") }}
-          </p>
-          <span class="ml-auto text-ui text-text-soft">
-            {{ currentSession.model || (activeKind === "drawio-file" ? t("drawio.ai.result.model") : t("mindmap.ai.result.model")) }}
-          </span>
+        <div
+          v-if="showRawResult"
+          data-testid="ai-raw-result"
+          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-8)] border border-border bg-bg"
+        >
+          <div class="flex items-center gap-2 border-b border-border px-4 py-3">
+            <component
+              :is="activeKind === 'drawio-file' ? FileText : ListTree"
+              class="h-4 w-4 text-text-soft"
+            />
+            <p class="text-ui font-medium text-text">{{ rawResultTitle }}</p>
+            <span class="ml-auto text-ui text-text-soft">
+              {{ rawResultModel }}
+            </span>
+            <Button
+              data-testid="ai-copy-result"
+              variant="ghost"
+              size="sm"
+              :disabled="!rawResultText"
+              @click="copyRawResult"
+            >
+              <component :is="copiedTarget === 'result' ? Check : Copy" class="h-4 w-4" />
+              {{ copiedTarget === "result" ? t("ai.copied") : t("ai.copyResult") }}
+            </Button>
+          </div>
+          <pre class="scrollbar-subtle min-h-0 flex-1 overflow-auto px-4 py-4 font-mono text-ui text-text">{{ rawResultText }}</pre>
         </div>
-        <pre class="scrollbar-subtle h-full overflow-auto px-4 py-4 font-mono text-ui text-text">{{ currentSession.proposal }}</pre>
       </div>
-    </div>
-  </aside>
+    </aside>
+  </Transition>
 </template>

@@ -2,6 +2,18 @@ const DEFAULT_DRAWIO_EDITOR_PATH = "./vendor/drawio/index.html";
 const DEFAULT_DRAWIO_INIT_TIMEOUT_MS = 30000;
 const DEFAULT_DRAWIO_TIMEOUT_MS = 120000;
 const DRAWIO_AUTOSAVE_DELAY_MS = 240;
+const DRAWIO_EMBED_PROFILE = "mermaid-shell-v1";
+const DRAWIO_EMBED_CHROME_POLICY = "outer-zoom-only";
+// Bump this whenever we change embedded draw.io vendor assets that need a fresh
+// iframe load, such as the shell adapter or host theme/chrome styles. The
+// embedded editor can otherwise keep serving stale vendor resources even after
+// the host app reloads in dev.
+const DRAWIO_EMBED_REV = "2026-04-06-shell-v7";
+
+export function normalizeDrawioEmbedLanguage(language) {
+  const normalized = String(language ?? "").trim().toLowerCase();
+  return normalized === "zh" || normalized === "zh-cn" ? "zh" : "en";
+}
 
 export function buildDrawioEditorUrl(editorPath = DEFAULT_DRAWIO_EDITOR_PATH, params = {}) {
   const url = new URL(editorPath, window.location.href);
@@ -11,6 +23,12 @@ export function buildDrawioEditorUrl(editorPath = DEFAULT_DRAWIO_EDITOR_PATH, pa
     dev: "1",
     proto: "json",
     ui: "min",
+    // This only affects draw.io's generic toolbar. The duplicated zoom controls
+    // in our embed are controlled by the shell adapter's chrome policy.
+    toolbar: "0",
+    embedProfile: DRAWIO_EMBED_PROFILE,
+    embedRev: DRAWIO_EMBED_REV,
+    embedChromePolicy: DRAWIO_EMBED_CHROME_POLICY,
     dark: "0",
     spin: "1",
     libraries: "1",
@@ -156,6 +174,7 @@ class DrawioHost {
   constructor({
     mountNode,
     editorPath = DEFAULT_DRAWIO_EDITOR_PATH,
+    language,
     onSave,
     onLoaded,
     onError
@@ -165,6 +184,7 @@ class DrawioHost {
     this.onSave = onSave;
     this.onLoaded = onLoaded;
     this.onError = onError;
+    this.language = normalizeDrawioEmbedLanguage(language);
     this.iframe = null;
     this.ready = false;
     this.initializing = null;
@@ -240,6 +260,14 @@ class DrawioHost {
     await this.sendMermaidCommand("fit");
   }
 
+  async openMenu() {
+    await this.sendMermaidCommand("menu");
+  }
+
+  async openInsertMenu() {
+    await this.sendMermaidCommand("insert");
+  }
+
   async stageXmlForSave(xml, reason = "external") {
     this.queueSave(String(xml ?? ""), reason, true);
     if (this.pendingSavePromise) {
@@ -260,6 +288,17 @@ class DrawioHost {
     };
 
     this.postLayoutInsets();
+  }
+
+  setLanguage(nextLanguage) {
+    const normalizedLanguage = normalizeDrawioEmbedLanguage(nextLanguage);
+
+    if (normalizedLanguage === this.language) {
+      return;
+    }
+
+    this.language = normalizedLanguage;
+    this.postLanguage();
   }
 
   hide() {
@@ -309,7 +348,9 @@ class DrawioHost {
         this.iframe = document.createElement("iframe");
         this.iframe.className = "drawio-frame";
         this.iframe.title = "draw.io editor";
-        this.iframe.src = buildDrawioEditorUrl(this.editorPath);
+        this.iframe.src = buildDrawioEditorUrl(this.editorPath, {
+          embedLanguage: this.language
+        });
         this.mountNode.appendChild(this.iframe);
         this.readyResolve = resolve;
         this.readyReject = reject;
@@ -383,6 +424,7 @@ class DrawioHost {
     if (message.event === "init") {
       this.ready = true;
       this.postLayoutInsets();
+      this.postLanguage();
       this.readyResolve?.();
       this.readyResolve = null;
       this.readyReject = null;
@@ -490,6 +532,19 @@ class DrawioHost {
     this.postMessage({
       action: "mermaidLayout",
       ...this.layoutInsets
+    });
+  }
+
+  postLanguage() {
+    if (!this.ready || !this.iframe?.contentWindow) {
+      return;
+    }
+
+    // This stays one-way on purpose: the host language drives draw.io, but
+    // manual language changes inside draw.io never write back into the app.
+    this.postMessage({
+      action: "mermaidLanguage",
+      language: this.language
     });
   }
 

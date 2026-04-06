@@ -281,7 +281,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   });
 
   async function confirmContextualAiCloseIfNeeded() {
-    return useAiStore().closeActiveContextualAi();
+    return useAiStore().prepareActiveContextualAiForNavigation();
   }
 
   function resetInlineEditState() {
@@ -612,7 +612,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function createWorkspaceFile(options: {
     parentPath: string;
     fileType: WorkspaceFileType;
-    draftName: string;
+    draftName?: string | null;
   }) {
     const root = state.value.rootPath;
     if (!root) {
@@ -620,21 +620,22 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
 
     const nextName = normalizeCreateDraftName(options.draftName, "file", options.fileType);
-    if (!nextName) {
-      return null;
-    }
-
     const appStore = useAppStore();
     busyPath.value = options.parentPath;
 
     try {
       const api = getDesktopApi(["createWorkspaceEntry"]);
-      const result = await api.createWorkspaceEntry({
+      const createOptions: Parameters<typeof api.createWorkspaceEntry>[0] = {
         parentPath: options.parentPath,
         kind: "file",
-        name: nextName,
         fileType: options.fileType
-      });
+      };
+
+      if (nextName) {
+        createOptions.name = nextName;
+      }
+
+      const result = await api.createWorkspaceEntry(createOptions);
 
       resetInlineEditState();
       await refreshWorkspace(result.path);

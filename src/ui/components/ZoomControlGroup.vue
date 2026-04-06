@@ -23,7 +23,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex items-center gap-1 rounded-[var(--radius-6)] border border-border bg-bg px-1 py-1">
+  <div class="flex items-center gap-1">
     <slot name="prefix" />
     <IconButton
       :label="zoomOutLabel"

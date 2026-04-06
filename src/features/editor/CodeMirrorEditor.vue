@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { createCodeEditorAdapter } from "@/editor/cm-editor.js";
+import { currentLanguage, t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
@@ -21,6 +22,10 @@ let unregisterMermaidAdapter: (() => void) | null = null;
 
 const displayedSource = computed(() => aiStore.mermaidDisplayedSource);
 const isEditable = computed(() => !aiStore.mermaidSession.generating);
+const placeholderText = computed(() => {
+  currentLanguage.value;
+  return t("editor.placeholder.mermaid");
+});
 
 function applyDecorations() {
   editorAdapter?.setDecorations({
@@ -39,6 +44,7 @@ function createEditor() {
     initialValue: displayedSource.value,
     fontSize: editorStore.fontSize,
     editable: isEditable.value,
+    placeholder: placeholderText.value,
     onChange(nextValue: string) {
       if (suppressUpdate) {
         return;
@@ -111,6 +117,13 @@ watch(
   () => editorStore.fontSize,
   (nextFontSize) => {
     editorAdapter?.setFontSize(nextFontSize);
+  }
+);
+
+watch(
+  placeholderText,
+  (nextPlaceholder) => {
+    editorAdapter?.setPlaceholder(nextPlaceholder);
   }
 );
 

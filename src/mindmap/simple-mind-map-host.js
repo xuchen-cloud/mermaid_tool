@@ -15,6 +15,14 @@ import {
   parseMindmapMarkdownText,
   serializeMindmapMarkdown
 } from "./mindmap-document.js";
+import {
+  clampMindmapLineStyle,
+  createMindmapInspectorSnapshot,
+  deepMergeMindmapThemeConfig,
+  mindmapInspectorLayouts,
+  resolveMindmapInspectorScope,
+  updateMindmapDocumentThemeConfig
+} from "./inspector.js";
 
 export {
   createEmptyMindmapDocument,
@@ -77,6 +85,7 @@ class SimpleMindMapHost {
     this.onSelectionChange = options?.onSelectionChange ?? null;
     this.shouldEnableShortcut = options?.shouldEnableShortcut ?? null;
     this.resolveDocumentTheme = options?.resolveDocumentTheme ?? null;
+    this.resolveThemeDefaults = options?.resolveThemeDefaults ?? null;
     this.filePath = "";
     this.mindMap = null;
     this.editorRoot = null;
@@ -153,6 +162,10 @@ class SimpleMindMapHost {
     return this.#createSelectionState();
   }
 
+  getSelectionScope() {
+    return resolveMindmapInspectorScope(this.mindMap?.renderer?.activeNodeList ?? []);
+  }
+
   getDocumentData() {
     this.#commitPendingTextEdits();
     return normalizeMindmapDocument(this.mindMap?.getData(true) ?? createEmptyMindmapDocument());
@@ -164,6 +177,15 @@ class SimpleMindMapHost {
 
   serializeMarkdown() {
     return serializeMindmapMarkdown(this.getDocumentData());
+  }
+
+  getInspectorSnapshot() {
+    return createMindmapInspectorSnapshot(
+      this.getDocumentData(),
+      this.#createSelectionState(),
+      this.mindMap?.renderer?.activeNodeList ?? [],
+      this.#resolveThemeDefaults()
+    );
   }
 
   async exportDataUrl(format, name = "mindmap", options = {}) {
@@ -215,6 +237,71 @@ class SimpleMindMapHost {
       this.mindMap.setThemeConfig(normalizedTheme.config);
     } catch (error) {
       this.onError?.(error);
+    }
+  }
+
+  replaceThemeConfig(themeConfig) {
+    if (!this.mindMap || !themeConfig || typeof themeConfig !== "object") {
+      return false;
+    }
+
+    try {
+      if (this.mindMap.getTheme?.() !== "default") {
+        this.mindMap.setTheme("default", true);
+      }
+      this.mindMap.setThemeConfig(cloneSerializable(themeConfig));
+      return true;
+    } catch (error) {
+      this.onError?.(error);
+      return false;
+    }
+  }
+
+  updateThemeSection(section, patch) {
+    if (!this.mindMap || !patch || typeof patch !== "object") {
+      return false;
+    }
+
+    const currentDocument = this.getDocumentData();
+    const nextDocument =
+      section === "canvas"
+        ? updateMindmapDocumentThemeConfig(currentDocument, patch)
+        : updateMindmapDocumentThemeConfig(currentDocument, {
+            [section]: patch
+          });
+
+    try {
+      this.mindMap.setThemeConfig(cloneSerializable(nextDocument.theme?.config ?? {}));
+      return true;
+    } catch (error) {
+      this.onError?.(error);
+      return false;
+    }
+  }
+
+  updateLayout(layout) {
+    if (!this.mindMap || typeof layout !== "string" || !mindmapInspectorLayouts.includes(layout)) {
+      return false;
+    }
+
+    try {
+      this.mindMap.setLayout(layout);
+
+      const currentThemeConfig = this.mindMap.getCustomThemeConfig?.() ?? {};
+      const currentLineStyle = currentThemeConfig?.lineStyle ?? this.#resolveThemeDefaults()?.lineStyle ?? "straight";
+      const nextLineStyle = clampMindmapLineStyle(layout, currentLineStyle);
+      if (nextLineStyle !== currentLineStyle) {
+        this.mindMap.setThemeConfig(
+          deepMergeMindmapThemeConfig(currentThemeConfig, {
+            lineStyle: nextLineStyle
+          })
+        );
+      }
+
+      return true;
+    } catch (error) {
+      this.onError?.(error);
+      return false;
     }
   }
 
@@ -284,6 +371,10 @@ class SimpleMindMapHost {
     }
     this.mindMap.renderer.setRootNodeCenter?.();
     return true;
+  }
+
+  toggleSelectionExpand() {
+    return this.toggleActiveExpand();
   }
 
   destroy() {
@@ -393,6 +484,20 @@ class SimpleMindMapHost {
     } catch (error) {
       this.onError?.(error);
       return normalized;
+    }
+  }
+
+  #resolveThemeDefaults() {
+    if (typeof this.resolveThemeDefaults !== "function") {
+      return {};
+    }
+
+    try {
+      const theme = this.resolveThemeDefaults();
+      return theme?.config && typeof theme.config === "object" ? cloneSerializable(theme.config) : {};
+    } catch (error) {
+      this.onError?.(error);
+      return {};
     }
   }
 

@@ -3,15 +3,17 @@ import { defineStore } from "pinia";
 
 import {
   loadEditorPaneWidth,
+  loadSettingsSection,
   loadUiLanguagePreference,
   loadSidebarCollapsed,
   loadWorkspaceSidebarWidth,
   saveEditorPaneWidth,
+  saveSettingsSection,
   saveWorkspaceSidebarWidth,
   saveSidebarCollapsed
 } from "@/services/storage";
 import { currentLanguage, setLanguage, t } from "@/services/i18n";
-import type { UiDensity, UiLanguage } from "@/types/workbench";
+import type { SettingsSectionId, UiDensity, UiLanguage } from "@/types/workbench";
 
 export const useUiStore = defineStore("ui", () => {
   const density = ref<UiDensity>("compact");
@@ -19,6 +21,7 @@ export const useUiStore = defineStore("ui", () => {
   const workspaceSidebarCollapsed = ref(loadSidebarCollapsed());
   const workspaceSidebarWidth = ref(loadWorkspaceSidebarWidth());
   const settingsOpen = ref(false);
+  const lastSettingsSection = ref<SettingsSectionId>(loadSettingsSection());
   const aiPanelOpen = ref(false);
   const editorPaneWidth = ref(loadEditorPaneWidth());
   const workbenchMainMode = ref<"default" | "create">("default");
@@ -40,6 +43,11 @@ export const useUiStore = defineStore("ui", () => {
 
   function setSettingsOpen(nextValue: boolean) {
     settingsOpen.value = nextValue;
+  }
+
+  function setLastSettingsSection(nextSection: SettingsSectionId) {
+    lastSettingsSection.value = nextSection;
+    saveSettingsSection(nextSection);
   }
 
   function setAiPanelOpen(nextValue: boolean) {
@@ -67,6 +75,7 @@ export const useUiStore = defineStore("ui", () => {
     workspaceSidebarCollapsed,
     workspaceSidebarWidth,
     settingsOpen,
+    lastSettingsSection,
     aiPanelOpen,
     editorPaneWidth,
     workbenchMainMode,
@@ -75,6 +84,7 @@ export const useUiStore = defineStore("ui", () => {
     setWorkspaceSidebarCollapsed,
     setWorkspaceSidebarWidth,
     setSettingsOpen,
+    setLastSettingsSection,
     setAiPanelOpen,
     setEditorPaneWidth,
     setWorkbenchMainMode,

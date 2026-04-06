@@ -11,6 +11,68 @@ const mindmapHostMock = vi.hoisted(() => {
     replaceDocument: vi.fn(),
     destroy: vi.fn(),
     flush: vi.fn(),
+    getInspectorSnapshot: vi.fn(() => ({
+      context: {
+        scope: "none",
+        selectionCount: 0,
+        hasSelection: false,
+        hasSingleSelection: false,
+        canToggleExpand: false,
+        canFocusNode: false,
+        hasChildren: false,
+        isExpanded: false,
+        titleKey: "mindmap.inspector.scope.canvas"
+      },
+      layout: "mindMap",
+      theme: {
+        backgroundColor: "#fafafa",
+        lineColor: "#549688",
+        lineStyle: "straight",
+        root: {
+          fontSize: 16,
+          fontWeight: "bold",
+          color: "#ffffff",
+          shape: "rectangle",
+          fillColor: "#549688",
+          borderColor: "transparent",
+          borderWidth: 0,
+          borderRadius: 5
+        },
+        second: {
+          fontSize: 16,
+          fontWeight: "normal",
+          color: "#565656",
+          shape: "rectangle",
+          fillColor: "#ffffff",
+          borderColor: "#549688",
+          borderWidth: 1,
+          borderRadius: 5,
+          marginX: 100,
+          marginY: 40,
+          lineColor: "#549688",
+          lineWidth: 1
+        },
+        node: {
+          fontSize: 14,
+          fontWeight: "normal",
+          color: "#6a6d6c",
+          shape: "rectangle",
+          fillColor: "transparent",
+          borderColor: "transparent",
+          borderWidth: 0,
+          borderRadius: 5,
+          marginX: 50,
+          marginY: 0,
+          lineColor: "#549688",
+          lineWidth: 1
+        }
+      }
+    })),
+    updateThemeSection: vi.fn(() => true),
+    replaceThemeConfig: vi.fn(() => true),
+    updateLayout: vi.fn(() => true),
+    toggleSelectionExpand: vi.fn(() => true),
+    focusActiveNode: vi.fn(),
     serializeDocument: vi.fn(() => '{\n  "root": {\n    "text": "Updated Root"\n  }\n}\n'),
     getSelectionState: vi.fn(() => ({
       count: 0,
@@ -74,6 +136,63 @@ describe("MindmapEditorSurface", () => {
     mindmapHostMock.host.serializeDocument.mockImplementation(
       () => '{\n  "root": {\n    "text": "Updated Root"\n  }\n}\n'
     );
+    mindmapHostMock.host.getInspectorSnapshot.mockImplementation(() => ({
+      context: {
+        scope: "none",
+        selectionCount: 0,
+        hasSelection: false,
+        hasSingleSelection: false,
+        canToggleExpand: false,
+        canFocusNode: false,
+        hasChildren: false,
+        isExpanded: false,
+        titleKey: "mindmap.inspector.scope.canvas"
+      },
+      layout: "mindMap",
+      theme: {
+        backgroundColor: "#fafafa",
+        lineColor: "#549688",
+        lineStyle: "straight",
+        root: {
+          fontSize: 16,
+          fontWeight: "bold",
+          color: "#ffffff",
+          shape: "rectangle",
+          fillColor: "#549688",
+          borderColor: "transparent",
+          borderWidth: 0,
+          borderRadius: 5
+        },
+        second: {
+          fontSize: 16,
+          fontWeight: "normal",
+          color: "#565656",
+          shape: "rectangle",
+          fillColor: "#ffffff",
+          borderColor: "#549688",
+          borderWidth: 1,
+          borderRadius: 5,
+          marginX: 100,
+          marginY: 40,
+          lineColor: "#549688",
+          lineWidth: 1
+        },
+        node: {
+          fontSize: 14,
+          fontWeight: "normal",
+          color: "#6a6d6c",
+          shape: "rectangle",
+          fillColor: "transparent",
+          borderColor: "transparent",
+          borderWidth: 0,
+          borderRadius: 5,
+          marginX: 50,
+          marginY: 0,
+          lineColor: "#549688",
+          lineWidth: 1
+        }
+      }
+    }));
     mindmapHostMock.host.getSelectionState.mockImplementation(() => ({
       count: 0,
       hasSelection: false,
@@ -131,7 +250,9 @@ describe("MindmapEditorSurface", () => {
         },
         theme: {
           template: "default",
-          config: {}
+          config: {
+            lineStyle: "straight"
+          }
         }
       })
     });
@@ -148,6 +269,106 @@ describe("MindmapEditorSurface", () => {
       filePath: "/ws/map.mindmap",
       text: '{\n  "root": {\n    "text": "Updated Root"\n  }\n}\n'
     });
+
+    wrapper.unmount();
+  });
+
+  it("starts collapsed and opens the inspector with selection-specific controls", async () => {
+    const documentStore = useDocumentStore();
+    const editorStore = useEditorStore();
+    editorStore.setMindmapInspectorOpen(false);
+    editorStore.setMindmapInspectorWidth(344);
+    Object.assign(documentStore.snapshot, {
+      name: "map.mindmap",
+      path: "/ws/map.mindmap",
+      kind: "mindmap-file",
+      source: '{\n  "root": {\n    "data": {\n      "text": "Root"\n    },\n    "children": []\n  }\n}\n',
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    mindmapHostMock.host.getInspectorSnapshot.mockImplementation(() => ({
+      context: {
+        scope: "second",
+        selectionCount: 1,
+        hasSelection: true,
+        hasSingleSelection: true,
+        canToggleExpand: true,
+        canFocusNode: true,
+        hasChildren: true,
+        isExpanded: true,
+        titleKey: "mindmap.inspector.scope.second"
+      },
+      layout: "mindMap",
+      theme: {
+        backgroundColor: "#fafafa",
+        lineColor: "#549688",
+        lineStyle: "straight",
+        second: {
+          fontSize: 16,
+          fontWeight: "normal",
+          color: "#565656",
+          textAlign: "left",
+          shape: "rectangle",
+          fillColor: "#ffffff",
+          borderColor: "#549688",
+          borderWidth: 1,
+          borderRadius: 5,
+          marginX: 100,
+          marginY: 40,
+          lineColor: "#549688",
+          lineWidth: 1
+        }
+      }
+    }));
+
+    const wrapper = mount(MindmapEditorSurface, {
+      global: {
+        plugins: [pinia]
+      },
+      attachTo: document.body
+    });
+
+    await flushPromises();
+
+    expect(editorStore.mindmapInspectorOpen).toBe(false);
+    expect(wrapper.text()).not.toContain("Format");
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("data-expanded")).toBe("false");
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').classes()).toEqual(
+      expect.arrayContaining(["absolute", "right-0"])
+    );
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("style")).toContain("width: 40px");
+
+    const openButton = wrapper.findAll("button").find((button) => button.attributes("aria-label") === "Open Mindmap format panel");
+    expect(openButton).toBeTruthy();
+
+    await openButton!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("data-expanded")).toBe("true");
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("style")).toContain("width: 344px");
+    expect(wrapper.text()).toContain("Second-level topic style");
+    expect(wrapper.text()).toContain("Text");
+    expect(wrapper.text()).toContain("Node Actions");
+
+    const fontSizeInput = wrapper.find('input[type="number"]');
+    await fontSizeInput.setValue("18");
+    await fontSizeInput.trigger("blur");
+    await flushPromises();
+
+    expect(mindmapHostMock.host.updateThemeSection).toHaveBeenCalledWith("second", { fontSize: 18 });
+    expect(mindmapHostMock.host.serializeDocument).toHaveBeenCalled();
+
+    const collapseHandle = wrapper.findAll("button").find((button) => button.attributes("aria-label") === "Resize mindmap format panel");
+    expect(collapseHandle).toBeTruthy();
+
+    await collapseHandle!.trigger("click");
+    await flushPromises();
+
+    expect(editorStore.mindmapInspectorOpen).toBe(false);
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("data-expanded")).toBe("false");
+    expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("style")).toContain("width: 40px");
+    expect(wrapper.text()).not.toContain("Second-level topic style");
 
     wrapper.unmount();
   });

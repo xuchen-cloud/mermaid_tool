@@ -1,6 +1,49 @@
-import { createDrawioHost } from "@/drawio/drawio-host.js";
+import {
+  buildDrawioEditorUrl,
+  createDrawioHost,
+  normalizeDrawioEmbedLanguage
+} from "@/drawio/drawio-host.js";
 
 describe("drawio host exports", () => {
+  it("builds draw.io iframe urls with a single shell protocol for chrome policy and cache revs", () => {
+    const url = new URL(
+      buildDrawioEditorUrl(undefined, {
+        embedLanguage: normalizeDrawioEmbedLanguage("zh-CN")
+      }),
+      "http://localhost"
+    );
+
+    expect(url.searchParams.get("ui")).toBe("min");
+    expect(url.searchParams.get("toolbar")).toBe("0");
+    expect(url.searchParams.get("embedProfile")).toBe("mermaid-shell-v1");
+    expect(url.searchParams.get("embedRev")).toBe("2026-04-06-shell-v7");
+    expect(url.searchParams.get("embedChromePolicy")).toBe("outer-zoom-only");
+    expect(url.searchParams.get("embedLanguage")).toBe("zh");
+  });
+
+  it("pushes outer language updates into the live draw.io iframe without reading inner changes back", () => {
+    const mountNode = document.createElement("div");
+    const host = createDrawioHost({ mountNode, language: "en" }) as any;
+    const postMessage = vi.fn();
+    const contentWindow = { postMessage };
+
+    host.ready = true;
+    host.iframe = {
+      contentWindow,
+      remove: vi.fn()
+    };
+
+    host.setLanguage("zh-CN");
+
+    expect(postMessage).toHaveBeenCalledWith(
+      JSON.stringify({
+        action: "mermaidLanguage",
+        language: "zh"
+      }),
+      "*"
+    );
+  });
+
   it("requests svg exports as text and resolves the returned markup", async () => {
     const mountNode = document.createElement("div");
     const host = createDrawioHost({ mountNode }) as any;

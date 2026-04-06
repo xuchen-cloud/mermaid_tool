@@ -247,6 +247,19 @@ function checkAllLoaded()
 };
 
 var t0 = new Date();
+var mermaidEmbedRev = (typeof urlParams !== 'undefined' && urlParams != null
+    ? (urlParams['embedRev'] || urlParams['rev'])
+    : null) || null;
+
+function withMermaidEmbedRev(path)
+{
+    if (mermaidEmbedRev == null || mermaidEmbedRev.length === 0)
+    {
+        return path;
+    }
+
+    return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'rev=' + encodeURIComponent(mermaidEmbedRev);
+};
 
 // Changes paths for local development environment
 if (urlParams['dev'] == '1')
@@ -267,7 +280,7 @@ if (urlParams['dev'] == '1')
 
     mxForceIncludes = false;
 
-    mxscript(drawDevUrl + 'js/PreConfig.js');
+    mxscript(drawDevUrl + withMermaidEmbedRev('js/PreConfig.js'));
     mxscript(drawDevUrl + 'js/diagramly/Init.js');
     mxscript(geBasePath + '/Init.js');
     mxscript(mxBasePath + '/mxClient.js');
@@ -284,7 +297,8 @@ if (urlParams['dev'] == '1')
         mxscript('js/desktop/ElectronApp.js');
     }
     
-    mxscript(drawDevUrl + 'js/PostConfig.js');
+    mxscript(drawDevUrl + withMermaidEmbedRev('js/mermaid/EmbedShellAdapter.js'));
+    mxscript(drawDevUrl + withMermaidEmbedRev('js/PostConfig.js'));
 }
 else
 {
@@ -316,7 +330,10 @@ else
                                 {
                                     mxscript('js/shapes-14-6-5.min.js', function()
                                     {
-                                        mxscript('js/PostConfig.js');
+                                        mxscript(withMermaidEmbedRev('js/mermaid/EmbedShellAdapter.js'), function()
+                                        {
+                                            mxscript(withMermaidEmbedRev('js/PostConfig.js'));
+                                        });
                                     });
                                 });
                             });
@@ -325,14 +342,17 @@ else
                 }
                 else if (!supportedDomain)
                 {
-                    mxscript('js/PostConfig.js');
+                    mxscript(withMermaidEmbedRev('js/mermaid/EmbedShellAdapter.js'), function()
+                    {
+                        mxscript(withMermaidEmbedRev('js/PostConfig.js'));
+                    });
                 }
             });
         };
         
         if (!supportedDomain || mxIsElectron)
         {
-            mxscript('js/PreConfig.js', loadAppJS);
+            mxscript(withMermaidEmbedRev('js/PreConfig.js'), loadAppJS);
         }
         else
         {
@@ -351,5 +371,4 @@ window.onerror = function()
         status.innerHTML = 'Page could not be loaded. Please try refreshing.';
     }
 };
-
 

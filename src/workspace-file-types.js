@@ -17,7 +17,7 @@ export const WORKSPACE_FILE_TYPES = Object.freeze({
 });
 
 export const DEFAULT_WORKSPACE_FILE_TYPE = "mermaid";
-export const DEFAULT_MERMAID_FILE_CONTENT = "flowchart TD\n";
+export const DEFAULT_MERMAID_FILE_CONTENT = "";
 
 export function normalizeWorkspaceFileType(fileType) {
   if (fileType === "drawio") {

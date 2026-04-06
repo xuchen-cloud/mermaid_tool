@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Mermaid Tool",
+  "productName": "FlowDesk",
   "version": "0.1.0",
   "identifier": "com.xuchen.mermaidtool",
   "build": {
@@ -13,7 +13,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Mermaid Tool",
+        "title": "FlowDesk",
         "label": "main",
         "width": 1400,
         "height": 900,

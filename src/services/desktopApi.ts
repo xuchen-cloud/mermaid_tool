@@ -20,6 +20,15 @@ const tauriCommandMap = {
   copyFileIntoWorkspace: "copy_file_into_workspace",
   saveBinaryFile: "save_binary_file",
   copyImageToClipboard: "copy_image_to_clipboard",
+  prepareAiBinarySources: "prepare_ai_binary_sources",
+  prepareAiUrlSource: "prepare_ai_url_source",
+  releaseAiInputSources: "release_ai_input_sources",
+  listAiShapeLibraryPacks: "list_ai_shape_library_packs",
+  listAiSkills: "list_ai_skills",
+  importAiSkillPackage: "import_ai_skill_package",
+  removeAiSkill: "remove_ai_skill",
+  setAiSkillEnabled: "set_ai_skill_enabled",
+  resolveAiExecutionPlan: "resolve_ai_execution_plan",
   loadAiSettings: "load_ai_settings",
   saveAiSettings: "save_ai_settings",
   generateAiMermaid: "generate_ai_mermaid",
@@ -49,6 +58,15 @@ const tauriMethodArgShape = {
   copyFileIntoWorkspace: "options",
   saveBinaryFile: "options",
   copyImageToClipboard: "options",
+  prepareAiBinarySources: "options",
+  prepareAiUrlSource: "options",
+  releaseAiInputSources: "options",
+  listAiShapeLibraryPacks: "options",
+  listAiSkills: "options",
+  importAiSkillPackage: "options",
+  removeAiSkill: "options",
+  setAiSkillEnabled: "options",
+  resolveAiExecutionPlan: "options",
   loadAiSettings: null,
   saveAiSettings: "options",
   generateAiMermaid: "options",
@@ -90,6 +108,37 @@ function normalizeBinaryArgs(method: DesktopMethod, args: unknown) {
       ...incoming,
       bytes: Array.from(view),
       buffer: undefined
+    };
+  }
+
+  if (
+    method === "prepareAiBinarySources" &&
+    args &&
+    typeof args === "object" &&
+    "items" in args
+  ) {
+    const incoming = args as {
+      items?: Array<{
+        buffer?: ArrayBuffer | Uint8Array;
+      }>;
+    };
+
+    return {
+      ...incoming,
+      items: Array.isArray(incoming.items)
+        ? incoming.items.map((item) => {
+            const view =
+              item?.buffer instanceof Uint8Array
+                ? item.buffer
+                : new Uint8Array(item?.buffer ?? new ArrayBuffer(0));
+
+            return {
+              ...item,
+              bytes: Array.from(view),
+              buffer: undefined
+            };
+          })
+        : []
     };
   }
 

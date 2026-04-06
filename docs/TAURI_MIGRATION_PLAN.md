@@ -1,5 +1,10 @@
 # Electron -> Tauri 迁移计划
 
+> 说明：
+> 本文档保留为迁移过程中的历史计划记录。
+> 当前已经落地的系统实现，请以 [`docs/SYSTEM_DESIGN.md`](/Users/xuchen/mermaid_tool/docs/SYSTEM_DESIGN.md) 为准；
+> 当前验证状态，请以 [`docs/TAURI_VALIDATION.md`](/Users/xuchen/mermaid_tool/docs/TAURI_VALIDATION.md) 为准。
+
 ## 1. 目标
 
 将当前基于 Electron 的 Mermaid 桌面工具迁移为基于 Tauri 的桌面应用，目标是：

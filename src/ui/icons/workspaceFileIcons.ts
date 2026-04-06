@@ -11,18 +11,12 @@ export interface WorkspaceFileTypeOption {
 }
 
 const FILE_TYPE_ICONS: Record<WorkspaceFileType, Component> = {
-  mindmap: BrainCircuit,
   mermaid: FileCodeCorner,
-  drawio: Workflow
+  drawio: Workflow,
+  mindmap: BrainCircuit
 };
 
 export const WORKSPACE_FILE_TYPE_OPTIONS: WorkspaceFileTypeOption[] = [
-  {
-    fileType: "mindmap",
-    emptyStateLabelKey: "workspace.newMindmapFile",
-    menuLabelKey: "workspace.context.newMindmapFile",
-    descriptionKey: "workbench.create.mindmap.description"
-  },
   {
     fileType: "mermaid",
     emptyStateLabelKey: "workspace.newMermaidFile",
@@ -34,6 +28,12 @@ export const WORKSPACE_FILE_TYPE_OPTIONS: WorkspaceFileTypeOption[] = [
     emptyStateLabelKey: "workspace.newDrawioFile",
     menuLabelKey: "workspace.context.newDrawioFile",
     descriptionKey: "workbench.create.drawio.description"
+  },
+  {
+    fileType: "mindmap",
+    emptyStateLabelKey: "workspace.newMindmapFile",
+    menuLabelKey: "workspace.context.newMindmapFile",
+    descriptionKey: "workbench.create.mindmap.description"
   }
 ];
 

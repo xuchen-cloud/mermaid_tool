@@ -1,6 +1,9 @@
 import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 import type { WorkspaceNode, WorkspaceSortMode } from "@/types/workbench";
+import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
+import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -177,6 +180,53 @@ describe("workspace store", () => {
     expect(workspaceStore.state.pendingCreate).toBeNull();
     expect(workspaceStore.state.selectedPath).toBe("/ws/system-map.drawio");
     expect(documentStore.snapshot.path).toBe("/ws/system-map.drawio");
+  });
+
+  it("creates a default-named file immediately when no draft name is provided", async () => {
+    const createWorkspaceEntry = vi.fn(async ({ name }: { name?: string }) => ({
+      kind: "file",
+      path: `/ws/${name || "untitled"}.mindmap`,
+      fileType: "mindmap"
+    }));
+    const openWorkspace = vi.fn(async () => ({
+      rootPath: "/ws",
+      root: createDirectory("/ws", "ws"),
+      children: [createFile("/ws/untitled.mindmap", "untitled.mindmap", "mindmap")],
+      suggestedFilePath: null
+    }));
+    const readTextFile = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      filePath,
+      text: "# untitled"
+    }));
+
+    window.__MERMAID_TOOL_DESKTOP_API__ = {
+      createWorkspaceEntry,
+      openWorkspace,
+      readTextFile
+    };
+
+    const workspaceStore = useWorkspaceStore();
+    const documentStore = useDocumentStore();
+
+    seedWorkspaceState(workspaceStore, {
+      rootChildren: [],
+      selectedPath: "/ws"
+    });
+
+    const result = await workspaceStore.createWorkspaceFile({
+      parentPath: "/ws",
+      fileType: "mindmap"
+    });
+
+    expect(createWorkspaceEntry).toHaveBeenCalledWith({
+      parentPath: "/ws",
+      kind: "file",
+      fileType: "mindmap"
+    });
+    expect(result?.path).toBe("/ws/untitled.mindmap");
+    expect(workspaceStore.state.pendingCreate).toBeNull();
+    expect(workspaceStore.state.selectedPath).toBe("/ws/untitled.mindmap");
+    expect(documentStore.snapshot.path).toBe("/ws/untitled.mindmap");
   });
 
   it("inserts pending files at the top when sorting by created time", () => {
@@ -495,7 +545,7 @@ describe("workspace store", () => {
     expect(documentStore.snapshot.source).toBe("");
   });
 
-  it("blocks file switching when Mermaid AI discard confirmation is cancelled", async () => {
+  it("allows switching files when a completed Mermaid result has not been reopened", async () => {
     const readTextFile = vi.fn(async ({ filePath }: { filePath: string }) => ({
       filePath,
       text: "flowchart TD\n  X --> Y"
@@ -520,57 +570,180 @@ describe("workspace store", () => {
     documentStore.updateOpenedPath("/ws/current.mmd", "current.mmd");
     documentStore.snapshot.kind = "mermaid-file";
     documentStore.snapshot.source = "flowchart TD\n  A --> B";
-    await aiStore.openMermaidInline("modify");
-    aiStore.mermaidSession.prompt = "Update the draft";
-    aiStore.handleMermaidDraftChange("flowchart TD\n  A --> C");
-
-    vi.spyOn(window, "confirm").mockReturnValue(false);
-
-    await workspaceStore.selectPath("/ws/next.mmd");
-
-    expect(window.confirm).toHaveBeenCalled();
-    expect(readTextFile).not.toHaveBeenCalled();
-    expect(workspaceStore.state.selectedPath).toBe("/ws/current.mmd");
-    expect(documentStore.snapshot.path).toBe("/ws/current.mmd");
-    expect(aiStore.mermaidSession.open).toBe(true);
-  });
-
-  it("closes Mermaid AI draft after discard confirmation and then switches files", async () => {
-    const readTextFile = vi.fn(async ({ filePath }: { filePath: string }) => ({
-      filePath,
-      text: "flowchart TD\n  X --> Y"
-    }));
-
-    window.__MERMAID_TOOL_DESKTOP_API__ = {
-      readTextFile
+    await nextTick();
+    aiStore.mermaidSession = {
+      ...aiStore.mermaidSession,
+      open: true,
+      mode: "modify",
+      documentPath: "/ws/current.mmd",
+      documentName: "current.mmd",
+      draft: "flowchart TD\n  A --> C",
+      prompt: "Update the draft",
+      hasProposal: true,
+      hasUnacceptedChanges: true,
+      panelCollapsed: true,
+      generating: false,
+      valid: true,
+      repaired: false,
+      sourceCode: "flowchart TD\n  A --> B",
+      compareShowingOriginal: false,
+      streamBuffer: "",
+      thinkingText: "",
+      hasStreamedContent: true,
+      error: "",
+      statusKey: "ai.status.valid",
+      statusMessageKey: "ai.status.validMessage",
+      requiresResolution: false,
+      lastValidationError: "",
+      lastGeneratedDraft: "flowchart TD\n  A --> C",
+      model: "mock-model",
+      requestToken: 1
     };
-
-    const workspaceStore = useWorkspaceStore();
-    const documentStore = useDocumentStore();
-    const aiStore = useAiStore();
-
-    seedWorkspaceState(workspaceStore, {
-      rootChildren: [
-        createFile("/ws/current.mmd", "current.mmd", "mermaid"),
-        createFile("/ws/next.mmd", "next.mmd", "mermaid")
-      ],
-      selectedPath: "/ws/current.mmd"
-    });
-
-    documentStore.updateOpenedPath("/ws/current.mmd", "current.mmd");
-    documentStore.snapshot.kind = "mermaid-file";
-    documentStore.snapshot.source = "flowchart TD\n  A --> B";
-    await aiStore.openMermaidInline("modify");
-    aiStore.mermaidSession.prompt = "Update the draft";
-    aiStore.handleMermaidDraftChange("flowchart TD\n  A --> C");
-
-    vi.spyOn(window, "confirm").mockReturnValue(true);
 
     await workspaceStore.selectPath("/ws/next.mmd");
 
     expect(readTextFile).toHaveBeenCalledWith({ filePath: "/ws/next.mmd" });
     expect(workspaceStore.state.selectedPath).toBe("/ws/next.mmd");
     expect(documentStore.snapshot.path).toBe("/ws/next.mmd");
-    expect(aiStore.mermaidSession.open).toBe(false);
+  });
+
+  it("blocks switching files and closing the active tab after a completed Mermaid result has been reopened", async () => {
+    const readTextFile = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      filePath,
+      text: "flowchart TD\n  X --> Y"
+    }));
+
+    window.__MERMAID_TOOL_DESKTOP_API__ = {
+      readTextFile
+    };
+
+    const workspaceStore = useWorkspaceStore();
+    const appStore = useAppStore();
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+
+    seedWorkspaceState(workspaceStore, {
+      rootChildren: [
+        createFile("/ws/current.mmd", "current.mmd", "mermaid"),
+        createFile("/ws/next.mmd", "next.mmd", "mermaid")
+      ],
+      selectedPath: "/ws/current.mmd",
+      openTabs: ["/ws/current.mmd", "/ws/next.mmd"]
+    });
+
+    documentStore.updateOpenedPath("/ws/current.mmd", "current.mmd");
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.source = "flowchart TD\n  A --> B";
+    await nextTick();
+    aiStore.mermaidSession = {
+      ...aiStore.mermaidSession,
+      open: true,
+      mode: "modify",
+      documentPath: "/ws/current.mmd",
+      documentName: "current.mmd",
+      draft: "flowchart TD\n  A --> C",
+      prompt: "Update the draft",
+      hasProposal: true,
+      hasUnacceptedChanges: true,
+      panelCollapsed: true,
+      generating: false,
+      valid: true,
+      repaired: false,
+      sourceCode: "flowchart TD\n  A --> B",
+      compareShowingOriginal: false,
+      streamBuffer: "",
+      thinkingText: "",
+      hasStreamedContent: true,
+      error: "",
+      statusKey: "ai.status.valid",
+      statusMessageKey: "ai.status.validMessage",
+      requiresResolution: false,
+      lastValidationError: "",
+      lastGeneratedDraft: "flowchart TD\n  A --> C",
+      model: "mock-model",
+      requestToken: 2
+    };
+    await aiStore.openActiveContextualAi();
+    expect(aiStore.mermaidSession.requiresResolution).toBe(true);
+
+    await workspaceStore.selectPath("/ws/next.mmd");
+    await workspaceStore.closeTab("/ws/current.mmd");
+
+    expect(readTextFile).not.toHaveBeenCalled();
+    expect(workspaceStore.state.selectedPath).toBe("/ws/current.mmd");
+    expect(workspaceStore.state.openTabs).toEqual(["/ws/current.mmd", "/ws/next.mmd"]);
+    expect(documentStore.snapshot.path).toBe("/ws/current.mmd");
+    expect(appStore.status.message).toBe(t("ai.navigation.locked"));
+  });
+
+  it("auto-collapses an expanded running Mermaid session before switching files", async () => {
+    const readTextFile = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      filePath,
+      text: "flowchart TD\n  X --> Y"
+    }));
+
+    window.__MERMAID_TOOL_DESKTOP_API__ = {
+      readTextFile
+    };
+
+    const workspaceStore = useWorkspaceStore();
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+
+    seedWorkspaceState(workspaceStore, {
+      rootChildren: [
+        createFile("/ws/current.mmd", "current.mmd", "mermaid"),
+        createFile("/ws/next.mmd", "next.mmd", "mermaid")
+      ],
+      selectedPath: "/ws/current.mmd"
+    });
+
+    documentStore.updateOpenedPath("/ws/current.mmd", "current.mmd");
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.source = "flowchart TD\n  A --> B";
+    await nextTick();
+    aiStore.mermaidSession = {
+      ...aiStore.mermaidSession,
+      open: true,
+      mode: "modify",
+      documentPath: "/ws/current.mmd",
+      documentName: "current.mmd",
+      draft: "flowchart TD\n  A --> B",
+      prompt: "Update the draft",
+      hasProposal: false,
+      hasUnacceptedChanges: false,
+      panelCollapsed: false,
+      generating: true,
+      valid: false,
+      repaired: false,
+      sourceCode: "flowchart TD\n  A --> B",
+      compareShowingOriginal: false,
+      streamBuffer: "",
+      thinkingText: "",
+      hasStreamedContent: false,
+      error: "",
+      statusKey: "ai.status.generating",
+      statusMessageKey: "ai.status.generatingMessage",
+      requiresResolution: false,
+      lastValidationError: "",
+      lastGeneratedDraft: "",
+      model: "mock-model",
+      requestToken: 3
+    };
+
+    await workspaceStore.selectPath("/ws/next.mmd");
+
+    expect(readTextFile).toHaveBeenCalledWith({ filePath: "/ws/next.mmd" });
+    expect(workspaceStore.state.selectedPath).toBe("/ws/next.mmd");
+    expect(documentStore.snapshot.path).toBe("/ws/next.mmd");
+
+    documentStore.updateOpenedPath("/ws/current.mmd", "current.mmd");
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.source = "flowchart TD\n  A --> B";
+    await nextTick();
+
+    expect(aiStore.mermaidSession.open).toBe(true);
+    expect(aiStore.mermaidSession.panelCollapsed).toBe(true);
+    expect(aiStore.mermaidSession.generating).toBe(true);
   });
 });

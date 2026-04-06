@@ -6,11 +6,29 @@ export type WorkspaceFileType = "mermaid" | "drawio" | "mindmap";
 export type WorkspaceSortMode = "name" | "updated" | "created";
 export type UiDensity = "compact" | "comfortable";
 export type UiLanguage = "zh-CN" | "en";
+export type SettingsSectionId =
+  | "workspace"
+  | "editor-appearance"
+  | "diagram-defaults"
+  | "ai-connection"
+  | "ai-prompts"
+  | "ai-skills";
 export type StatusTone = "idle" | "success" | "warning" | "error" | "rendering";
 export type ExportTarget = "svg" | "png" | "jpeg" | "pptx" | "drawio" | "mindmap";
 export type AiMode = "new" | "modify";
 export type AiPromptFamily = "mermaid" | "drawio" | "mindmap";
 export type AiPromptMode = "default" | "custom";
+export type AiTool = "mermaid" | "drawio" | "mindmap";
+export type AiExecutionStage = "generate" | "repair";
+export type AiExecutionSelectionMode = "manual" | "auto" | "none";
+export type AiSkillSource = "builtin" | "local";
+export type AiSessionStage =
+  | "idle"
+  | "drafting"
+  | "running"
+  | "completed-success"
+  | "completed-error";
+export type AiTriggerState = "idle" | "running" | "success" | "error";
 
 export interface WorkspaceNode {
   type: WorkspaceNodeType;
@@ -75,6 +93,27 @@ export interface DocumentSnapshot {
 export interface EditorSelection {
   start: number;
   end: number;
+}
+
+export type MindmapInspectorScope = "none" | "root" | "second" | "node" | "mixed";
+
+export interface MindmapInspectorContext {
+  scope: MindmapInspectorScope;
+  selectionCount: number;
+  hasSelection: boolean;
+  hasSingleSelection: boolean;
+  canToggleExpand: boolean;
+  canFocusNode: boolean;
+  hasChildren: boolean;
+  isExpanded: boolean;
+  titleKey: string;
+  helperKey?: string;
+}
+
+export interface MindmapInspectorSnapshot {
+  context: MindmapInspectorContext;
+  layout: string;
+  theme: Record<string, any>;
 }
 
 export interface PreviewDimensions {
@@ -146,6 +185,7 @@ export interface ThemeTokens {
     bg: string;
     bgSubtle: string;
     bgMuted: string;
+    canvas: string;
     bgHover: string;
     bgActive: string;
     border: string;
@@ -270,6 +310,41 @@ export interface AiSettingsSnapshot {
   runtimeSupported: boolean;
 }
 
+export type AiInputSourceKind = "image" | "pdf" | "text" | "url";
+
+export interface AiInputSourceSummary {
+  id: string;
+  kind: AiInputSourceKind;
+  name: string;
+  mimeType?: string | null;
+  charCount?: number | null;
+  sourceUri?: string | null;
+  previewDataUrl?: string | null;
+}
+
+export interface AiBinarySourceUploadItem {
+  name: string;
+  mimeType?: string | null;
+  buffer: ArrayBuffer | Uint8Array;
+}
+
+export interface PrepareAiBinarySourcesPayload {
+  items: AiBinarySourceUploadItem[];
+}
+
+export interface PrepareAiBinarySourcesResult {
+  sources: AiInputSourceSummary[];
+  errors: string[];
+}
+
+export interface PrepareAiUrlSourcePayload {
+  url: string;
+}
+
+export interface ReleaseAiInputSourcesPayload {
+  sourceIds: string[];
+}
+
 export interface SaveAiSettingsPayload {
   enabled: boolean;
   baseUrl: string;
@@ -284,13 +359,132 @@ export interface SaveAiSettingsPayload {
   clearToken?: boolean;
 }
 
+export interface ShapeLibraryPack {
+  id: string;
+  tool: AiTool;
+  syntaxKind: string;
+  vendorRevision: string;
+  aliases: string[];
+  searchTags: string[];
+  stylePrefixes: string[];
+  allowedShapes: string[];
+  allowedParams: Record<string, string[]>;
+  usageTemplates: string[];
+  degradeTo: string[];
+  snippetTemplates: {
+    generate?: string;
+    repair?: string;
+  };
+  assetRefs: string[];
+}
+
+export interface SkillMatchRule {
+  keywords: string[];
+  intents: string[];
+  mode: AiMode[];
+  inputSources: AiInputSourceKind[];
+  priority: number;
+}
+
+export interface SkillPromptFragments {
+  generate: string[];
+  repair: string[];
+}
+
+export interface SkillOutputPolicy {
+  preferVisibleLabels?: boolean;
+  fallbackToStandardShapes?: boolean;
+}
+
+export interface SkillManifest {
+  schemaVersion: number;
+  id: string;
+  tool: AiTool;
+  title: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  match: SkillMatchRule;
+  promptFragments: SkillPromptFragments;
+  libraryRefs: string[];
+  protocolRules: string[];
+  outputPolicy: SkillOutputPolicy;
+  examples: string[];
+}
+
+export interface AiSkillDescriptor extends SkillManifest {
+  source: AiSkillSource;
+  readOnly: boolean;
+}
+
+export interface AiExecutionPlanReasonItem {
+  kind: string;
+  value: string;
+  score?: number;
+}
+
+export interface AiExecutionPlanSnapshot {
+  executionPlanId: string;
+  snapshotHash: string;
+  tool: AiTool;
+  stage: AiExecutionStage;
+  selectionMode: AiExecutionSelectionMode;
+  selectedSkillIds: string[];
+  selectedLibraryIds: string[];
+  reason: AiExecutionPlanReasonItem[];
+  compiledProtocolProfile: string;
+  compiledPromptProfileVersion: string;
+  createdAt: number;
+}
+
+export interface ResolveAiExecutionPlanPayload {
+  tool: AiTool;
+  prompt: string;
+  mode: AiMode;
+  inputSourceIds?: string[] | null;
+  manualSkillIds?: string[] | null;
+  executionStage?: AiExecutionStage | null;
+}
+
+export interface ResolveAiExecutionPlanResult extends AiExecutionPlanSnapshot {
+  selectedSkills: AiSkillDescriptor[];
+  selectedLibraries: ShapeLibraryPack[];
+}
+
+export interface ListAiShapeLibraryPacksPayload {
+  tool?: AiTool | null;
+}
+
+export interface ListAiSkillsPayload {
+  tool?: AiTool | null;
+}
+
+export interface ImportAiSkillPackagePayload {
+  packagePath: string;
+}
+
+export interface RemoveAiSkillPayload {
+  tool: AiTool;
+  skillId: string;
+}
+
+export interface SetAiSkillEnabledPayload {
+  tool: AiTool;
+  skillId: string;
+  enabled: boolean;
+}
+
 export interface GenerateAiMermaidPayload {
   prompt: string;
   currentCode?: string | null;
   mergeMode?: boolean | null;
   previousCode?: string | null;
   validationError?: string | null;
+  inputSourceIds?: string[] | null;
   requestToken?: number | null;
+  executionPlanId?: string | null;
+  executionSnapshotHash?: string | null;
+  executionStage?: AiExecutionStage | null;
 }
 
 export interface GenerateAiMermaidResult {
@@ -304,7 +498,11 @@ export interface GenerateAiDrawioPayload {
   mergeMode?: boolean | null;
   previousXml?: string | null;
   validationError?: string | null;
+  inputSourceIds?: string[] | null;
   requestToken?: number | null;
+  executionPlanId?: string | null;
+  executionSnapshotHash?: string | null;
+  executionStage?: AiExecutionStage | null;
 }
 
 export interface GenerateAiDrawioResult {
@@ -318,7 +516,11 @@ export interface GenerateAiMindmapPayload {
   mergeMode?: boolean | null;
   previousMarkdown?: string | null;
   validationError?: string | null;
+  inputSourceIds?: string[] | null;
   requestToken?: number | null;
+  executionPlanId?: string | null;
+  executionSnapshotHash?: string | null;
+  executionStage?: AiExecutionStage | null;
 }
 
 export interface GenerateAiMindmapResult {
@@ -326,7 +528,16 @@ export interface GenerateAiMindmapResult {
   model: string;
 }
 
-export interface MermaidInlineAiSession {
+export interface AiSessionInputState {
+  inputSources: AiInputSourceSummary[];
+  inputBusy: boolean;
+  inputDragActive: boolean;
+  inputError: string;
+  manualSkillIds: string[];
+  executionPlan: AiExecutionPlanSnapshot | null;
+}
+
+export interface MermaidInlineAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
   documentPath: string | null;
@@ -340,28 +551,32 @@ export interface MermaidInlineAiSession {
   valid: boolean;
   repaired: boolean;
   sourceCode: string;
+  compareShowingOriginal: boolean;
   streamBuffer: string;
   thinkingText: string;
   hasStreamedContent: boolean;
   error: string;
   statusKey: string;
   statusMessageKey: string;
+  requiresResolution: boolean;
   lastValidationError: string;
   lastGeneratedDraft: string;
   model: string;
   requestToken: number;
 }
 
-export interface DrawioAiSession {
+export interface DrawioAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
   prompt: string;
+  panelCollapsed: boolean;
   generating: boolean;
   valid: boolean;
   repaired: boolean;
   proposal: string;
   originalXml: string;
   previewApplied: boolean;
+  previewShowingProposal: boolean;
   compareShowingOriginal: boolean;
   repairAvailable: boolean;
   thinkingText: string;
@@ -369,14 +584,16 @@ export interface DrawioAiSession {
   error: string;
   statusKey: string;
   statusMessageKey: string;
+  requiresResolution: boolean;
   model: string;
   requestToken: number;
 }
 
-export interface MindmapAiSession {
+export interface MindmapAiSession extends AiSessionInputState {
   open: boolean;
   mode: AiMode;
   prompt: string;
+  panelCollapsed: boolean;
   generating: boolean;
   valid: boolean;
   repaired: boolean;
@@ -384,6 +601,7 @@ export interface MindmapAiSession {
   originalMarkdown: string;
   originalSource: string;
   previewApplied: boolean;
+  previewShowingProposal: boolean;
   compareShowingOriginal: boolean;
   repairAvailable: boolean;
   thinkingText: string;
@@ -391,6 +609,7 @@ export interface MindmapAiSession {
   error: string;
   statusKey: string;
   statusMessageKey: string;
+  requiresResolution: boolean;
   model: string;
   requestToken: number;
 }
@@ -474,6 +693,15 @@ export interface DesktopApi {
   copyImageToClipboard(options: {
     buffer: ArrayBuffer | Uint8Array;
   }): Promise<boolean>;
+  prepareAiBinarySources(options: PrepareAiBinarySourcesPayload): Promise<PrepareAiBinarySourcesResult>;
+  prepareAiUrlSource(options: PrepareAiUrlSourcePayload): Promise<AiInputSourceSummary>;
+  releaseAiInputSources(options: ReleaseAiInputSourcesPayload): Promise<boolean>;
+  listAiShapeLibraryPacks(options?: ListAiShapeLibraryPacksPayload): Promise<ShapeLibraryPack[]>;
+  listAiSkills(options?: ListAiSkillsPayload): Promise<AiSkillDescriptor[]>;
+  importAiSkillPackage(options: ImportAiSkillPackagePayload): Promise<AiSkillDescriptor>;
+  removeAiSkill(options: RemoveAiSkillPayload): Promise<boolean>;
+  setAiSkillEnabled(options: SetAiSkillEnabledPayload): Promise<AiSkillDescriptor>;
+  resolveAiExecutionPlan(options: ResolveAiExecutionPlanPayload): Promise<ResolveAiExecutionPlanResult>;
   loadAiSettings(): Promise<AiSettingsSnapshot>;
   saveAiSettings(options: SaveAiSettingsPayload): Promise<AiSettingsSnapshot>;
   generateAiMermaid(options: GenerateAiMermaidPayload): Promise<GenerateAiMermaidResult>;

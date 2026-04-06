@@ -150,9 +150,9 @@ async function blobToImage(blob: Blob) {
 async function convertBlobToRasterFormat(
   blob: Blob,
   format: "png" | "jpeg",
-  backgroundColor = resolveThemeColor("--color-bg-subtle", "#fbfbfa")
+  backgroundColor = resolveThemeColor("--color-canvas", "#f5f5f4")
 ) {
-  const resolvedBackgroundColor = normalizeCssColor(backgroundColor, "#fbfbfa");
+  const resolvedBackgroundColor = normalizeCssColor(backgroundColor, "#f5f5f4");
 
   if (format === "png" && blob.type === "image/png") {
     return blob;
@@ -268,7 +268,7 @@ export function buildExportableSvg(
   stripSvgExportSizing(svg);
 
   if (backgroundColor) {
-    const resolvedBackgroundColor = normalizeCssColor(backgroundColor, "#fbfbfa");
+    const resolvedBackgroundColor = normalizeCssColor(backgroundColor, "#f5f5f4");
     const background = doc.createElementNS("http://www.w3.org/2000/svg", "rect");
     background.setAttribute("x", "0");
     background.setAttribute("y", "0");
@@ -292,7 +292,7 @@ export async function rasterizeSvgToBlob(
     format === "jpeg"
       ? normalizeCssColor(
           backgroundColor,
-          resolveThemeColor("--color-bg-subtle", "#fbfbfa")
+          resolveThemeColor("--color-canvas", "#f5f5f4")
         )
       : null;
   const preparedSvg = buildExportableSvg(svgMarkup, resolvedBackgroundColor);
@@ -425,7 +425,7 @@ export async function exportPptxFile(options: {
     { buildPptThemeFromMermaidConfig },
     { buildDiagramPptxBytes }
   ] = await Promise.all([
-    import("@/app/mermaid-document.js"),
+    import("@/shared/mermaid-document.js"),
     import("@/mermaid-config.js"),
     import("@/ppt/export-pptx.js")
   ]);

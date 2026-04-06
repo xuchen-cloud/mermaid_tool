@@ -71,19 +71,11 @@ async function createWorkspaceDocument(fileType: WorkspaceFileType) {
     return;
   }
 
-  if (hasCreateFileName.value) {
-    await workspaceStore.createWorkspaceFile({
-      parentPath,
-      fileType,
-      draftName: createFileName.value
-    });
-  } else {
-    await workspaceStore.beginCreateEntry({
-      parentPath,
-      kind: "file",
-      fileType
-    });
-  }
+  await workspaceStore.createWorkspaceFile({
+    parentPath,
+    fileType,
+    draftName: createFileName.value
+  });
 
   createFileName.value = "";
   uiStore.setWorkbenchMainMode("default");
@@ -120,7 +112,7 @@ function closeCreateGuide() {
 
 <template>
   <section class="flex min-h-0 flex-1 items-center justify-center bg-[radial-gradient(circle_at_top,rgba(35,131,226,0.09),transparent_42%),linear-gradient(180deg,var(--color-bg-subtle),var(--color-bg))] px-6 py-8">
-    <div class="surface-panel w-full max-w-5xl overflow-hidden px-8 py-8 sm:px-10">
+    <div class="w-full max-w-5xl overflow-hidden rounded-xl border border-border bg-bg px-8 py-8 shadow-sm sm:px-10">
       <div class="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
         <div class="max-w-2xl space-y-3">
           <p class="text-caption uppercase tracking-[0.18em] text-text-soft">

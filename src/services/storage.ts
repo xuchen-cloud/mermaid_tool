@@ -2,28 +2,43 @@ import {
   clipboardFormatStorageKey,
   editorFontSizeStorageKey,
   editorPaneWidthStorageKey,
+  mindmapDefaultLayoutStorageKey,
+  mindmapDefaultLineStyleStorageKey,
+  mindmapInspectorOpenStorageKey,
+  mindmapInspectorWidthStorageKey,
   mermaidConfigStorageKey,
   mermaidThemeModeStorageKey,
   mindmapThemePresetStorageKey,
   recentWorkspacesStorageKey,
+  settingsSectionStorageKey,
   uiLanguageStorageKey,
   workspaceFileStorageKey,
   workspaceRootStorageKey,
   workspaceSidebarCollapsedStorageKey,
   workspaceSidebarWidthStorageKey,
   workspaceSortModeStorageKey
-} from "@/app/constants.js";
-import { loadUiLanguage, normalizeUiLanguage } from "@/app/i18n.js";
-import type { RecentWorkspaceEntry, UiLanguage, WorkspaceSortMode } from "@/types/workbench";
+} from "@/shared/constants.js";
+import { loadUiLanguage, normalizeUiLanguage } from "@/shared/i18n.js";
+import type {
+  RecentWorkspaceEntry,
+  SettingsSectionId,
+  UiLanguage,
+  WorkspaceSortMode
+} from "@/types/workbench";
 
 export const storageKeys = {
   clipboardFormat: clipboardFormatStorageKey,
   editorFontSize: editorFontSizeStorageKey,
   editorPaneWidth: editorPaneWidthStorageKey,
+  mindmapDefaultLayout: mindmapDefaultLayoutStorageKey,
+  mindmapDefaultLineStyle: mindmapDefaultLineStyleStorageKey,
+  mindmapInspectorOpen: mindmapInspectorOpenStorageKey,
+  mindmapInspectorWidth: mindmapInspectorWidthStorageKey,
   mermaidConfig: mermaidConfigStorageKey,
   mermaidThemeMode: mermaidThemeModeStorageKey,
   mindmapThemePreset: mindmapThemePresetStorageKey,
   recentWorkspaces: recentWorkspacesStorageKey,
+  settingsSection: settingsSectionStorageKey,
   uiLanguage: uiLanguageStorageKey,
   workspaceFile: workspaceFileStorageKey,
   workspaceRoot: workspaceRootStorageKey,
@@ -137,6 +152,75 @@ export function loadEditorPaneWidth() {
 
 export function saveEditorPaneWidth(width: number) {
   window.localStorage.setItem(storageKeys.editorPaneWidth, String(width));
+}
+
+export function loadMindmapInspectorOpen() {
+  return window.localStorage.getItem(storageKeys.mindmapInspectorOpen) === "true";
+}
+
+export function saveMindmapInspectorOpen(open: boolean) {
+  window.localStorage.setItem(storageKeys.mindmapInspectorOpen, String(open));
+}
+
+export function loadMindmapInspectorWidth() {
+  const value = Number.parseInt(
+    window.localStorage.getItem(storageKeys.mindmapInspectorWidth) ?? "",
+    10
+  );
+  return Number.isFinite(value) ? Math.max(280, Math.min(420, value)) : 332;
+}
+
+export function saveMindmapInspectorWidth(width: number) {
+  window.localStorage.setItem(storageKeys.mindmapInspectorWidth, String(width));
+}
+
+export function loadMindmapDefaultLayout() {
+  const saved = window.localStorage.getItem(storageKeys.mindmapDefaultLayout);
+  switch (saved) {
+    case "logicalStructure":
+    case "organizationStructure":
+      return saved;
+    default:
+      return "mindMap";
+  }
+}
+
+export function saveMindmapDefaultLayout(layout: string) {
+  window.localStorage.setItem(storageKeys.mindmapDefaultLayout, layout);
+}
+
+export function loadMindmapDefaultLineStyle() {
+  const saved = window.localStorage.getItem(storageKeys.mindmapDefaultLineStyle);
+  switch (saved) {
+    case "curve":
+    case "direct":
+      return saved;
+    default:
+      return "straight";
+  }
+}
+
+export function saveMindmapDefaultLineStyle(lineStyle: string) {
+  window.localStorage.setItem(storageKeys.mindmapDefaultLineStyle, lineStyle);
+}
+
+export function loadSettingsSection(): SettingsSectionId {
+  const saved = window.localStorage.getItem(storageKeys.settingsSection);
+  switch (saved) {
+    case "diagram-defaults":
+    case "ai-connection":
+    case "ai-prompts":
+    case "ai-skills":
+      return saved;
+    case "editor-appearance":
+      return "diagram-defaults";
+    default:
+      return "workspace";
+  }
+}
+
+export function saveSettingsSection(section: SettingsSectionId) {
+  window.localStorage.setItem(storageKeys.settingsSection, section);
 }
 
 export function loadEditorFontSize() {

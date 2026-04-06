@@ -1,0 +1,155 @@
+:root {
+  --fd-color-surface-default: #ffffff;
+  --fd-color-surface-subtle: #fbfbfa;
+  --fd-color-surface-muted: #f7f6f3;
+  --fd-color-surface-canvas: #f5f5f4;
+  --fd-color-surface-disabled: #f3f1ed;
+  --fd-color-surface-hover: rgba(55, 53, 47, 0.08);
+  --fd-color-surface-active: rgba(55, 53, 47, 0.12);
+  --fd-color-surface-overlay: rgba(15, 15, 15, 0.24);
+
+  --fd-color-border-default: rgba(55, 53, 47, 0.09);
+  --fd-color-border-strong: rgba(55, 53, 47, 0.16);
+  --fd-color-border-disabled: rgba(55, 53, 47, 0.06);
+
+  --fd-color-text-primary: #37352f;
+  --fd-color-text-secondary: rgba(55, 53, 47, 0.65);
+  --fd-color-text-tertiary: rgba(55, 53, 47, 0.45);
+  --fd-color-text-disabled: rgba(55, 53, 47, 0.3);
+
+  --fd-color-accent-primary: #2383e2;
+  --fd-color-accent-ring: rgba(35, 131, 226, 0.18);
+
+  --fd-color-feedback-success: #0f7b6c;
+  --fd-color-feedback-warning: #9b6b24;
+  --fd-color-feedback-danger: #d44c47;
+
+  --fd-color-utility-scrollbar-thumb: rgba(55, 53, 47, 0.18);
+  --fd-color-utility-scrollbar-thumb-hover: rgba(55, 53, 47, 0.28);
+
+  --fd-font-family-ui: SF Pro Text, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  --fd-font-family-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", Georgia, serif;
+  --fd-font-family-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --fd-font-weight-regular: 400;
+  --fd-font-weight-medium: 500;
+  --fd-font-weight-semibold: 600;
+
+  --fd-text-caption-size: 11px;
+  --fd-text-caption-line-height: 16px;
+  --fd-text-ui-size: 12px;
+  --fd-text-ui-line-height: 18px;
+  --fd-text-body-size: 14px;
+  --fd-text-body-line-height: 22px;
+  --fd-text-title-size: 16px;
+  --fd-text-title-line-height: 24px;
+  --fd-text-headline-size: 20px;
+  --fd-text-headline-line-height: 28px;
+  --fd-text-display-size: 24px;
+  --fd-text-display-line-height: 32px;
+
+  --fd-letter-spacing-section-label-tight: 0.12em;
+  --fd-letter-spacing-section-label: 0.14em;
+  --fd-letter-spacing-section-label-loose: 0.18em;
+
+  --fd-radius-xs: 4px;
+  --fd-radius-sm: 6px;
+  --fd-radius-md: 8px;
+  --fd-radius-lg: 12px;
+
+  --fd-shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.05);
+  --fd-shadow-md: 0 10px 28px rgba(15, 15, 15, 0.08);
+
+  --fd-motion-duration-fast: 120ms;
+  --fd-motion-duration-standard: 160ms;
+  --fd-motion-duration-enter: 220ms;
+  --fd-motion-easing-soft: cubic-bezier(0.2, 0, 0, 1);
+  --fd-motion-easing-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --fd-spacing-stack-tight: 8px;
+  --fd-spacing-control-compact-x: 10px;
+  --fd-spacing-control-x: 12px;
+  --fd-spacing-section: 16px;
+  --fd-spacing-dialog: 20px;
+
+  --fd-size-control-badge: 24px;
+  --fd-size-control-compact: 28px;
+  --fd-size-control-default: 32px;
+  --fd-size-control-prominent: 40px;
+
+  --fd-size-panel-header: 40px;
+  --fd-size-panel-header-tall: 44px;
+  --fd-size-panel-tab-strip: 32px;
+  --fd-size-panel-status-bar: 40px;
+
+  --fd-size-layout-sidebar-default: 280px;
+  --fd-size-layout-sidebar-min: 220px;
+  --fd-size-layout-sidebar-max: 360px;
+  --fd-size-layout-sidebar-collapsed: 36px;
+  --fd-size-layout-editor-default: 560px;
+  --fd-size-layout-editor-min: 420px;
+  --fd-size-layout-editor-max: 900px;
+  --fd-size-layout-preview-min: 380px;
+
+  --fd-size-split-pane-hit-area: 12px;
+  --fd-size-split-pane-sidebar-hit-area: 14px;
+  --fd-size-split-pane-line: 1px;
+  --fd-size-split-pane-line-active: 2px;
+
+  /* Compatibility aliases for sibling projects that want FlowDesk-style semantics directly. */
+  --color-bg: var(--fd-color-surface-default);
+  --color-bg-subtle: var(--fd-color-surface-subtle);
+  --color-bg-muted: var(--fd-color-surface-muted);
+  --color-canvas: var(--fd-color-surface-canvas);
+  --color-bg-disabled: var(--fd-color-surface-disabled);
+  --color-bg-hover: var(--fd-color-surface-hover);
+  --color-bg-active: var(--fd-color-surface-active);
+  --color-overlay: var(--fd-color-surface-overlay);
+  --color-border: var(--fd-color-border-default);
+  --color-border-strong: var(--fd-color-border-strong);
+  --color-border-disabled: var(--fd-color-border-disabled);
+  --color-text: var(--fd-color-text-primary);
+  --color-text-muted: var(--fd-color-text-secondary);
+  --color-text-soft: var(--fd-color-text-tertiary);
+  --color-text-disabled: var(--fd-color-text-disabled);
+  --color-accent: var(--fd-color-accent-primary);
+  --color-accent-ring: var(--fd-color-accent-ring);
+  --color-success: var(--fd-color-feedback-success);
+  --color-warning: var(--fd-color-feedback-warning);
+  --color-danger: var(--fd-color-feedback-danger);
+  --color-scrollbar-thumb: var(--fd-color-utility-scrollbar-thumb);
+  --color-scrollbar-thumb-hover: var(--fd-color-utility-scrollbar-thumb-hover);
+
+  --font-ui: var(--fd-font-family-ui);
+  --font-serif: var(--fd-font-family-serif);
+  --font-mono: var(--fd-font-family-mono);
+
+  --radius-4: var(--fd-radius-xs);
+  --radius-6: var(--fd-radius-sm);
+  --radius-8: var(--fd-radius-md);
+  --radius-12: var(--fd-radius-lg);
+
+  --shadow-sm: var(--fd-shadow-sm);
+  --shadow-md: var(--fd-shadow-md);
+
+  --ease-soft: var(--fd-motion-easing-soft);
+  --ease-decel: var(--fd-motion-easing-decelerate);
+
+  --text-caption: 0.6875rem;
+  --text-caption--line-height: 1rem;
+  --text-ui: 0.75rem;
+  --text-ui--line-height: 1.125rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.375rem;
+  --text-title: 1rem;
+  --text-title--line-height: 1.5rem;
+  --text-headline: 1.25rem;
+  --text-headline--line-height: 1.75rem;
+  --text-display: 1.5rem;
+  --text-display--line-height: 2rem;
+
+  --split-handle-hit-area: var(--fd-size-split-pane-hit-area);
+  --split-handle-line-width: var(--fd-size-split-pane-line);
+  --split-handle-line-width-active: var(--fd-size-split-pane-line-active);
+}

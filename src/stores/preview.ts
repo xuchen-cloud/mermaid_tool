@@ -18,12 +18,13 @@ const defaultDimensions: PreviewDimensions = {
 
 const defaultMinScale = 0.3;
 const defaultMaxScale = 2.5;
+const defaultPreviewBackground = "#f5f5f4";
 
 function createCompareItemState(): PreviewCompareItemState {
   return {
     svg: "",
     error: "",
-    backgroundColor: "#fbfbfa",
+    backgroundColor: defaultPreviewBackground,
     dimensions: { ...defaultDimensions },
     scale: 1,
     fitScale: 1,
@@ -56,7 +57,7 @@ export const usePreviewStore = defineStore("preview", () => {
   const svg = ref("");
   const error = ref("");
   const rendering = ref(false);
-  const previewBackground = ref("#fbfbfa");
+  const previewBackground = ref(defaultPreviewBackground);
   const sourceMap = ref<any | null>(null);
   const dimensions = ref<PreviewDimensions>({ ...defaultDimensions });
   const viewport = ref<PreviewViewportState>({
@@ -78,7 +79,7 @@ export const usePreviewStore = defineStore("preview", () => {
       return {
         svg: "",
         error: "",
-        previewBackground: "#fbfbfa",
+        previewBackground: defaultPreviewBackground,
         dimensions: { ...defaultDimensions }
       };
     }
@@ -95,7 +96,7 @@ export const usePreviewStore = defineStore("preview", () => {
       return {
         svg: "",
         error: nextError instanceof Error ? nextError.message : String(nextError),
-        previewBackground: "#fbfbfa",
+        previewBackground: defaultPreviewBackground,
         dimensions: { ...defaultDimensions }
       };
     }

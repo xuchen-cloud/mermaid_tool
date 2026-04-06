@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import {
-  ToolbarRoot
-} from "reka-ui";
+import { ToolbarRoot } from "reka-ui";
 import {
   Download,
   Image,
@@ -10,7 +8,10 @@ import {
   SearchSlash
 } from "@lucide/vue";
 
+import Button from "@/ui/components/Button.vue";
 import ZoomControlGroup from "@/ui/components/ZoomControlGroup.vue";
+import CanvasAiFloatingPanel from "@/features/ai/CanvasAiFloatingPanel.vue";
+import AiTriggerButton from "@/features/ai/AiTriggerButton.vue";
 import DiagramImageActions from "@/features/diagram/DiagramImageActions.vue";
 import PreviewCanvas from "@/features/preview/PreviewCanvas.vue";
 import { getMermaidDiagramType } from "@/mermaid-source.js";
@@ -35,23 +36,15 @@ const previewStore = usePreviewStore();
 const documentStore = useDocumentStore();
 const appStore = useAppStore();
 const workspaceStore = useWorkspaceStore();
+const PREVIEW_SURFACE_BACKGROUND = "var(--color-canvas)";
+const PREVIEW_SURFACE_BACKGROUND_FALLBACK = "#f5f5f4";
 
 const canExportMindmap = computed(
   () => getMermaidDiagramType(documentStore.snapshot.source) === "mindmap"
 );
-const compareActive = computed(() => previewStore.compare.active);
-const compareLayoutClass = computed(() =>
-  previewStore.compare.layout === "columns"
-    ? "grid-cols-1 xl:grid-cols-2"
-    : "grid-cols-1"
-);
 
 function getActiveExportSvgElement() {
-  const selector = compareActive.value
-    ? "[data-preview-export-target='after'] svg"
-    : "[data-preview-export-target='primary'] svg";
-
-  return document.querySelector<SVGSVGElement>(selector);
+  return document.querySelector<SVGSVGElement>("[data-preview-export-target='primary'] svg");
 }
 
 function getActiveExportBackgroundColor(svgElement: SVGSVGElement | null) {
@@ -67,8 +60,8 @@ function getActiveExportBackgroundColor(svgElement: SVGSVGElement | null) {
   }
 
   return window.getComputedStyle(document.documentElement)
-    .getPropertyValue("--color-bg-subtle")
-    .trim() || "#fbfbfa";
+    .getPropertyValue("--color-canvas")
+    .trim() || PREVIEW_SURFACE_BACKGROUND_FALLBACK;
 }
 
 const commonExportItems = [
@@ -91,14 +84,6 @@ const extraExportItems = computed(() => {
 
 function handleExportSelection(target: string) {
   void exportDocument(target as "svg" | "png" | "jpeg" | "pptx" | "drawio" | "mindmap");
-}
-
-function zoomCompare(target: "before" | "after", delta: number) {
-  const item = previewStore.compare[target];
-  previewStore.setCompareScale(
-    target,
-    (item.autoFit ? item.fitScale : item.scale) + delta
-  );
 }
 
 function applyPreviewSelection(payload: {
@@ -239,47 +224,15 @@ async function copyPreview() {
       </div>
 
       <ToolbarRoot class="flex items-center gap-2">
-        <template v-if="compareActive">
-          <ZoomControlGroup
-            :zoom-out-label="t('preview.compare.zoomOutBeforeAria')"
-            :zoom-fit-label="t('preview.compare.zoomFitBeforeAria')"
-            :zoom-in-label="t('preview.compare.zoomInBeforeAria')"
-            :disabled="!previewStore.compare.before.svg"
-            @zoom-out="zoomCompare('before', -0.1)"
-            @zoom-fit="previewStore.fitCompare('before')"
-            @zoom-in="zoomCompare('before', 0.1)"
-          >
-            <template #prefix>
-              <span class="px-1 text-ui text-text-soft">{{ t("preview.compare.before") }}</span>
-            </template>
-          </ZoomControlGroup>
-
-          <ZoomControlGroup
-            :zoom-out-label="t('preview.compare.zoomOutAfterAria')"
-            :zoom-fit-label="t('preview.compare.zoomFitAfterAria')"
-            :zoom-in-label="t('preview.compare.zoomInAfterAria')"
-            :disabled="!previewStore.compare.after.svg"
-            @zoom-out="zoomCompare('after', -0.1)"
-            @zoom-fit="previewStore.fitCompare('after')"
-            @zoom-in="zoomCompare('after', 0.1)"
-          >
-            <template #prefix>
-              <span class="px-1 text-ui text-text-soft">{{ t("preview.compare.after") }}</span>
-            </template>
-          </ZoomControlGroup>
-        </template>
-
-        <template v-else>
-          <ZoomControlGroup
-            :zoom-out-label="t('preview.zoomOutAria')"
-            :zoom-fit-label="t('preview.zoomFitAria')"
-            :zoom-in-label="t('preview.zoomInAria')"
-            :disabled="!previewStore.svg"
-            @zoom-out="previewStore.zoomOut()"
-            @zoom-fit="previewStore.fit()"
-            @zoom-in="previewStore.zoomIn()"
-          />
-        </template>
+        <ZoomControlGroup
+          :zoom-out-label="t('preview.zoomOutAria')"
+          :zoom-fit-label="t('preview.zoomFitAria')"
+          :zoom-in-label="t('preview.zoomInAria')"
+          :disabled="!previewStore.svg"
+          @zoom-out="previewStore.zoomOut()"
+          @zoom-fit="previewStore.fit()"
+          @zoom-in="previewStore.zoomIn()"
+        />
 
         <DiagramImageActions
           :copy-disabled="!previewStore.svg"
@@ -289,82 +242,16 @@ async function copyPreview() {
           @copy="copyPreview"
           @export="handleExportSelection"
         />
+
+        <AiTriggerButton v-if="aiStore.isConfigured" />
       </ToolbarRoot>
     </header>
 
-    <div class="min-h-0 flex-1 bg-bg-muted">
+    <div
+      class="relative min-h-0 flex-1 bg-canvas"
+    >
       <div
-        v-if="compareActive"
-        class="grid h-full min-h-0 divide-y xl:divide-y-0 xl:divide-x divide-border"
-        :class="compareLayoutClass"
-      >
-        <article class="flex min-h-0 min-w-0 flex-col bg-bg">
-          <header class="flex h-10 shrink-0 items-center border-b border-border bg-bg-subtle px-4">
-            <p class="text-body font-medium text-text">{{ t("preview.compare.before") }}</p>
-          </header>
-          <div class="min-h-0 flex-1">
-            <div
-              v-if="previewStore.compare.before.error"
-              class="flex h-full items-center justify-center px-6"
-            >
-              <div class="max-w-md space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-bg px-4 py-4">
-                <p class="text-body font-medium text-danger">{{ t("preview.errorTitle") }}</p>
-                <p class="text-ui text-text-muted">{{ previewStore.compare.before.error }}</p>
-              </div>
-            </div>
-            <PreviewCanvas
-              v-else
-              export-target="before"
-              :svg-markup="previewStore.compare.before.svg"
-              :background-color="previewStore.compare.before.backgroundColor"
-              :width="previewStore.compare.before.dimensions.width"
-              :height="previewStore.compare.before.dimensions.height"
-              :scale="previewStore.compare.before.scale"
-              :fit-scale="previewStore.compare.before.fitScale"
-              :auto-fit="previewStore.compare.before.autoFit"
-              :min-scale="previewStore.compare.before.minScale"
-              :max-scale="previewStore.compare.before.maxScale"
-              @set-scale="previewStore.setCompareScale('before', $event)"
-              @set-fit-scale="previewStore.setCompareFitScale('before', $event)"
-            />
-          </div>
-        </article>
-
-        <article class="flex min-h-0 min-w-0 flex-col bg-bg">
-          <header class="flex h-10 shrink-0 items-center border-b border-border bg-bg-subtle px-4">
-            <p class="text-body font-medium text-text">{{ t("preview.compare.after") }}</p>
-          </header>
-          <div class="min-h-0 flex-1">
-            <div
-              v-if="previewStore.compare.after.error"
-              class="flex h-full items-center justify-center px-6"
-            >
-              <div class="max-w-md space-y-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-bg px-4 py-4">
-                <p class="text-body font-medium text-danger">{{ t("preview.errorTitle") }}</p>
-                <p class="text-ui text-text-muted">{{ previewStore.compare.after.error }}</p>
-              </div>
-            </div>
-            <PreviewCanvas
-              v-else
-              export-target="after"
-              :svg-markup="previewStore.compare.after.svg"
-              :background-color="previewStore.compare.after.backgroundColor"
-              :width="previewStore.compare.after.dimensions.width"
-              :height="previewStore.compare.after.dimensions.height"
-              :scale="previewStore.compare.after.scale"
-              :fit-scale="previewStore.compare.after.fitScale"
-              :auto-fit="previewStore.compare.after.autoFit"
-              :min-scale="previewStore.compare.after.minScale"
-              :max-scale="previewStore.compare.after.maxScale"
-              @set-scale="previewStore.setCompareScale('after', $event)"
-              @set-fit-scale="previewStore.setCompareFitScale('after', $event)"
-            />
-          </div>
-        </article>
-      </div>
-
-      <div
-        v-else-if="previewStore.error"
+        v-if="previewStore.error"
         class="flex h-full min-h-0 items-center justify-center px-6"
       >
         <div
@@ -394,7 +281,7 @@ async function copyPreview() {
         v-else
         export-target="primary"
         :svg-markup="previewStore.svg"
-        :background-color="previewStore.previewBackground"
+        :background-color="PREVIEW_SURFACE_BACKGROUND"
         :width="previewStore.dimensions.width"
         :height="previewStore.dimensions.height"
         :scale="previewStore.viewport.scale"
@@ -408,6 +295,10 @@ async function copyPreview() {
         @set-fit-scale="previewStore.setFitScale($event)"
         @apply-selection="applyPreviewSelection"
         @clear-selection="previewStore.clearSourceSelection()"
+      />
+
+      <CanvasAiFloatingPanel
+        v-if="aiStore.isConfigured && aiStore.mermaidSession.open"
       />
     </div>
   </section>

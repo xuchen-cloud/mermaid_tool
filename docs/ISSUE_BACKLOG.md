@@ -1,4 +1,4 @@
-# Mermaid Tool Issue Backlog
+# FlowDesk Issue Backlog
 
 ## Scope
 

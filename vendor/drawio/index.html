@@ -19,9 +19,50 @@
 	<link rel="manifest" href="images/manifest.json">
 	<link rel="icon" href="favicon.ico" sizes="any">
 	<link rel="shortcut icon" href="favicon.ico">
-    <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+	<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
     <link rel="stylesheet" type="text/css" href="styles/grapheditor.css">
-    <link rel="stylesheet" type="text/css" href="styles/mermaid-host-theme.css?v=7">
+	<script type="text/javascript">
+		(function initMermaidEmbedShell() {
+			var params = new URLSearchParams(window.location.search);
+			var embedProfile = params.get('embedProfile') || 'mermaid-shell-v1';
+			var embedRev = params.get('embedRev') || 'dev';
+			var embedChromePolicy = params.get('embedChromePolicy') || 'outer-zoom-only';
+			var embedLanguage = params.get('embedLanguage') || 'en';
+			var embedConfig = {
+				profile: embedProfile,
+				rev: embedRev,
+				chromePolicy: embedChromePolicy,
+				language: embedLanguage
+			};
+
+			window.__MERMAID_DRAWIO_EMBED__ = embedConfig;
+
+			if (document.documentElement != null) {
+				document.documentElement.setAttribute('data-mermaid-embed-profile', embedProfile);
+				document.documentElement.setAttribute('data-mermaid-embed-rev', embedRev);
+				document.documentElement.setAttribute('data-mermaid-chrome-policy', embedChromePolicy);
+				document.documentElement.setAttribute('data-mermaid-embed-language', embedLanguage);
+				document.documentElement.lang = embedLanguage;
+			}
+
+			function appendStylesheet(href, id) {
+				var link = document.createElement('link');
+				link.rel = 'stylesheet';
+				link.type = 'text/css';
+				link.href = href;
+
+				if (id != null) {
+					link.id = id;
+				}
+
+				document.head.appendChild(link);
+			}
+
+			var revSuffix = '?rev=' + encodeURIComponent(embedRev);
+			appendStylesheet('styles/mermaid-host-theme.css' + revSuffix, 'mermaid-host-theme');
+			appendStylesheet('styles/mermaid-host-chrome.css' + revSuffix, 'mermaid-host-chrome');
+		})();
+	</script>
 	<link rel="stylesheet" media="(forced-colors: active)" href="styles/high-contrast.css" id="high-contrast-stylesheet">
 	<script src="js/bootstrap.js"></script>
 	<style type="text/css">

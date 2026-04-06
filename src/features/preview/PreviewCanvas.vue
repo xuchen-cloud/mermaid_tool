@@ -371,11 +371,12 @@ watch(
     ref="frameRef"
     data-preview-frame
     :data-preview-export-target="exportTarget || null"
-    class="relative flex h-full min-h-0 items-center justify-center overflow-hidden bg-bg-muted"
+    class="relative flex h-full min-h-0 items-center justify-center overflow-hidden"
     :class="{
       'cursor-grab': hoverActive && spacePressed && !pointerPanning,
       'cursor-grabbing': pointerPanning
     }"
+    :style="{ backgroundColor }"
     @mouseenter="hoverActive = true"
     @mouseleave="hoverActive = false"
     @pointerdown="handlePointerDown"

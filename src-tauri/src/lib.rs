@@ -136,6 +136,8 @@ pub fn run() {
         }))
         .setup(|app| {
             app.manage(WindowRoutingState::default());
+            app.manage(ai::AiInputCacheState::default());
+            app.manage(ai::AiExecutionPlanState::default());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -171,6 +173,15 @@ pub fn run() {
             commands::copy_image_to_clipboard,
             ai::load_ai_settings,
             ai::save_ai_settings,
+            ai::prepare_ai_binary_sources,
+            ai::prepare_ai_url_source,
+            ai::release_ai_input_sources,
+            ai::list_ai_shape_library_packs,
+            ai::list_ai_skills,
+            ai::import_ai_skill_package,
+            ai::remove_ai_skill,
+            ai::set_ai_skill_enabled,
+            ai::resolve_ai_execution_plan,
             ai::generate_ai_mermaid,
             ai::generate_ai_mermaid_stream,
             ai::generate_ai_mindmap,

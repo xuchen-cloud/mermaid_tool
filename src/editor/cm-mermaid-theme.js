@@ -26,7 +26,7 @@ export const mermaidEditorTheme = EditorView.theme({
   },
   ".cm-gutters": {
     border: "0",
-    backgroundColor: "var(--color-bg-muted)",
+    backgroundColor: "var(--color-canvas)",
     color: "var(--color-text-soft)",
     paddingLeft: "2px",
     paddingRight: "2px"

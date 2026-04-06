@@ -1,8 +1,8 @@
-# Mermaid Tool PRD
+# FlowDesk PRD
 
 ## 1. Document Info
 
-- Product name: `Mermaid Tool`
+- Product name: `FlowDesk`
 - Product stage: Desktop MVP evolving toward a complete authoring product
 - Platform: Desktop app (`Electron`)
 - Primary input: Mermaid source code
@@ -10,7 +10,7 @@
 
 ## 2. Product Vision
 
-`Mermaid Tool` is a desktop diagram authoring product for users who need to write Mermaid, preview it instantly, manage diagram files locally, apply official Mermaid themes/configurations, and export diagrams in presentation-friendly formats including editable PowerPoint.
+`FlowDesk` is a desktop diagram authoring product for users who need to write Mermaid, preview it instantly, manage diagram files locally, apply official Mermaid themes/configurations, and export diagrams in presentation-friendly formats including editable PowerPoint.
 
 The target end state is not just a demo renderer. It is a complete productivity tool with:
 
@@ -372,6 +372,8 @@ Support stable user-level preferences across sessions.
 ## 9. UX and UI Requirements
 
 ### 9.1 Design direction
+
+Detailed UI rules and evolution guidance live in `docs/DESIGN_SYSTEM.md`.
 
 - Professional desktop app rather than a toy utility
 - Clean, structured, technical but approachable

@@ -25,7 +25,7 @@ async function openWorkspace() {
   <main class="flex min-h-dvh items-center justify-center px-6 py-10">
     <div class="grid w-full max-w-6xl gap-8 lg:grid-cols-[minmax(0,1.25fr)_360px]">
       <section
-        class="surface-panel relative overflow-hidden px-8 py-9 sm:px-10 sm:py-10"
+        class="relative overflow-hidden rounded-xl border border-border bg-bg px-8 py-9 shadow-sm sm:px-10 sm:py-10"
       >
         <div class="absolute inset-x-0 top-0 h-px bg-border" />
         <div class="relative max-w-2xl space-y-8">
@@ -87,7 +87,7 @@ async function openWorkspace() {
         </div>
       </section>
 
-      <aside class="surface-panel flex flex-col gap-5 px-5 py-6">
+      <aside class="flex flex-col gap-5 rounded-xl border border-border bg-bg px-5 py-6 shadow-sm">
         <div class="space-y-2">
           <p class="text-caption uppercase tracking-[0.14em] text-text-soft">
             {{ t("welcome.checkpoint.kicker") }}
