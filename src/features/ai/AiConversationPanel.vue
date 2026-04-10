@@ -31,6 +31,7 @@ import type {
   AiCopilotPanelView,
   AiInputSourceSummary,
   AiShellMode,
+  AiToolInvocation,
   DrawioAiSession,
   MermaidInlineAiSession,
   MindmapAiSession
@@ -316,6 +317,7 @@ const liveRunText = computed(() =>
 const liveRunError = computed(() =>
   runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error || ""
 );
+const liveToolInvocations = computed(() => runtimeStore.activeRuntime.toolInvocations ?? []);
 const liveReasoningText = computed(() => {
   const runtimeReasoning = runtimeStore.activeRuntime.reasoning.trim();
   if (runtimeReasoning) {
@@ -368,6 +370,7 @@ const dialogueSignature = computed(() =>
     runtimeStore.activeRuntime.pending ? "1" : "0",
     runtimeStore.activeRuntime.finalizing ? "1" : "0",
     runtimeStore.activeRuntime.status,
+    liveToolInvocations.value.length,
     liveReasoningText.value.length,
     liveArtifactText.value.length,
     liveRunError.value.length,
@@ -536,6 +539,19 @@ function formatSystemMessage(message: AiConversationMessage) {
     return t("ai.copilot.system.artifactApplied");
   }
   return text.replaceAll("_", " ");
+}
+
+function formatToolInvocationSummary(invocation: AiToolInvocation) {
+  const details = [
+    invocation.reason,
+    invocation.error,
+    invocation.result && Object.keys(invocation.result).length
+      ? JSON.stringify(invocation.result)
+      : ""
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return details;
 }
 
 function isSystemMessage(message: AiConversationMessage) {
@@ -1185,6 +1201,27 @@ watch(
                         @scroll="handleLivePreScroll('artifact')"
                         class="scrollbar-subtle max-h-24 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-[1.55] text-text"
                       >{{ liveArtifactText }}</pre>
+                    </div>
+                    <div
+                      v-if="liveToolInvocations.length"
+                      class="space-y-1 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
+                    >
+                      <p class="text-[10px] uppercase tracking-[0.12em] text-text-soft">Tool calls</p>
+                      <div
+                        v-for="(invocation, index) in liveToolInvocations"
+                        :key="`${invocation.tool}-${invocation.status}-${index}`"
+                        class="rounded-[10px] border border-[color:color-mix(in_srgb,var(--color-border)_72%,transparent)] bg-bg px-2 py-1.5"
+                      >
+                        <p class="text-[10px] font-medium text-text">
+                          {{ invocation.tool }} · {{ invocation.status }}
+                        </p>
+                        <p
+                          v-if="formatToolInvocationSummary(invocation)"
+                          class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-[1.45] text-text-soft"
+                        >
+                          {{ formatToolInvocationSummary(invocation) }}
+                        </p>
+                      </div>
                     </div>
                     <pre
                       v-if="liveRunError"

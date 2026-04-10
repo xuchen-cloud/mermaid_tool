@@ -22,6 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod builtins;
 mod capability;
+mod drawio_tool_runtime;
 mod execution;
 mod prompt_builder;
 mod provider;
@@ -34,10 +35,14 @@ pub(crate) use session_store::AiConversationStoreState;
 
 use builtins::builtin_shape_library_packs;
 use capability::{
-    AiProviderRuntimeProfile, GetAiShapeLibraryDetailPayload, ImportAiSkillPackageOptions,
-    ListAiShapeLibraryPacksOptions, ListAiSkillsOptions, RemoveAiSkillOptions,
+    AiProviderRuntimeProfile, AiToolInvocation, GetAiShapeLibraryDetailPayload,
+    ImportAiSkillPackageOptions, ListAiShapeLibraryPacksOptions, ListAiSkillsOptions,
+    RemoveAiSkillOptions,
     ResolveAiExecutionPlanOptions, ResolveAiExecutionPlanResult, SetAiSkillEnabledOptions,
     ValidateAiDrawioSemanticsOptions,
+};
+use drawio_tool_runtime::{
+    build_preflight_lookup_invocations, resolve_drawio_tool_runtime, DrawioToolRuntimeOptions,
 };
 use execution::{find_execution_plan, resolve_execution_plan};
 use prompt_builder::{compile_system_prompt, compile_user_prompt};
@@ -47,10 +52,11 @@ use session_store::{
     delete_attachment, finalize_run, get_conversation_detail, get_conversation_summary,
     get_message, get_run, insert_attachment, insert_message, list_attachments_for_message,
     list_conversations, list_versions, mark_version_applied, open_connection, rename_conversation,
-    set_conversation_active, set_run_assistant_message, AiArtifactVersion, AiAttachmentRecord,
-    AiConversationDetail, AiConversationMessage, AiConversationSummary, AiRunRecord,
-    CreateArtifactVersionOptions, CreateConversationOptions, CreateMessageOptions,
-    CreateRunOptions, FinalizeRunOptions, InsertAttachmentOptions,
+    set_conversation_active, set_run_assistant_message, update_run_request_meta,
+    AiArtifactVersion, AiAttachmentRecord, AiConversationDetail, AiConversationMessage,
+    AiConversationSummary, AiRunRecord, CreateArtifactVersionOptions,
+    CreateConversationOptions, CreateMessageOptions, CreateRunOptions, FinalizeRunOptions,
+    InsertAttachmentOptions,
 };
 use shape_library::{
     get_shape_library_detail, hydrate_shape_library_pack, validate_drawio_semantics,
@@ -77,7 +83,7 @@ const DEFAULT_USER_PROMPT_TEMPLATE: &str = "User request:\n{{prompt}}\n\nTask:\n
 const LEGACY_DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE: &str = "You generate draw.io XML for desktop diagram authoring.\nReturn a complete .drawio XML document only.\nThe root element must be <mxfile>.\nDo not use markdown fences.\nDo not add explanations.\nDefault to compressed=\"false\".\nPreserve unaffected pages, cells, ids, geometry, and relationships whenever existing draw.io XML is provided.\nReturn valid XML that draw.io can open and export.";
 const LEGACY_DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE: &str =
     "User request:\n{{prompt}}\n\n{{mode_instruction}}\n\n{{current_diagram_section}}{{repair_section}}";
-const DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE: &str = "You generate native draw.io XML for desktop diagram authoring.\nReturn one complete .drawio XML document and nothing else.\nDo not use markdown fences.\nDo not add explanations.\nUse <mxfile compressed=\"false\"> as the root element.\nInclude at least one <diagram> page.\nEach diagram page must contain one <mxGraphModel> with <root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root>.\nEvery visible shape must be an mxCell with vertex=\"1\", a valid parent, and an <mxGeometry ... as=\"geometry\"/> that includes concrete x, y, width, and height values.\nEvery connector must be an mxCell with edge=\"1\", a valid parent, source, and target, plus <mxGeometry relative=\"1\" as=\"geometry\"/>.\nUse stable ASCII ids and valid built-in draw.io styles only.\nPrefer the safest built-in shapes first: plain rectangles, rounded boxes, ellipses, rhombuses, labeled containers, and swimlanes.\nDo not invent or guess shape library names, image URLs, style keys, or shape= prefixes. If an exact vendor icon or specialty shape syntax is uncertain, fall back to standard rectangles, rounded boxes, swimlanes, and labeled containers instead of guessing.\nDo not use experimental or nonessential style keys such as animation, glass, sketch, custom image settings, or decorative flags unless they are explicitly required and known to work.\nDo not place raw HTML tags like <br> or <br/> into a plain-text label. If you need multiline labels, either use draw.io-compatible line breaks with html=1 on that cell or use a non-HTML label that still renders clearly after XML parsing.\nKeep the result non-empty, readable, and arranged as a coherent single-page diagram with sensible spacing and minimal overlaps.\nPrefer orthogonal connectors for process and architecture diagrams. Route connectors around shapes when needed, and use explicit waypoints for non-trivial detours.\nIf multiple edges connect the same pair of nodes or directions, vary their entry and exit positions so they do not collapse onto the same path.\nIf you use a non-rectangular shape, include the matching perimeter style when draw.io expects one.\nIf the request describes grouped subsystems, repeated layers, or mirrored stacks, reflect that structure with containers, swimlanes, or repetition markers instead of flattening everything into one row of boxes.\nIf a draft could parse but might re-open as blank or export back as an empty graph, simplify before adding detail: remove unsupported style keys, replace library-prefixed shapes with safe built-in shapes, and keep labels simple.\nIf existing draw.io XML is provided, treat it as the source of truth, preserve unaffected pages, cells, ids, geometry, and relationships whenever possible, and edit existing cells instead of recreating them unless necessary.\nDo not return an empty skeleton, placeholder page, or partial fragment.\nReturn XML that draw.io can load, display, edit, and export.\n\nMinimal page skeleton:\n<mxfile compressed=\"false\"><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>";
+const DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE: &str = "You generate draw.io diagrams for desktop authoring.\nPrefer FlowDesk draw.io tool protocol v1 when protocol rules are supplied. In tool protocol mode, return JSON only using one of these tools: `replace_diagram_xml`, `edit_diagram_cells`, `append_diagram_fragment`, `lookup_shape_library`.\nUse `replace_diagram_xml` for new diagrams or large rewrites.\nUse `edit_diagram_cells` for local edits against the current XML with id-based add, update, and delete operations.\nUse `append_diagram_fragment` only for continuing or extending the current diagram with mxCell fragments.\nIf tool protocol mode is unavailable, return one complete .drawio XML document and nothing else.\nDo not use markdown fences.\nDo not add explanations.\nUse <mxfile compressed=\"false\"> as the root element.\nInclude at least one <diagram> page.\nEach diagram page must contain one <mxGraphModel> with <root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root>.\nEvery visible shape must be an mxCell with vertex=\"1\", a valid parent, and an <mxGeometry ... as=\"geometry\"/> that includes concrete x, y, width, and height values.\nEvery connector must be an mxCell with edge=\"1\", a valid parent, source, and target, plus <mxGeometry relative=\"1\" as=\"geometry\"/>.\nUse stable ASCII ids and valid built-in draw.io styles only.\nPrefer the safest built-in shapes first: plain rectangles, rounded boxes, ellipses, rhombuses, labeled containers, and swimlanes.\nDo not invent or guess shape library names, image URLs, style keys, or shape= prefixes. If an exact vendor icon or specialty shape syntax is uncertain, fall back to standard rectangles, rounded boxes, swimlanes, and labeled containers instead of guessing.\nDo not use experimental or nonessential style keys such as animation, glass, sketch, custom image settings, or decorative flags unless they are explicitly required and known to work.\nDo not place raw HTML tags like <br> or <br/> into a plain-text label. If you need multiline labels, either use draw.io-compatible line breaks with html=1 on that cell or use a non-HTML label that still renders clearly after XML parsing.\nKeep the result non-empty, readable, and arranged as a coherent single-page diagram with sensible spacing and minimal overlaps.\nPrefer orthogonal connectors for process and architecture diagrams. Route connectors around shapes when needed, and use explicit waypoints for non-trivial detours.\nIf multiple edges connect the same pair of nodes or directions, vary their entry and exit positions so they do not collapse onto the same path.\nIf you use a non-rectangular shape, include the matching perimeter style when draw.io expects one.\nIf the request describes grouped subsystems, repeated layers, or mirrored stacks, reflect that structure with containers, swimlanes, or repetition markers instead of flattening everything into one row of boxes.\nIf a draft could parse but might re-open as blank or export back as an empty graph, simplify before adding detail: remove unsupported style keys, replace library-prefixed shapes with safe built-in shapes, and keep labels simple.\nIf existing draw.io XML is provided, treat it as the source of truth, preserve unaffected pages, cells, ids, geometry, and relationships whenever possible, and edit existing cells instead of recreating them unless necessary.\nDo not return an empty skeleton, placeholder page, or partial fragment.\nReturn XML that draw.io can load, display, edit, and export.\n\nMinimal page skeleton:\n<mxfile compressed=\"false\"><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>";
 const DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE: &str =
     "User request:\n{{prompt}}\n\nTask:\n{{mode_instruction}}\n\nDiagram requirements:\n- Make the diagram readable at a glance with a clear top-to-bottom or left-to-right flow unless the user requests another layout.\n- Use concise human-readable labels and group related nodes with containers or swimlanes when helpful.\n- For architecture, model, or systems diagrams, prefer a structured composition with grouped regions, repeated stacks, and clearly differentiated primary versus secondary connectors instead of a flat list of boxes.\n- If the request implies repeated layers or mirrored subsystems, show that with a container and a repetition marker such as Nx unless the user explicitly asks for every layer to be expanded.\n- Prefer the safest built-in draw.io shapes first. Only use library-prefixed shapes when the syntax is confirmed and selected.\n- Do not guess vendor icon syntax, custom image paths, undocumented library prefixes, or decorative style flags.\n- If the request asks for AWS, GCP, Azure, Kubernetes, BPMN, or other domain-specific icons and exact native syntax is not certain, use labeled containers and standard shapes instead of hallucinated icons.\n- Do not emit literal <br> tags inside plain-text labels. Only use multiline labels when the cell style includes html=1.\n- Do not use experimental or nonessential keys such as animation unless they are definitely supported.\n- Prefer orthogonal connectors and route lines around shapes when needed to avoid overlaps or ambiguous crossings.\n- If the request is ambiguous, choose a simple professional diagram rather than a decorative one.\n\n{{current_diagram_section}}{{repair_section}}";
 const DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Markdown outlines for a visual mindmap editor.\nReturn one complete Markdown outline only.\nDo not use markdown fences.\nDo not add explanations.\nThe output must describe exactly one rooted tree that can be converted into a mindmap.\nUse clear hierarchy with one root topic, concise node labels, and short phrases instead of paragraphs.\nUse Markdown headings or nested bullet lists consistently.\nIf an existing outline is provided, treat it as the source of truth, preserve unaffected branches whenever possible, and return the full updated outline.";
@@ -424,6 +430,8 @@ struct AiConversationEvent {
     artifact: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_invocation: Option<AiToolInvocation>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1069,12 +1077,19 @@ pub async fn generate_ai_drawio(
     })?;
     let content = extract_response_content(&response_json)
         .map_err(|error| log_ai_error("generate_ai_drawio.extract_content", error))?;
-    let drawio_xml = sanitize_ai_drawio_response_text(&content);
+    let runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
+        raw_response: &content,
+        current_xml: options.current_xml.as_deref(),
+        execution_plan: execution_plan.as_ref(),
+        query: input_context.prompt.as_str(),
+    })?;
+    let drawio_xml = runtime_result.drawio_xml;
     log::info!(
-        "ai.generate.drawio.received host={} chars={} complete_doc={}",
+        "ai.generate.drawio.received host={} chars={} complete_doc={} tool_protocol={}",
         endpoint_host,
         drawio_xml.chars().count(),
-        looks_like_complete_drawio_document(&drawio_xml)
+        looks_like_complete_drawio_document(&drawio_xml),
+        runtime_result.used_tool_protocol
     );
     if drawio_xml.is_empty() {
         return Err(log_ai_error(
@@ -1142,21 +1157,28 @@ pub async fn generate_ai_drawio_stream(
         request_token,
     )
     .await?;
-    let mut drawio_xml = sanitize_ai_drawio_response_text(&content);
+    let mut runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
+        raw_response: &content,
+        current_xml: options.current_xml.as_deref(),
+        execution_plan: execution_plan.as_ref(),
+        query: input_context.prompt.as_str(),
+    });
+    let mut drawio_xml = runtime_result
+        .as_ref()
+        .map(|result| result.drawio_xml.clone())
+        .unwrap_or_default();
     log::info!(
-        "ai.generate.drawio.stream.received host={} request_token={} chars={} complete_doc={}",
+        "ai.generate.drawio.stream.received host={} request_token={} chars={} complete_doc={} tool_protocol={}",
         endpoint_host,
         request_token,
         drawio_xml.chars().count(),
-        looks_like_complete_drawio_document(&drawio_xml)
+        looks_like_complete_drawio_document(&drawio_xml),
+        runtime_result
+            .as_ref()
+            .map(|result| result.used_tool_protocol)
+            .unwrap_or(false)
     );
-    if drawio_xml.is_empty() {
-        return Err(log_ai_error(
-            "generate_ai_drawio_stream.empty_response",
-            "AI response did not include draw.io XML.".into(),
-        ));
-    }
-    if !looks_like_complete_drawio_document(&drawio_xml) {
+    if runtime_result.is_err() || drawio_xml.is_empty() || !looks_like_complete_drawio_document(&drawio_xml) {
         log::warn!(
             "ai.generate.drawio.stream.incomplete host={} request_token={} streamed_chars={} action=fallback",
             endpoint_host,
@@ -1171,17 +1193,30 @@ pub async fn generate_ai_drawio_stream(
             &endpoint_host,
         )
         .await?;
-        drawio_xml = sanitize_ai_drawio_response_text(&fallback_content);
+        runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
+            raw_response: &fallback_content,
+            current_xml: options.current_xml.as_deref(),
+            execution_plan: execution_plan.as_ref(),
+            query: input_context.prompt.as_str(),
+        });
+        drawio_xml = runtime_result
+            .as_ref()
+            .map(|result| result.drawio_xml.clone())
+            .unwrap_or_else(|_| sanitize_ai_drawio_response_text(&fallback_content));
         log::info!(
-            "ai.generate.drawio.stream.fallback.received host={} request_token={} chars={} complete_doc={}",
+            "ai.generate.drawio.stream.fallback.received host={} request_token={} chars={} complete_doc={} tool_protocol={}",
             endpoint_host,
             request_token,
             drawio_xml.chars().count(),
-            looks_like_complete_drawio_document(&drawio_xml)
+            looks_like_complete_drawio_document(&drawio_xml),
+            runtime_result
+                .as_ref()
+                .map(|result| result.used_tool_protocol)
+                .unwrap_or(false)
         );
         if drawio_xml.is_empty() {
             return Err(log_ai_error(
-                "generate_ai_drawio_stream.incomplete_response.empty_fallback",
+                "generate_ai_drawio_stream.empty_response",
                 "AI fallback response did not include draw.io XML.".into(),
             ));
         }
@@ -2368,6 +2403,7 @@ fn emit_ai_conversation_event(
     text: Option<&str>,
     error: Option<&str>,
     artifact: Option<&str>,
+    tool_invocation: Option<&AiToolInvocation>,
     status: Option<&str>,
 ) -> Result<(), String> {
     let sequence = state.next_event_sequence.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2385,9 +2421,77 @@ fn emit_ai_conversation_event(
                 .map(str::to_string)
                 .filter(|value| !value.is_empty()),
             status: status.map(str::to_string).filter(|value| !value.is_empty()),
+            tool_invocation: tool_invocation.cloned(),
         },
     )
     .map_err(|error| format!("Failed to emit AI conversation event: {error}"))
+}
+
+fn emit_tool_invocation_trace(
+    app: &AppHandle,
+    state: &AiConversationRuntimeState,
+    conversation_id: &str,
+    run_id: &str,
+    invocation: &AiToolInvocation,
+) -> Result<(), String> {
+    let started_invocation = AiToolInvocation {
+        status: "started".into(),
+        result: None,
+        error: None,
+        ..invocation.clone()
+    };
+    emit_ai_conversation_event(
+        app,
+        state,
+        conversation_id,
+        run_id,
+        "tool_started",
+        None,
+        None,
+        None,
+        Some(&started_invocation),
+        Some("running"),
+    )?;
+
+    emit_ai_conversation_event(
+        app,
+        state,
+        conversation_id,
+        run_id,
+        if invocation.status == "failed" {
+            "tool_failed"
+        } else {
+            "tool_completed"
+        },
+        None,
+        invocation.error.as_deref(),
+        None,
+        Some(invocation),
+        Some(if invocation.status == "failed" {
+            "failed"
+        } else {
+            "completed"
+        }),
+    )
+}
+
+fn merge_tool_invocations_into_request_meta(
+    request_meta: &mut Value,
+    tool_invocations: &[AiToolInvocation],
+    semantic_status: Option<&str>,
+) {
+    let Some(object) = request_meta.as_object_mut() else {
+        return;
+    };
+    object.insert("toolInvocations".into(), json!(tool_invocations));
+    if let Some(status) = semantic_status {
+        if let Some(summary) = object
+            .get_mut("validationSummary")
+            .and_then(Value::as_object_mut)
+        {
+            summary.insert("semanticStatus".into(), Value::String(status.to_string()));
+        }
+    }
 }
 
 fn current_timestamp_ms() -> i64 {
@@ -2805,7 +2909,7 @@ async fn start_ai_conversation_run(
         true,
     );
     let prompt_snapshot = build_prompt_snapshot_value(&tool, &settings);
-    let request_meta = json!({
+    let mut request_meta = json!({
         "mergeMode": merge_mode,
         "shellMode": normalize_shell_mode(options.shell_mode.as_deref()),
         "conversationId": conversation.id,
@@ -2848,7 +2952,7 @@ async fn start_ai_conversation_run(
             },
             shell_mode: normalize_shell_mode(options.shell_mode.as_deref()),
             status: "running".to_string(),
-            request_meta: Some(request_meta),
+            request_meta: Some(request_meta.clone()),
             prompt_template_snapshot: Some(prompt_snapshot),
             execution_plan_snapshot: execution_plan
                 .as_ref()
@@ -2874,8 +2978,33 @@ async fn start_ai_conversation_run(
         None,
         None,
         None,
+        None,
         Some("running"),
     )?;
+
+    let mut recorded_tool_invocations = Vec::<AiToolInvocation>::new();
+    if tool == capability::AiTool::Drawio {
+        let preflight_invocations = build_preflight_lookup_invocations(
+            execution_plan.as_ref(),
+            input_context.prompt.as_str(),
+        );
+        for invocation in &preflight_invocations {
+            emit_tool_invocation_trace(
+                &app,
+                &runtime_state,
+                &conversation.id,
+                &run.id,
+                invocation,
+            )?;
+        }
+        recorded_tool_invocations.extend(preflight_invocations);
+        merge_tool_invocations_into_request_meta(
+            &mut request_meta,
+            &recorded_tool_invocations,
+            Some("pending"),
+        );
+        update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+    }
 
     let stream_result = match tool {
         capability::AiTool::Mermaid => {
@@ -2981,114 +3110,188 @@ async fn start_ai_conversation_run(
 
     let result = match stream_result {
         Ok((reasoning_output, raw_content)) => {
-            let artifact_candidate = sanitize_ai_content_for_tool(&tool, &raw_content);
-            let incomplete_drawio = matches!(tool, capability::AiTool::Drawio)
-                && !looks_like_complete_drawio_document(&artifact_candidate);
-            if artifact_candidate.trim().is_empty() || incomplete_drawio {
-                let (message, validation_errors) = if incomplete_drawio {
-                    (
-                        "AI response did not include a complete draw.io XML document.",
-                        Some(json!({ "incompleteResponse": true })),
-                    )
-                } else {
-                    (
-                        match tool {
-                            capability::AiTool::Mermaid => {
-                                "AI response did not include Mermaid code."
-                            }
-                            capability::AiTool::Drawio => {
-                                "AI response did not include draw.io XML."
-                            }
-                            capability::AiTool::Mindmap => {
-                                "AI response did not include Mindmap Markdown."
-                            }
-                        },
-                        Some(json!({ "emptyResponse": true })),
-                    )
-                };
-                log::warn!(
-                    "ai.conversation.run.invalid_output conversation_id={} run_id={} tool={} chars={} complete_drawio={}",
-                    conversation.id,
-                    run.id,
-                    tool.as_str(),
-                    artifact_candidate.chars().count(),
-                    if matches!(tool, capability::AiTool::Drawio) {
-                        looks_like_complete_drawio_document(&artifact_candidate)
-                    } else {
-                        true
+            let artifact_candidate_result = if tool == capability::AiTool::Drawio {
+                match resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
+                    raw_response: &raw_content,
+                    current_xml: options.current_content.as_deref(),
+                    execution_plan: execution_plan.as_ref(),
+                    query: input_context.prompt.as_str(),
+                }) {
+                    Ok(runtime_result) => {
+                        for invocation in &runtime_result.tool_invocations {
+                            emit_tool_invocation_trace(
+                                &app,
+                                &runtime_state,
+                                &conversation.id,
+                                &run.id,
+                                invocation,
+                            )?;
+                        }
+                        recorded_tool_invocations.extend(runtime_result.tool_invocations);
+                        merge_tool_invocations_into_request_meta(
+                            &mut request_meta,
+                            &recorded_tool_invocations,
+                            Some("generated"),
+                        );
+                        update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+                        Ok(runtime_result.drawio_xml)
                     }
-                );
-                finalize_run(
-                    &connection,
-                    FinalizeRunOptions {
-                        run_id: run.id.clone(),
-                        status: "failed".to_string(),
-                        partial_output: artifact_candidate.clone(),
-                        reasoning_output: reasoning_output.clone(),
-                        artifact_candidate: String::new(),
-                        error: message.to_string(),
-                        validation_errors,
-                        artifact_applied: false,
-                        assistant_message_id: None,
-                    },
-                )?;
-                emit_ai_conversation_event(
-                    &app,
-                    &runtime_state,
-                    &conversation.id,
-                    &run.id,
-                    "run_failed",
-                    Some(&raw_content),
-                    Some(message),
-                    None,
-                    Some("failed"),
-                )?;
-                Err(message.to_string())
+                    Err(error) => {
+                        merge_tool_invocations_into_request_meta(
+                            &mut request_meta,
+                            &recorded_tool_invocations,
+                            Some("failed"),
+                        );
+                        update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+                        Err(error)
+                    }
+                }
             } else {
-                log::info!(
-                    "ai.conversation.run.completed conversation_id={} run_id={} tool={} chars={}",
-                    conversation.id,
-                    run.id,
-                    tool.as_str(),
-                    artifact_candidate.chars().count()
-                );
-                let completed_run = finalize_run(
-                    &connection,
-                    FinalizeRunOptions {
-                        run_id: run.id.clone(),
-                        status: "completed".to_string(),
-                        partial_output: artifact_candidate.clone(),
-                        reasoning_output: reasoning_output.clone(),
-                        artifact_candidate: artifact_candidate.clone(),
-                        error: String::new(),
-                        validation_errors: None,
-                        artifact_applied: false,
-                        assistant_message_id: None,
-                    },
-                )?;
-                emit_ai_conversation_event(
-                    &app,
-                    &runtime_state,
-                    &conversation.id,
-                    &run.id,
-                    "artifact_candidate",
-                    None,
-                    None,
-                    Some(&artifact_candidate),
-                    Some("candidate"),
-                )?;
-                emit_ai_conversation_event(
-                    &app,
-                    &runtime_state,
-                    &conversation.id,
-                    &run.id,
-                    "run_completed",
-                    None,
-                    None,
-                    None,
-                    Some("completed"),
-                )?;
-                Ok(completed_run)
+                Ok(sanitize_ai_content_for_tool(&tool, &raw_content))
+            };
+            match artifact_candidate_result {
+                Err(error) => {
+                    finalize_run(
+                        &connection,
+                        FinalizeRunOptions {
+                            run_id: run.id.clone(),
+                            status: "failed".to_string(),
+                            partial_output: raw_content.clone(),
+                            reasoning_output: reasoning_output.clone(),
+                            artifact_candidate: String::new(),
+                            error: error.clone(),
+                            validation_errors: Some(json!({ "toolRuntimeError": error })),
+                            artifact_applied: false,
+                            assistant_message_id: None,
+                        },
+                    )?;
+                    emit_ai_conversation_event(
+                        &app,
+                        &runtime_state,
+                        &conversation.id,
+                        &run.id,
+                        "run_failed",
+                        Some(&raw_content),
+                        Some(&error),
+                        None,
+                        None,
+                        Some("failed"),
+                    )?;
+                    Err(error)
+                }
+                Ok(artifact_candidate) => {
+                    let incomplete_drawio = matches!(tool, capability::AiTool::Drawio)
+                        && !looks_like_complete_drawio_document(&artifact_candidate);
+                    if artifact_candidate.trim().is_empty() || incomplete_drawio {
+                        let (message, validation_errors) = if incomplete_drawio {
+                            (
+                                "AI response did not include a complete draw.io XML document.",
+                                Some(json!({ "incompleteResponse": true })),
+                            )
+                        } else {
+                            (
+                                match tool {
+                                    capability::AiTool::Mermaid => {
+                                        "AI response did not include Mermaid code."
+                                    }
+                                    capability::AiTool::Drawio => {
+                                        "AI response did not include draw.io XML."
+                                    }
+                                    capability::AiTool::Mindmap => {
+                                        "AI response did not include Mindmap Markdown."
+                                    }
+                                },
+                                Some(json!({ "emptyResponse": true })),
+                            )
+                        };
+                        log::warn!(
+                            "ai.conversation.run.invalid_output conversation_id={} run_id={} tool={} chars={} complete_drawio={}",
+                            conversation.id,
+                            run.id,
+                            tool.as_str(),
+                            artifact_candidate.chars().count(),
+                            if matches!(tool, capability::AiTool::Drawio) {
+                                looks_like_complete_drawio_document(&artifact_candidate)
+                            } else {
+                                true
+                            }
+                        );
+                        finalize_run(
+                            &connection,
+                            FinalizeRunOptions {
+                                run_id: run.id.clone(),
+                                status: "failed".to_string(),
+                                partial_output: artifact_candidate.clone(),
+                                reasoning_output: reasoning_output.clone(),
+                                artifact_candidate: String::new(),
+                                error: message.to_string(),
+                                validation_errors,
+                                artifact_applied: false,
+                                assistant_message_id: None,
+                            },
+                        )?;
+                        emit_ai_conversation_event(
+                            &app,
+                            &runtime_state,
+                            &conversation.id,
+                            &run.id,
+                            "run_failed",
+                            Some(&raw_content),
+                            Some(message),
+                            None,
+                            None,
+                            Some("failed"),
+                        )?;
+                        Err(message.to_string())
+                    } else {
+                        log::info!(
+                            "ai.conversation.run.completed conversation_id={} run_id={} tool={} chars={}",
+                            conversation.id,
+                            run.id,
+                            tool.as_str(),
+                            artifact_candidate.chars().count()
+                        );
+                        let completed_run = finalize_run(
+                            &connection,
+                            FinalizeRunOptions {
+                                run_id: run.id.clone(),
+                                status: "completed".to_string(),
+                                partial_output: artifact_candidate.clone(),
+                                reasoning_output: reasoning_output.clone(),
+                                artifact_candidate: artifact_candidate.clone(),
+                                error: String::new(),
+                                validation_errors: None,
+                                artifact_applied: false,
+                                assistant_message_id: None,
+                            },
+                        )?;
+                        emit_ai_conversation_event(
+                            &app,
+                            &runtime_state,
+                            &conversation.id,
+                            &run.id,
+                            "artifact_candidate",
+                            None,
+                            None,
+                            Some(&artifact_candidate),
+                            None,
+                            Some("candidate"),
+                        )?;
+                        emit_ai_conversation_event(
+                            &app,
+                            &runtime_state,
+                            &conversation.id,
+                            &run.id,
+                            "run_completed",
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some("completed"),
+                        )?;
+                        Ok(completed_run)
+                    }
+                }
             }
         }
         Err(failure) => {
@@ -3127,6 +3330,7 @@ async fn start_ai_conversation_run(
                 },
                 Some(&failure.partial_output),
                 Some(&failure.message),
+                None,
                 None,
                 Some(status),
             )?;
@@ -3184,6 +3388,7 @@ fn finalize_conversation_sse_event(
                 None,
                 None,
                 None,
+                None,
             )?;
         } else {
             reasoning_output.push_str(&chunk);
@@ -3194,6 +3399,7 @@ fn finalize_conversation_sse_event(
                 run_id,
                 "delta_reasoning",
                 Some(&chunk),
+                None,
                 None,
                 None,
                 None,
@@ -3409,6 +3615,7 @@ async fn send_ai_request_conversation_streaming(
             None,
             None,
             None,
+            None,
         )
         .map_err(|error| ConversationStreamFailure {
             message: error,
@@ -3534,6 +3741,7 @@ async fn send_ai_request_conversation_streaming(
                     run_id,
                     "delta_content",
                     Some(&content),
+                    None,
                     None,
                     None,
                     None,

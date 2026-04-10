@@ -15,6 +15,7 @@
     "test:unit:watch": "vitest",
     "test:e2e": "playwright test",
     "regression:flowchart": "node scripts/run-flowchart-regression.mjs",
+    "regression:drawio": "node scripts/run-drawio-regression.mjs",
     "test:ai-utils": "node scripts/test-ai-utils.mjs",
     "test:class-parse": "node scripts/test-class-parse.mjs",
     "test:er-parse": "node scripts/test-er-parse.mjs",

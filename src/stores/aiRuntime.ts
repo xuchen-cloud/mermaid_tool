@@ -37,6 +37,7 @@ import type {
   AiPendingArtifactKind,
   AiRun,
   AiShellMode,
+  AiToolInvocation,
   AiTool,
   ShapeLibraryPack
 } from "@/types/workbench";
@@ -57,6 +58,7 @@ type RuntimeState = {
   shellMode: AiShellMode | "";
   baseSource: AiPendingArtifactBaseSource;
   pendingBaseKind: AiPendingArtifactKind | "";
+  toolInvocations: AiToolInvocation[];
 };
 
 type RestoreUndoSnapshot = {
@@ -84,7 +86,8 @@ function createDefaultRuntimeState(): RuntimeState {
     tool: "",
     shellMode: "",
     baseSource: "document",
-    pendingBaseKind: ""
+    pendingBaseKind: "",
+    toolInvocations: []
   };
 }
 
@@ -427,7 +430,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         content: "",
         artifact: "",
         error: "",
-        validationError: ""
+        validationError: "",
+        toolInvocations: []
       }));
       return;
     }
@@ -448,6 +452,24 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         runId: payload.runId,
         pending: true,
         content: `${state.content}${payload.text ?? ""}`
+      }));
+      return;
+    }
+
+    if (
+      payload.eventType === "tool_started" ||
+      payload.eventType === "tool_completed" ||
+      payload.eventType === "tool_failed"
+    ) {
+      if (!payload.toolInvocation) {
+        return;
+      }
+
+      updateRuntimeState(payload.conversationId, (state) => ({
+        ...state,
+        runId: payload.runId,
+        pending: state.pending || payload.eventType === "tool_started",
+        toolInvocations: [...state.toolInvocations, payload.toolInvocation as AiToolInvocation]
       }));
       return;
     }
@@ -738,7 +760,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
             prompt: prompt || "Use the attached sources to continue the current drawing task.",
             mode: mergeMode ? "modify" : "new",
             inputSourceIds: inputSources.map((source) => source.id),
-            manualSkillIds: [],
+            manualSkillIds: aiStore.drawioSession.manualSkillIds,
             executionStage: effectiveStage
           })
         : null;
@@ -759,6 +781,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       status: "running",
       error: "",
       validationError: "",
+      toolInvocations: [],
       artifact: effectiveStage === "repair" ? state.artifact : "",
       content: "",
       reasoning: "",

@@ -5,7 +5,7 @@ use super::capability::{AiExecutionPlanSnapshot, AiExecutionStage, AiTool};
 use super::shape_library::{hydrate_shape_library_pack, summarize_shape_library_matches};
 use super::skills::list_skill_descriptors;
 
-const DRAWIO_PROTOCOL_RULES: &str = "FlowDesk draw.io protocol rules:\n- Only use registered draw.io library syntax from the selected libraries.\n- Do not guess `shape=` prefixes, `resIcon=`, `prIcon=`, or `image=img/lib/...` paths.\n- Prefer the safest built-in shapes first: rectangle, rounded box, ellipse, rhombus, container, or swimlane.\n- Do not use experimental or nonessential style keys such as `animation`, `glass`, `sketch`, undocumented image settings, or decorative flags unless they are explicitly required and known to work.\n- If exact vendor syntax is uncertain, degrade to a standard rectangle, rounded box, container, or swimlane with a visible label.\n- A label may contain line breaks only when the cell style includes `html=1`. Otherwise keep the label plain text without literal `<br>` tags.\n- Keep the output to one complete mxfile document with visible content.\n- During repair, if the previous draft may have loaded but ended up blank or empty after import/export, simplify styles aggressively before changing layout.";
+const DRAWIO_PROTOCOL_RULES: &str = "FlowDesk draw.io protocol rules:\n- Prefer FlowDesk draw.io tool protocol v1. Return a JSON object with either one tool call or a `toolCalls` array when possible.\n- Available tools: `lookup_shape_library`, `replace_diagram_xml`, `edit_diagram_cells`, `append_diagram_fragment`.\n- Use `replace_diagram_xml` for new diagrams or large rewrites. Put one complete mxfile document in `xml`.\n- Use `edit_diagram_cells` for local modifications to an existing diagram. Use id-based edits with `add`, `update`, or `delete`. Provide `cellXml` for `add` and `update`.\n- Use `append_diagram_fragment` only when continuing or extending the current diagram with additional mxCell fragments.\n- `lookup_shape_library` may only reference registered selected packs. Never invent unregistered vendor tokens.\n- Only use registered draw.io library syntax from the selected libraries.\n- Do not guess `shape=` prefixes, `resIcon=`, `prIcon=`, or `image=img/lib/...` paths.\n- Prefer the safest built-in shapes first: rectangle, rounded box, ellipse, rhombus, container, or swimlane.\n- Do not use experimental or nonessential style keys such as `animation`, `glass`, `sketch`, undocumented image settings, or decorative flags unless they are explicitly required and known to work.\n- If exact vendor syntax is uncertain, degrade to a standard rectangle, rounded box, container, or swimlane with a visible label.\n- A label may contain line breaks only when the cell style includes `html=1`. Otherwise keep the label plain text without literal `<br>` tags.\n- If you cannot safely follow the tool protocol, return one complete mxfile document with visible content and nothing else.\n- During repair, if the previous draft may have loaded but ended up blank or empty after import/export, simplify styles aggressively before changing layout.";
 
 pub fn compile_system_prompt(
     tool: &AiTool,
@@ -60,16 +60,21 @@ pub fn compile_user_prompt(
     let mut sections = vec![rendered_user_prompt];
 
     sections.push(format!(
-        "Execution plan:\n- selection mode: {}\n- selected skills: {}\n- selected libraries: {}\n- protocol profile: {}",
+        "Execution plan:\n- selection mode: {}\n- selected primary skills: {}\n- selected auxiliary skills: {}\n- selected libraries: {}\n- protocol profile: {}",
         match execution_plan.selection_mode {
             super::capability::AiExecutionSelectionMode::Manual => "manual",
             super::capability::AiExecutionSelectionMode::Auto => "auto",
             super::capability::AiExecutionSelectionMode::None => "none",
         },
-        if execution_plan.selected_skill_ids.is_empty() {
+        if execution_plan.selected_primary_skill_ids.is_empty() {
             "none".into()
         } else {
-            execution_plan.selected_skill_ids.join(", ")
+            execution_plan.selected_primary_skill_ids.join(", ")
+        },
+        if execution_plan.selected_auxiliary_skill_ids.is_empty() {
+            "none".into()
+        } else {
+            execution_plan.selected_auxiliary_skill_ids.join(", ")
         },
         if execution_plan.selected_library_ids.is_empty() {
             "none".into()
@@ -107,6 +112,8 @@ pub fn compile_user_prompt(
     }
 
     if !selected_libraries.is_empty() {
+        sections.push("Tool protocol preference:\n- Prefer `lookup_shape_library` before vendor-specific icons when the selected libraries are relevant.\n- Prefer `edit_diagram_cells` for local updates and `replace_diagram_xml` for new or heavily reworked diagrams.".into());
+
         let snippets = selected_libraries
             .iter()
             .filter_map(|pack| pack.snippet_templates.get(stage_key).cloned())

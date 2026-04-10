@@ -77,9 +77,11 @@ function createExecutionPlan(selectedLibraryIds: string[]): AiExecutionPlanSnaps
     stage: "generate",
     selectionMode: "auto",
     selectedSkillIds: [],
+    selectedPrimarySkillIds: [],
+    selectedAuxiliarySkillIds: [],
     selectedLibraryIds,
     reason: [],
-    compiledProtocolProfile: "drawio-v1-guardrails",
+    compiledProtocolProfile: "drawio-tool-runtime-v1",
     compiledPromptProfileVersion: "capability-platform-v2",
     createdAt: Date.now()
   };

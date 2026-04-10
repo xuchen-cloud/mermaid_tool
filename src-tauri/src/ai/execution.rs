@@ -157,7 +157,7 @@ fn build_execution_plan_snapshot(
         selected_library_ids: selected_library_ids.to_vec(),
         reason: reason.to_vec(),
         compiled_protocol_profile: if *tool == AiTool::Drawio {
-            "drawio-v1-guardrails".into()
+            "drawio-tool-runtime-v1".into()
         } else {
             format!("{}-compat-v1", tool.as_str())
         },

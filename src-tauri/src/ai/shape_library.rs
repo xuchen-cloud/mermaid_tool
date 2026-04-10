@@ -803,7 +803,7 @@ mod tests {
                 selected_auxiliary_skill_ids: Vec::new(),
                 selected_library_ids: Vec::new(),
                 reason: Vec::new(),
-                compiled_protocol_profile: "drawio-v1-guardrails".into(),
+                compiled_protocol_profile: "drawio-tool-runtime-v1".into(),
                 compiled_prompt_profile_version: "capability-platform-v2".into(),
                 created_at: 0,
             }),

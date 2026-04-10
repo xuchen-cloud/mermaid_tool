@@ -961,6 +961,26 @@ pub(crate) fn finalize_run(
     get_run(connection, &options.run_id)
 }
 
+pub(crate) fn update_run_request_meta(
+    connection: &Connection,
+    run_id: &str,
+    request_meta: Option<&Value>,
+) -> Result<(), String> {
+    let now = now_timestamp_ms();
+    connection
+        .execute(
+            "
+            UPDATE ai_runs
+            SET request_meta_json = ?2,
+                updated_at = ?3
+            WHERE id = ?1
+            ",
+            params![run_id, json_to_string(request_meta)?, now],
+        )
+        .map_err(|error| format!("Failed to update AI run request metadata: {error}"))?;
+    Ok(())
+}
+
 pub(crate) fn set_run_assistant_message(
     connection: &Connection,
     run_id: &str,
