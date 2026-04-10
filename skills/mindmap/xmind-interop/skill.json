@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "tool": "mindmap",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "xmind",
+      "parse xmind",
+      "open xmind",
+      "create xmind",
+      "update xmind",
+      "xmind to markdown",
+      "markdown to xmind"
+    ],
+    "intents": [
+      "import",
+      "export",
+      "repair",
+      "interop"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text"],
+    "priority": 70
+  },
+  "libraries": [],
+  "guidance": {
+    "generate": [
+      "Use the bundled xmind tool when the request explicitly needs .xmind parsing, creation, or update.",
+      "Treat Markdown as the bridge format for discussion and editing before writing back to .xmind."
+    ],
+    "repair": [
+      "When a .xmind file is damaged or stale, parse what can be recovered into Markdown and recreate/update from the bridge representation.",
+      "Prefer format-preserving repair for existing XMind files whenever possible."
+    ]
+  },
+  "rules": [
+    "Do not use this package as the default first-pass authoring path for ordinary FlowDesk mindmaps.",
+    "Preserve hierarchy fidelity between Markdown and .xmind."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Parse an existing .xmind file to Markdown, edit the hierarchy, then update the original file with the same format."
+  ]
+}

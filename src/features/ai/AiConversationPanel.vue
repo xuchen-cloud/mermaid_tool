@@ -6,18 +6,17 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Link2,
   PanelRight,
   Paperclip,
   RefreshCw,
   RotateCcw,
-  Send,
   Undo2,
-  Upload,
   X
 } from "@lucide/vue";
 
+import AiComposerPane from "@/features/ai/AiComposerPane.vue";
 import Button from "@/ui/components/Button.vue";
+import { extractAiRuntimeDiagnostics } from "@/services/aiConversationDiagnostics";
 import { getCurrentLanguage, t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useAiComposerStore } from "@/stores/aiComposer";
@@ -29,7 +28,6 @@ import type {
   AiArtifactVersion,
   AiConversationMessage,
   AiCopilotPanelView,
-  AiInputSourceSummary,
   AiShellMode,
   DrawioAiSession,
   MermaidInlineAiSession,
@@ -57,13 +55,10 @@ const runtimeStore = useAiRuntimeStore();
 const documentStore = useDocumentStore();
 const uiStore = useUiStore();
 
-const fileInputRef = ref<HTMLInputElement | null>(null);
 const timelineRef = ref<HTMLElement | null>(null);
 const liveBubbleContentRef = ref<HTMLElement | null>(null);
 const liveReasoningPreRef = ref<HTMLElement | null>(null);
 const liveArtifactPreRef = ref<HTMLElement | null>(null);
-const urlDraft = ref("");
-const showUrlInput = ref(false);
 const copiedTarget = ref("");
 const hasUnseenLatest = ref(false);
 const liveBubbleStickToBottom = ref(true);
@@ -345,10 +340,6 @@ const liveArtifactText = computed(() => {
   return "";
 });
 const previewNotice = computed(() => {
-  if (aiStore.activePendingArtifact?.projectedInFloating) {
-    return t("ai.copilot.notice.previewHeld");
-  }
-
   if (runtimeStore.activeRuntime.pending && aiStore.activePendingArtifact?.kind === "success") {
     return t("ai.copilot.notice.refining");
   }
@@ -360,6 +351,24 @@ const versionCountLabel = computed(() => formatVersionCount(activeVersions.value
 const dockViewStatusLabel = computed(() =>
   panelView.value === "versions" ? versionCountLabel.value : t("ai.copilot.status.liveThread")
 );
+const runtimeDiagnostics = computed(() => {
+  if (runtimeStore.activeRuntime.runtimeDiagnostics) {
+    return runtimeStore.activeRuntime.runtimeDiagnostics;
+  }
+
+  const activeRunId = runtimeStore.activeRuntime.runId;
+  if (activeRunId) {
+    const activeRun = activeConversation.value?.runs.find((run) => run.id === activeRunId) ?? null;
+    const activeDiagnostics = extractAiRuntimeDiagnostics(activeRun);
+    if (activeDiagnostics) {
+      return activeDiagnostics;
+    }
+  }
+
+  const latestRun = [...(activeConversation.value?.runs ?? [])]
+    .sort((left, right) => right.createdAt - left.createdAt)[0] ?? null;
+  return extractAiRuntimeDiagnostics(latestRun);
+});
 const dialogueSignature = computed(() =>
   [
     conversationStore.activeConversationId,
@@ -381,7 +390,15 @@ const dialogueSignature = computed(() =>
 onMounted(() => {
   void runtimeStore.ensureEventListener();
   void conversationStore.ensureActiveFileConversations();
+  void aiStore.refreshCapabilityCatalog(currentTool.value);
 });
+
+watch(
+  () => [currentTool.value, documentStore.snapshot.path],
+  () => {
+    void aiStore.refreshCapabilityCatalog(currentTool.value);
+  }
+);
 
 function formatTimestamp(timestamp?: number | null) {
   if (!timestamp) {
@@ -424,32 +441,6 @@ function formatMessageTimestamp(timestamp?: number | null) {
   } catch {
     return "";
   }
-}
-
-function resolveSourceKindLabel(source: AiInputSourceSummary) {
-  if (source.kind === "image") {
-    return t("ai.input.kind.image");
-  }
-
-  if (source.kind === "pdf") {
-    return t("ai.input.kind.pdf");
-  }
-
-  if (source.kind === "url") {
-    return t("ai.input.kind.url");
-  }
-
-  return t("ai.input.kind.text");
-}
-
-function resolveSourceDetail(source: AiInputSourceSummary) {
-  if (source.sourceUri) {
-    return source.sourceUri;
-  }
-  if (typeof source.charCount === "number" && Number.isFinite(source.charCount)) {
-    return t("ai.input.charCount", { count: source.charCount });
-  }
-  return resolveSourceKindLabel(source);
 }
 
 function isNearBottom(element: HTMLElement, threshold = 40) {
@@ -677,13 +668,6 @@ function formatVersionCount(value: number) {
   );
 }
 
-function formatAttachedSourceCount(value: number) {
-  return t(
-    value === 1 ? "ai.copilot.sourceCount.one" : "ai.copilot.sourceCount.other",
-    { count: value }
-  );
-}
-
 function describeContent(text: string) {
   const lineCount = countLines(text);
   const charCount = text.length;
@@ -738,30 +722,6 @@ function getMessageBlockKey(messageId: string) {
 
 function getVersionBlockKey(versionId: string) {
   return `version:${versionId}`;
-}
-
-async function triggerFilePicker() {
-  fileInputRef.value?.click();
-}
-
-async function onFilesSelected(event: Event) {
-  const input = event.target as HTMLInputElement | null;
-  if (!input?.files?.length) {
-    return;
-  }
-
-  await composerStore.addInputFiles(input.files);
-  input.value = "";
-}
-
-async function addUrl() {
-  if (!urlDraft.value.trim()) {
-    return;
-  }
-
-  await composerStore.addInputUrl(urlDraft.value);
-  urlDraft.value = "";
-  showUrlInput.value = false;
 }
 
 async function send(stage: "generate" | "repair" = "generate") {
@@ -1356,116 +1316,38 @@ watch(
         </div>
 
         <div class="border-t border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_88%,var(--color-bg))] px-3 py-3">
-          <input
-            ref="fileInputRef"
-            class="hidden"
-            type="file"
-            multiple
-            accept="image/*,.pdf,.txt,.md,.markdown,.mmd,.drawio,.mindmap,.json,.csv,.yaml,.yml,.xml"
-            @change="onFilesSelected"
-          >
-
           <div
-            v-if="composerStore.inputSources.length"
-            class="mb-2.5 flex flex-wrap gap-2"
+            v-if="runtimeDiagnostics"
+            class="mb-2.5 rounded-[var(--radius-10)] border border-border bg-bg px-3 py-3"
           >
-            <span
-              v-for="source in composerStore.inputSources"
-              :key="source.id"
-              class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
-            >
-              <Paperclip class="h-3.5 w-3.5 shrink-0" />
-              <span class="truncate">{{ source.name }}</span>
-              <span class="truncate text-text-disabled">{{ resolveSourceDetail(source) }}</span>
-              <button
-                type="button"
-                class="inline-flex h-5 w-5 items-center justify-center rounded-full text-text-soft transition hover:bg-bg-hover hover:text-text"
-                :disabled="!canManageInputs || composerStore.inputBusy"
-                @click="composerStore.removeInputSource(source.id)"
-              >
-                <X class="h-3 w-3" />
-              </button>
-            </span>
-          </div>
-
-          <div
-            v-if="showUrlInput"
-            class="mb-2.5 flex items-center gap-2 rounded-[var(--radius-8)] border border-border bg-bg px-3 py-2"
-          >
-            <Link2 class="h-4 w-4 shrink-0 text-text-soft" />
-            <input
-              v-model="urlDraft"
-              type="url"
-              class="min-w-0 flex-1 bg-transparent text-ui text-text outline-none placeholder:text-text-disabled"
-              :placeholder="t('ai.copilot.urlPlaceholder')"
-              @keydown.enter.prevent="addUrl"
-            >
-            <Button
-              variant="ghost"
-              size="sm"
-              :disabled="!canManageInputs || composerStore.inputBusy || !urlDraft.trim()"
-              @click="addUrl"
-            >
-              {{ t("ai.copilot.urlAdd") }}
-            </Button>
-          </div>
-
-          <div class="rounded-[var(--radius-10)] border border-border bg-bg px-3 py-2.5">
-            <textarea
-              :value="composerStore.prompt"
-              rows="3"
-              class="min-h-[86px] w-full resize-none bg-transparent text-[13px] leading-6 text-text outline-none placeholder:text-text-disabled"
-              :disabled="promptDisabled"
-              :placeholder="t('ai.copilot.promptPlaceholder')"
-              @input="composerStore.setPrompt(($event.target as HTMLTextAreaElement).value)"
-            />
-
-            <div
-              v-if="composerStore.inputError"
-              class="mt-2 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-danger)_16%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_6%,var(--color-bg))] px-3 py-2 text-ui text-danger"
-            >
-              {{ composerStore.inputError }}
-            </div>
-
-            <div class="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                :disabled="!canManageInputs || composerStore.inputBusy || runtimeStore.activeRuntime.pending"
-                @click="triggerFilePicker"
-              >
-                <Upload class="h-4 w-4" />
-                {{ t("ai.input.upload") }}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                :disabled="!canManageInputs || composerStore.inputBusy || runtimeStore.activeRuntime.pending"
-                @click="showUrlInput = !showUrlInput"
-              >
-                <Link2 class="h-4 w-4" />
-                URL
-              </Button>
-              <span
-                v-if="composerStore.inputSources.length"
-                class="text-[11px] text-text-soft"
-              >
-                {{ formatAttachedSourceCount(composerStore.inputSources.length) }}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-ui font-medium text-text">{{ t("ai.copilot.runtime.title") }}</span>
+              <span class="rounded-full border border-border bg-bg-subtle px-2 py-0.5 text-[11px] text-text-soft">
+                {{ runtimeDiagnostics.requestedRuntimeProfile }} -> {{ runtimeDiagnostics.effectiveRuntimeProfile }}
               </span>
-
-              <div class="ml-auto flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  :disabled="!canRun"
-                  @click="send('generate')"
-                >
-                  <Send class="h-4 w-4" />
-                  {{ t("ai.copilot.send") }}
-                </Button>
-              </div>
+              <span class="rounded-full border border-border bg-bg-subtle px-2 py-0.5 text-[11px] text-text-soft">
+                {{ runtimeDiagnostics.providerAdapter }}
+              </span>
             </div>
+            <p
+              v-if="runtimeDiagnostics.runtimeFallbackReason"
+              class="mt-2 text-ui text-danger"
+            >
+              {{ runtimeDiagnostics.runtimeFallbackReason }}
+            </p>
           </div>
+
+          <AiComposerPane
+            variant="dock"
+            :prompt-disabled="promptDisabled"
+            :can-manage-inputs="canManageInputs"
+            :submit-disabled="!canRun"
+            :submit-label="t('ai.copilot.send')"
+            submit-kind="send"
+            submit-size="sm"
+            :rows="3"
+            @submit="send('generate')"
+          />
         </div>
       </template>
 

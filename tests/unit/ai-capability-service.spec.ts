@@ -1,13 +1,49 @@
+const {
+  mockGetWorkspaceCapabilityTrustStatus,
+  mockListSkillPackages,
+  mockResolveCapabilityPlan,
+  mockSetWorkspaceCapabilityTrustStatus
+} = vi.hoisted(() => ({
+  mockGetWorkspaceCapabilityTrustStatus: vi.fn(),
+  mockListSkillPackages: vi.fn(),
+  mockResolveCapabilityPlan: vi.fn(),
+  mockSetWorkspaceCapabilityTrustStatus: vi.fn()
+}));
+
+vi.mock("@/services/aiService", () => ({
+  createSkillPackage: vi.fn(),
+  getAiShapeLibraryDetail: vi.fn(),
+  getWorkspaceCapabilityTrustStatus: mockGetWorkspaceCapabilityTrustStatus,
+  installSkillPackage: vi.fn(),
+  listAiShapeLibraryPacks: vi.fn(),
+  listSkillPackages: mockListSkillPackages,
+  resolveCapabilityPlan: mockResolveCapabilityPlan,
+  setWorkspaceCapabilityTrustStatus: mockSetWorkspaceCapabilityTrustStatus,
+  setSkillPackageEnabled: vi.fn(),
+  uninstallSkillPackage: vi.fn(),
+  validateAiDrawioArtifact: vi.fn(),
+  validateAiDrawioSemantics: vi.fn()
+}));
+
 import {
   applySlashSkillSelection,
+  buildDrawioArtifactValidationDetails,
   filterSlashSkills,
+  loadSkillPackages,
+  loadWorkspaceCapabilityTrustStatus,
+  resolveCapabilityPlanSnapshot,
+  updateWorkspaceCapabilityTrustStatus,
+  validateDrawioArtifact,
   validateDrawioSemanticTokens
 } from "@/services/aiCapabilityService";
 import type {
-  AiExecutionPlanSnapshot,
-  AiSkillDescriptor,
+  CapabilityPlanSnapshot,
   ShapeLibraryPack
 } from "@/types/workbench";
+
+vi.mock("@/drawio/drawio-host.js", () => ({
+  validateDrawioXml: vi.fn(async ({ xml }: { xml: string }) => xml)
+}));
 
 function createAwsPack(): ShapeLibraryPack {
   return {
@@ -37,55 +73,64 @@ function createDrawioSkill(
   title: string,
   keywords: string[],
   libraryRefs: string[] = []
-): AiSkillDescriptor {
+): import("@/types/workbench").SkillPackageDescriptor {
   return {
     schemaVersion: 1,
     id,
     tool: "drawio",
-    title,
+    name: title,
     version: "1.0.0",
     description: `${title} skill`,
     enabled: true,
-    match: {
+    triggers: {
       keywords,
       intents: [],
       mode: ["new", "modify"],
       inputSources: [],
       priority: 50
     },
-    promptFragments: {
+    guidance: {
       generate: [],
       repair: []
     },
-    libraryRefs,
-    protocolRules: [],
-    outputPolicy: {
+    libraries: libraryRefs,
+    rules: [],
+    output: {
       preferVisibleLabels: true,
       fallbackToStandardShapes: true
     },
     examples: [],
     source: "builtin",
-    readOnly: true
+    readOnly: true,
+    format: "agent-skill-v1",
+    entryFile: "SKILL.md"
   };
 }
 
-function createExecutionPlan(selectedLibraryIds: string[]): AiExecutionPlanSnapshot {
+function createExecutionPlan(selectedLibraryIds: string[]): CapabilityPlanSnapshot {
   return {
-    executionPlanId: "plan-1",
+    capabilityPlanId: "plan-1",
     snapshotHash: "hash-1",
     tool: "drawio",
+    action: "create",
     stage: "generate",
     selectionMode: "auto",
-    selectedSkillIds: [],
+    selectedPackageIds: [],
+    selectedPrimaryPackageIds: [],
+    selectedAuxiliaryPackageIds: [],
     selectedLibraryIds,
     reason: [],
     compiledProtocolProfile: "drawio-v1-guardrails",
-    compiledPromptProfileVersion: "capability-platform-v2",
+    compiledPromptProfileVersion: "skill-package-registry-v1",
     createdAt: Date.now()
   };
 }
 
 describe("aiCapabilityService", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it("filters slash skills against the active slash query", () => {
     const skills = [
       createDrawioSkill("aws-architecture", "AWS Architecture", ["aws", "lambda"], ["aws4"]),
@@ -116,7 +161,7 @@ describe("aiCapabilityService", () => {
 
     expect(selection).toEqual({
       prompt: "Generate ",
-      manualSkillIds: ["aws-architecture"]
+      manualPackageIds: ["aws-architecture"]
     });
   });
 
@@ -173,5 +218,119 @@ describe("aiCapabilityService", () => {
       ])
     );
     expect(result.message).toContain("failed registry-aware semantic validation");
+  });
+
+  it("returns structured artifact validation output for empty local draw.io diagrams", async () => {
+    const result = await validateDrawioArtifact(
+      "<mxfile><diagram id=\"page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>",
+      createExecutionPlan([])
+    );
+
+    expect(result.valid).toBe(false);
+    expect(result.failureStage).toBe("structure");
+    expect(result.canonicalXml).toContain("<mxfile>");
+    expect(result.repairMessage).toContain("empty diagram");
+  });
+
+  it("builds stable draw.io validation details from artifact results", () => {
+    expect(
+      buildDrawioArtifactValidationDetails({
+        valid: false,
+        canonicalXml: "<mxfile/>",
+        issues: [
+          {
+            stage: "semantic",
+            cellId: "2",
+            key: "shape",
+            value: "mxgraph.aws4.unknown",
+            packId: "aws4",
+            reason: "shape-not-registered",
+            allowedValues: [],
+            fallbackValues: [],
+            legalCandidates: []
+          },
+          {
+            stage: "semantic",
+            cellId: "2",
+            key: "resIcon",
+            value: "mxgraph.aws4.unknown",
+            packId: "aws4",
+            reason: "shape-not-registered",
+            allowedValues: [],
+            fallbackValues: [],
+            legalCandidates: []
+          }
+        ],
+        repairMessage: "repair",
+        failureStage: "semantic",
+        selectedLibraries: ["aws4", "aws4"]
+      })
+    ).toEqual({
+      failureStage: "semantic",
+      repairTriggeredByValidator: true,
+      issueCount: 2,
+      issueReasons: ["shape-not-registered"],
+      selectedLibraries: ["aws4"]
+    });
+  });
+
+  it("forwards workspace roots to skill discovery and capability resolution", async () => {
+    mockListSkillPackages.mockResolvedValueOnce([]);
+    mockResolveCapabilityPlan.mockResolvedValueOnce({
+      capabilityPlanId: "plan-1",
+      snapshotHash: "hash-1"
+    });
+
+    await loadSkillPackages("drawio", "/workspace/project");
+    await resolveCapabilityPlanSnapshot({
+      tool: "drawio",
+      prompt: "Create a sequence diagram",
+      mode: "modify",
+      workspaceRoot: "/workspace/project",
+      manualPackageIds: ["sequence-diagram"]
+    });
+
+    expect(mockListSkillPackages).toHaveBeenCalledWith({
+      tool: "drawio",
+      workspaceRoot: "/workspace/project"
+    });
+    expect(mockResolveCapabilityPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: "drawio",
+        workspaceRoot: "/workspace/project",
+        manualPackageIds: ["sequence-diagram"]
+      })
+    );
+  });
+
+  it("delegates workspace trust reads and writes without frontend inference", async () => {
+    const status = {
+      workspaceRoot: "/workspace/project",
+      trusted: true,
+      trustRequired: false,
+      flowdeskDiscovered: true,
+      hasWorkspaceRules: true,
+      projectSkillCount: 2
+    };
+    mockGetWorkspaceCapabilityTrustStatus.mockResolvedValueOnce(status);
+    mockSetWorkspaceCapabilityTrustStatus.mockResolvedValueOnce(status);
+
+    await expect(
+      loadWorkspaceCapabilityTrustStatus({ workspaceRoot: "/workspace/project" })
+    ).resolves.toEqual(status);
+    await expect(
+      updateWorkspaceCapabilityTrustStatus({
+        workspaceRoot: "/workspace/project",
+        trusted: true
+      })
+    ).resolves.toEqual(status);
+
+    expect(mockGetWorkspaceCapabilityTrustStatus).toHaveBeenCalledWith({
+      workspaceRoot: "/workspace/project"
+    });
+    expect(mockSetWorkspaceCapabilityTrustStatus).toHaveBeenCalledWith({
+      workspaceRoot: "/workspace/project",
+      trusted: true
+    });
   });
 });

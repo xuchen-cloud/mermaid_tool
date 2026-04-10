@@ -14,10 +14,12 @@ import { createPinia, setActivePinia } from "pinia";
     mockGenerateAiMindmapStream,
     mockListAiShapeLibraryPacks,
     mockListAiSkills,
+    mockCreateAiSkillPackage,
     mockImportAiSkillPackage,
     mockRemoveAiSkill,
     mockSetAiSkillEnabled,
     mockResolveAiExecutionPlan,
+    mockValidateAiDrawioArtifact,
     mockValidateAiDrawioSemantics,
     mockListAiConversations,
     mockCreateAiConversation,
@@ -48,6 +50,65 @@ import { createPinia, setActivePinia } from "pinia";
   let inputSourceIdsByMessageId: Record<string, string[]> = {};
 
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+  const createSkillPackage = (enabled = true, source: "builtin" | "local" = "local") => ({
+    schemaVersion: 1,
+    id: "aws-architecture",
+    tool: "drawio",
+    name: "AWS Architecture",
+    title: "AWS Architecture",
+    version: "1.0.0",
+    description: "AWS draw.io helper",
+    enabled,
+    triggers: {
+      keywords: ["aws"],
+      intents: ["cloud"],
+      mode: ["new", "modify"],
+      inputSources: [],
+      priority: 100
+    },
+    match: {
+      keywords: ["aws"],
+      intents: ["cloud"],
+      mode: ["new", "modify"],
+      inputSources: [],
+      priority: 100
+    },
+    guidance: {
+      generate: [],
+      repair: []
+    },
+    promptFragments: {
+      generate: [],
+      repair: []
+    },
+    libraries: ["aws4"],
+    libraryRefs: ["aws4"],
+    rules: [],
+    protocolRules: [],
+    output: {
+      preferVisibleLabels: true,
+      fallbackToStandardShapes: true
+    },
+    outputPolicy: {
+      preferVisibleLabels: true,
+      fallbackToStandardShapes: true
+    },
+    examples: [],
+    source,
+    readOnly: source === "builtin",
+    format: "agent-skill-v1",
+      entryFile: "SKILL.md"
+  });
+  const createSource = (overrides: Record<string, unknown> = {}) => ({
+    id: "default",
+    name: "Default Source",
+    baseUrl: "https://example.test/v1",
+    model: "mock-model",
+    runtimeProfile: "auto",
+    tokenConfigured: true,
+    runtimeDiagnostics: null,
+    ...overrides
+  });
   const nextTimestamp = () => ++timestamp;
   const buildScopeKey = (tool: string, filePath: string) => `${tool}:${filePath}`;
   const touchConversation = (conversationId: string) => {
@@ -80,6 +141,8 @@ import { createPinia, setActivePinia } from "pinia";
   return {
     mockLoadAiSettings: vi.fn(async () => ({
       enabled: true,
+      activeSourceId: "default",
+      sources: [createSource()],
       baseUrl: "https://example.test/v1",
       model: "mock-model",
       runtimeProfile: "auto",
@@ -94,6 +157,17 @@ import { createPinia, setActivePinia } from "pinia";
     })),
     mockSaveAiSettings: vi.fn(async (draft: Record<string, unknown>) => ({
       enabled: Boolean(draft.enabled),
+      activeSourceId: String(draft.activeSourceId ?? "default"),
+      sources: Array.isArray(draft.sources)
+        ? draft.sources.map((source: Record<string, unknown>) => createSource({
+            id: String(source.id ?? "default"),
+            name: String(source.name ?? "Default Source"),
+            baseUrl: String(source.baseUrl ?? ""),
+            model: String(source.model ?? ""),
+            runtimeProfile: String(source.runtimeProfile ?? "auto"),
+            tokenConfigured: !draft.clearToken
+          }))
+        : [createSource()],
       baseUrl: String(draft.baseUrl ?? ""),
       model: String(draft.model ?? ""),
       runtimeProfile: String(draft.runtimeProfile ?? "auto"),
@@ -140,85 +214,87 @@ import { createPinia, setActivePinia } from "pinia";
     })),
     mockListAiShapeLibraryPacks: vi.fn(async () => []),
     mockListAiSkills: vi.fn(async () => []),
-    mockImportAiSkillPackage: vi.fn(async () => ({
-      schemaVersion: 1,
-      id: "aws-architecture",
-      tool: "drawio",
-      title: "AWS Architecture",
-      version: "1.0.0",
-      description: "AWS draw.io helper",
-      enabled: true,
-      match: {
-        keywords: ["aws"],
-        intents: ["cloud"],
-        mode: ["new", "modify"],
-        inputSources: [],
-        priority: 100
-      },
-      promptFragments: {
-        generate: [],
-        repair: []
-      },
-      libraryRefs: ["aws4"],
-      protocolRules: [],
-      outputPolicy: {
-        preferVisibleLabels: true,
-        fallbackToStandardShapes: true
-      },
-      examples: [],
-      source: "local",
-      readOnly: false
-    })),
+    mockCreateAiSkillPackage: vi.fn(async () => createSkillPackage(true, "local")),
+    mockImportAiSkillPackage: vi.fn(async () => createSkillPackage(true, "local")),
     mockRemoveAiSkill: vi.fn(async () => true),
-    mockSetAiSkillEnabled: vi.fn(async ({ enabled }: { enabled: boolean }) => ({
-      schemaVersion: 1,
-      id: "aws-architecture",
-      tool: "drawio",
-      title: "AWS Architecture",
-      version: "1.0.0",
-      description: "AWS draw.io helper",
-      enabled,
-      match: {
-        keywords: ["aws"],
-        intents: ["cloud"],
-        mode: ["new", "modify"],
-        inputSources: [],
-        priority: 100
-      },
-      promptFragments: {
-        generate: [],
-        repair: []
-      },
-      libraryRefs: ["aws4"],
-      protocolRules: [],
-      outputPolicy: {
-        preferVisibleLabels: true,
-        fallbackToStandardShapes: true
-      },
-      examples: [],
-      source: "local",
-      readOnly: false
-    })),
-    mockResolveAiExecutionPlan: vi.fn(async ({ tool, executionStage }: { tool: string; executionStage?: string | null }) => ({
+    mockSetAiSkillEnabled: vi.fn(async ({ enabled }: { enabled: boolean }) => createSkillPackage(enabled, "local")),
+    mockResolveAiExecutionPlan: vi.fn(async ({
+      tool,
+      action,
+      executionStage
+    }: {
+      tool: string;
+      action?: string | null;
+      executionStage?: string | null;
+    }) => ({
+      capabilityPlanId: `${tool}-plan-1`,
       executionPlanId: `${tool}-plan-1`,
       snapshotHash: `${tool}-hash-1`,
       tool,
+      action: executionStage === "repair" ? "repair" : action ?? "create",
       stage: executionStage === "repair" ? "repair" : "generate",
       selectionMode: "none",
+      selectedPackageIds: [],
+      selectedPrimaryPackageIds: [],
+      selectedAuxiliaryPackageIds: [],
       selectedSkillIds: [],
+      selectedPrimarySkillIds: [],
+      selectedAuxiliarySkillIds: [],
       selectedLibraryIds: [],
       reason: [],
       compiledProtocolProfile: `${tool}-v1`,
-      compiledPromptProfileVersion: "v1",
+      compiledPromptProfileVersion: "skill-package-registry-v1",
       createdAt: Date.now(),
+      selectedPrimaryPackages: [],
+      selectedAuxiliaryPackages: [],
+      selectedPackages: [],
+      selectedPrimarySkills: [],
+      selectedAuxiliarySkills: [],
       selectedSkills: [],
       selectedLibraries: []
     })),
-    mockValidateAiDrawioSemantics: vi.fn(async ({ executionPlan }: { executionPlan?: { selectedLibraryIds?: string[] } | null }) => ({
+    mockValidateAiDrawioSemantics: vi.fn(async ({
+      capabilityPlan,
+      executionPlan
+    }: {
+      capabilityPlan?: { selectedLibraryIds?: string[] } | null;
+      executionPlan?: { selectedLibraryIds?: string[] } | null;
+    }) => ({
       valid: true,
       issues: [],
       repairMessage: "",
-      selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+      selectedLibraries: capabilityPlan?.selectedLibraryIds ?? executionPlan?.selectedLibraryIds ?? []
+    })),
+    mockValidateAiDrawioArtifact: vi.fn(async ({
+      xml,
+      capabilityPlan,
+      executionPlan
+    }: {
+      xml: string;
+      capabilityPlan?: { selectedLibraryIds?: string[] } | null;
+      executionPlan?: { selectedLibraryIds?: string[] } | null;
+    }) => ({
+      valid: !xml.includes("<broken/>") && !xml.includes("<stillBroken/>"),
+      canonicalXml: xml,
+      issues: xml.includes("<broken/>") || xml.includes("<stillBroken/>")
+        ? [{
+            stage: "structure",
+            cellId: "",
+            key: "diagram",
+            value: "",
+            packId: null,
+            reason: "empty-diagram",
+            allowedValues: [],
+            fallbackValues: [],
+            legalCandidates: []
+          }]
+        : [],
+      repairMessage: xml.includes("<broken/>") || xml.includes("<stillBroken/>")
+        ? "The previous draw.io draft still resolves to an empty diagram. Restore a non-empty graph with visible shapes or connectors and keep the XML loadable by draw.io."
+        : "",
+      failureStage: xml.includes("<broken/>") || xml.includes("<stillBroken/>") ? "structure" : null,
+      selectedLibraries:
+        capabilityPlan?.selectedLibraryIds ?? executionPlan?.selectedLibraryIds ?? []
     })),
     mockListAiConversations: vi.fn(async ({ filePath, tool }: { filePath: string; tool: string }) => {
       const scopeKey = buildScopeKey(tool, filePath);
@@ -340,43 +416,57 @@ import { createPinia, setActivePinia } from "pinia";
     mockStartAiRun: vi.fn(async ({
       conversationId,
       userMessageId,
+      action,
       mergeMode,
       currentContent,
       previousContent,
       validationError,
       shellMode,
+      capabilityPlanId,
+      capabilitySnapshotHash,
       executionPlanId,
       executionSnapshotHash,
-      executionStage
+      executionStage,
+      validatorFailureStage,
+      repairTriggeredByValidator
     }: {
       conversationId: string;
       userMessageId: string;
+      action?: string | null;
       mergeMode?: boolean | null;
       currentContent?: string | null;
       previousContent?: string | null;
       validationError?: string | null;
       shellMode?: string | null;
+      capabilityPlanId?: string | null;
+      capabilitySnapshotHash?: string | null;
       executionPlanId?: string | null;
       executionSnapshotHash?: string | null;
       executionStage?: string | null;
+      validatorFailureStage?: string | null;
+      repairTriggeredByValidator?: boolean | null;
     }) => {
       const detail = ensureConversation(conversationId);
       const userMessage = detail.messages.find((entry: { id: string }) => entry.id === userMessageId);
       const requestToken = runSequence + 1;
       let artifactCandidate = "";
       let model = "mock-model";
+      const resolvedCapabilityPlanId = capabilityPlanId ?? executionPlanId ?? null;
+      const resolvedCapabilitySnapshotHash =
+        capabilitySnapshotHash ?? executionSnapshotHash ?? null;
 
       if (detail.conversation.tool === "drawio") {
         const result = await mockGenerateAiDrawioStream({
           prompt: userMessage?.text ?? "",
+          action: action ?? null,
           currentXml: currentContent ?? null,
           mergeMode,
           previousXml: previousContent ?? null,
           validationError: validationError ?? null,
           inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
           requestToken,
-          executionPlanId: executionPlanId ?? null,
-          executionSnapshotHash: executionSnapshotHash ?? null,
+          capabilityPlanId: resolvedCapabilityPlanId,
+          capabilitySnapshotHash: resolvedCapabilitySnapshotHash,
           executionStage: executionStage ?? null
         });
         artifactCandidate = result.drawioXml;
@@ -384,14 +474,15 @@ import { createPinia, setActivePinia } from "pinia";
       } else if (detail.conversation.tool === "mindmap") {
         const result = await mockGenerateAiMindmapStream({
           prompt: userMessage?.text ?? "",
+          action: action ?? null,
           currentMarkdown: currentContent ?? null,
           mergeMode,
           previousMarkdown: previousContent ?? null,
           validationError: validationError ?? null,
           inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
           requestToken,
-          executionPlanId: executionPlanId ?? null,
-          executionSnapshotHash: executionSnapshotHash ?? null,
+          capabilityPlanId: resolvedCapabilityPlanId,
+          capabilitySnapshotHash: resolvedCapabilitySnapshotHash,
           executionStage: executionStage ?? null
         });
         artifactCandidate = result.mindmapMarkdown;
@@ -399,14 +490,15 @@ import { createPinia, setActivePinia } from "pinia";
       } else {
         const result = await mockGenerateAiMermaidStream({
           prompt: userMessage?.text ?? "",
+          action: action ?? null,
           currentCode: currentContent ?? null,
           mergeMode,
           previousCode: previousContent ?? null,
           validationError: validationError ?? null,
           inputSourceIds: [...(inputSourceIdsByMessageId[userMessageId] ?? [])],
           requestToken,
-          executionPlanId: executionPlanId ?? null,
-          executionSnapshotHash: executionSnapshotHash ?? null,
+          capabilityPlanId: resolvedCapabilityPlanId,
+          capabilitySnapshotHash: resolvedCapabilitySnapshotHash,
           executionStage: executionStage ?? null
         });
         artifactCandidate = result.mermaidText;
@@ -425,12 +517,17 @@ import { createPinia, setActivePinia } from "pinia";
         stage: executionStage ?? "generate",
         shellMode: shellMode ?? "floating",
         status: "completed",
-        requestMeta: null,
+        requestMeta: {
+          action: action ?? (executionStage === "repair" ? "repair" : mergeMode ? "update" : "create"),
+          validatorFailureStage: validatorFailureStage ?? null,
+          repairTriggeredByValidator: repairTriggeredByValidator ?? false
+        },
         promptTemplateSnapshot: null,
-        executionPlanSnapshot: executionPlanId
+        executionPlanSnapshot: resolvedCapabilityPlanId
           ? {
-              executionPlanId,
-              snapshotHash: executionSnapshotHash ?? null
+              capabilityPlanId: resolvedCapabilityPlanId,
+              executionPlanId: resolvedCapabilityPlanId,
+              snapshotHash: resolvedCapabilitySnapshotHash ?? null
             }
           : null,
         validationErrors: null,
@@ -468,6 +565,7 @@ import { createPinia, setActivePinia } from "pinia";
       canonicalContent,
       valid,
       validationError,
+      validationDetails,
       apply
     }: {
       conversationId: string;
@@ -476,6 +574,13 @@ import { createPinia, setActivePinia } from "pinia";
       canonicalContent?: string | null;
       valid: boolean;
       validationError?: string | null;
+      validationDetails?: {
+        failureStage?: string | null;
+        repairTriggeredByValidator?: boolean | null;
+        issueCount?: number | null;
+        issueReasons?: string[] | null;
+        selectedLibraries?: string[] | null;
+      } | null;
       apply?: boolean | null;
     }) => {
       const detail = ensureConversation(conversationId);
@@ -488,6 +593,17 @@ import { createPinia, setActivePinia } from "pinia";
         canonicalContent: canonicalContent ?? content,
         valid,
         validationError: validationError ?? "",
+        validationSummary: validationDetails
+          ? {
+              valid,
+              failureStage: validationDetails?.failureStage ?? null,
+              issueCount: validationDetails?.issueCount ?? 0,
+              issueReasons: validationDetails?.issueReasons ?? [],
+              selectedLibraries: validationDetails?.selectedLibraries ?? [],
+              repairTriggeredByValidator: validationDetails?.repairTriggeredByValidator ?? false,
+              repairedAfterRetry: detail.runs.find((entry: { id: string }) => entry.id === runId)?.stage === "repair"
+            }
+          : null,
         applied: Boolean(apply),
         createdAt: nextTimestamp()
       };
@@ -546,11 +662,13 @@ vi.mock("@/services/aiService", () => ({
   prepareAiUrlSource: mockPrepareAiUrlSource,
   releaseAiInputSources: mockReleaseAiInputSources,
   listAiShapeLibraryPacks: mockListAiShapeLibraryPacks,
-  listAiSkills: mockListAiSkills,
-  importAiSkillPackage: mockImportAiSkillPackage,
-  removeAiSkill: mockRemoveAiSkill,
-  setAiSkillEnabled: mockSetAiSkillEnabled,
-  resolveAiExecutionPlan: mockResolveAiExecutionPlan,
+  listSkillPackages: mockListAiSkills,
+  createSkillPackage: mockCreateAiSkillPackage,
+  installSkillPackage: mockImportAiSkillPackage,
+  uninstallSkillPackage: mockRemoveAiSkill,
+  setSkillPackageEnabled: mockSetAiSkillEnabled,
+  resolveCapabilityPlan: mockResolveAiExecutionPlan,
+  validateAiDrawioArtifact: mockValidateAiDrawioArtifact,
   validateAiDrawioSemantics: mockValidateAiDrawioSemantics,
   generateAiMermaidStream: mockGenerateAiMermaidStream,
   generateAiDrawioStream: mockGenerateAiDrawioStream,
@@ -605,6 +723,7 @@ import { useAiRuntimeStore } from "@/stores/aiRuntime";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { usePreviewStore } from "@/stores/preview";
+import { t } from "@/services/i18n";
 
 describe("ai store", () => {
   beforeEach(() => {
@@ -812,6 +931,32 @@ describe("ai store", () => {
     expect(aiStore.mermaidSession.inputSources).toEqual([]);
   });
 
+  it("maps protected URL import failures into localized input errors", async () => {
+    const aiStore = useAiStore();
+    const documentStore = useDocumentStore();
+
+    mockPrepareAiUrlSource.mockRejectedValueOnce(
+      new Error(
+        "This page is protected by a security verification challenge. Public webpage import cannot access it directly. Upload a PDF, screenshot, or copied text instead."
+      )
+    );
+
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/url-import.mmd";
+    documentStore.snapshot.name = "url-import.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Doc] --> B[Base]";
+    await nextTick();
+
+    await aiStore.addActiveInputUrl("https://example.test/protected");
+
+    expect(mockPrepareAiUrlSource).toHaveBeenCalledWith({
+      url: "https://example.test/protected"
+    });
+    expect(aiStore.mermaidSession.inputBusy).toBe(false);
+    expect(aiStore.mermaidSession.inputSources).toEqual([]);
+    expect(aiStore.mermaidSession.inputError).toBe(t("ai.input.error.urlProtectedPage"));
+  });
+
   it("remembers independent Mermaid AI sessions per file", async () => {
     const aiStore = useAiStore();
     const documentStore = useDocumentStore();
@@ -920,7 +1065,7 @@ describe("ai store", () => {
       };
     });
 
-    await aiStore.openMermaidInline("modify");
+    await aiStore.openActiveContextualAi();
     aiStore.mermaidSession.prompt = "Refresh file A";
     const generationPromise = aiStore.generateMermaidInline();
     await Promise.resolve();
@@ -965,7 +1110,7 @@ describe("ai store", () => {
       };
     });
 
-    await aiStore.openMermaidInline("modify");
+    await aiStore.openActiveContextualAi();
     aiStore.mermaidSession.prompt = "Refresh the flow";
     const generationPromise = aiStore.generateMermaidInline();
     await Promise.resolve();
@@ -1027,7 +1172,7 @@ describe("ai store", () => {
     expect(mockGenerateAiMermaidStream).toHaveBeenCalledTimes(3);
   });
 
-  it("waits to project draw.io AI output until the hidden panel is reopened, then stages the accepted XML for save", async () => {
+  it("projects draw.io AI output even after the floating panel is collapsed, then stages the accepted XML for save", async () => {
     const aiStore = useAiStore();
     const documentStore = useDocumentStore();
     const editorStore = useEditorStore();
@@ -1053,7 +1198,7 @@ describe("ai store", () => {
       };
     });
 
-    await aiStore.openDrawioSession("new");
+    await aiStore.openActiveContextualAi();
     aiStore.drawioSession.prompt = "Generate a draw.io diagram";
     const generationPromise = aiStore.generateDrawioSession();
     await Promise.resolve();
@@ -1073,13 +1218,17 @@ describe("ai store", () => {
 
     await generationPromise;
 
-    expect(replaceXml).not.toHaveBeenCalled();
+    expect(replaceXml).toHaveBeenCalledWith({
+      xml: aiStore.drawioSession.proposal,
+      title: "board.drawio"
+    });
     expect(aiStore.drawioSession.previewApplied).toBe(true);
     expect(aiStore.drawioSession.previewShowingProposal).toBe(false);
     expect(aiStore.drawioSession.panelCollapsed).toBe(true);
     expect(aiStore.drawioSession.statusKey).toBe("drawio.ai.status.valid");
     expect(aiStore.drawioSession.requiresResolution).toBe(false);
 
+    replaceXml.mockClear();
     await aiStore.openActiveContextualAi();
 
     expect(replaceXml).toHaveBeenCalledWith({
@@ -1096,6 +1245,43 @@ describe("ai store", () => {
       "ai-apply"
     );
     expect(aiStore.drawioSession.open).toBe(false);
+  });
+
+  it("falls back to creating a new draw.io diagram when modify is requested for an empty document", async () => {
+    const aiStore = useAiStore();
+    const documentStore = useDocumentStore();
+    const editorStore = useEditorStore();
+
+    editorStore.registerDrawioHost({
+      exportXml: async () => "<mxfile/>",
+      replaceXml: async () => {},
+      stageXmlForSave: async () => {}
+    });
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.name = "empty.drawio";
+    documentStore.snapshot.path = "/ws/empty.drawio";
+    documentStore.snapshot.source = "<mxfile/>";
+
+    await aiStore.openDrawioSession("modify");
+    aiStore.drawioSession.prompt = "Create a fresh draw.io diagram";
+
+    await aiStore.generateDrawioSession();
+
+    expect(aiStore.drawioSession.error).toBe("");
+    expect(aiStore.drawioSession.valid).toBe(true);
+    expect(aiStore.drawioSession.mode).toBe("new");
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "create",
+        mergeMode: false,
+        currentContent: "",
+        previousContent: null,
+        validationError: null,
+        executionStage: "generate"
+      })
+    );
   });
 
   it("toggles draw.io compare preview only after reopening the completed result", async () => {
@@ -1170,7 +1356,7 @@ describe("ai store", () => {
       }))
       .mockImplementationOnce(async ({ previousXml, validationError }: { previousXml?: string | null; validationError?: string | null }) => {
         expect(previousXml).toContain("stillBroken");
-        expect(validationError).toBe("Generated draw.io XML loaded successfully, but it does not contain any visible diagram content.");
+        expect(validationError).toBe("The previous draw.io draft still resolves to an empty diagram. Restore a non-empty graph with visible shapes or connectors and keep the XML loadable by draw.io.");
         return {
           drawioXml: "<mxfile><diagram id=\"page-2\" name=\"Page-2\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"Recovered\" vertex=\"1\" parent=\"1\"><mxGeometry x=\"20\" y=\"20\" width=\"120\" height=\"60\" as=\"geometry\"/></mxCell></root></mxGraphModel></diagram></mxfile>",
           model: "mock-model"
@@ -1195,6 +1381,25 @@ describe("ai store", () => {
     expect(aiStore.drawioSession.valid).toBe(true);
     expect(aiStore.drawioSession.previewApplied).toBe(true);
     expect(mockGenerateAiDrawioStream).toHaveBeenCalledTimes(3);
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "repair",
+        validatorFailureStage: "structure",
+        repairTriggeredByValidator: true
+      })
+    );
+    expect(mockFinalizeAiArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        canonicalContent: expect.stringContaining("<mxfile"),
+        validationDetails: {
+          failureStage: null,
+          repairTriggeredByValidator: false,
+          issueCount: 0,
+          issueReasons: [],
+          selectedLibraries: []
+        }
+      })
+    );
   });
 
   it("projects the mindmap AI result immediately when completion happens with the panel expanded, and requires an explicit response before it can be hidden", async () => {
@@ -1366,7 +1571,7 @@ describe("ai store", () => {
         content: pendingContent,
         validationError: "",
         baseSource: "document",
-        projectedInFloating: false
+        projectionState: "proposal"
       })
     );
 
@@ -1376,11 +1581,27 @@ describe("ai store", () => {
     expect(run?.id).toBeTruthy();
     expect(mockStartAiRun).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        action: "update",
         currentContent: pendingContent,
         previousContent: null,
         validationError: null,
         executionStage: "generate",
-        shellMode: "copilot"
+        shellMode: "copilot",
+        capabilityPlanId: "mermaid-plan-1",
+        capabilitySnapshotHash: "mermaid-hash-1"
+      })
+    );
+    expect(mockResolveAiExecutionPlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tool: "mermaid",
+        executionStage: "generate",
+        manualPackageIds: []
+      })
+    );
+    expect(aiStore.mermaidSession.capabilityPlan).toEqual(
+      expect.objectContaining({
+        capabilityPlanId: "mermaid-plan-1",
+        snapshotHash: "mermaid-hash-1"
       })
     );
     expect(aiStore.activePendingArtifact?.supersededByRunId).toBe(run?.id);
@@ -1415,7 +1636,7 @@ describe("ai store", () => {
         content: "flowchart TD\n  INVALID candidate",
         validationError: "Parse failed",
         baseSource: "document",
-        projectedInFloating: false
+        projectionState: "none"
       })
     );
 
@@ -1424,6 +1645,7 @@ describe("ai store", () => {
 
     expect(mockStartAiRun).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        action: "repair",
         currentContent: "flowchart TD\n  A[Document] --> B[Base]",
         previousContent: "flowchart TD\n  INVALID candidate",
         validationError: "Parse failed",
@@ -1483,7 +1705,9 @@ describe("ai store", () => {
       stage: "generate",
       shellMode: "copilot",
       status: "running",
-      requestMeta: null,
+      requestMeta: {
+        action: "update"
+      },
       promptTemplateSnapshot: null,
       executionPlanSnapshot: null,
       validationErrors: null,
@@ -1529,6 +1753,118 @@ describe("ai store", () => {
     expect(aiStore.activeContextualSessionStage).toBe("completed-error");
   });
 
+  it("surfaces capability plan failures before a Copilot draw.io run starts", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/copilot-drawio-plan-failure.drawio";
+    documentStore.snapshot.name = "copilot-drawio-plan-failure.drawio";
+    documentStore.snapshot.source = "<mxfile/>";
+    await nextTick();
+
+    mockResolveAiExecutionPlan.mockImplementationOnce(async () => {
+      throw new Error("Builtin skill package \"drawio-academic-export\" is missing SKILL.md.");
+    });
+
+    composerStore.setPrompt("Create a system overview");
+
+    await expect(runtimeStore.startConversationRun("generate", "copilot")).rejects.toThrow(
+      "Builtin skill package \"drawio-academic-export\" is missing SKILL.md."
+    );
+
+    expect(runtimeStore.activeRuntime.status).toBe("failed");
+    expect(runtimeStore.activeRuntime.error).toBe(
+      "Builtin skill package \"drawio-academic-export\" is missing SKILL.md."
+    );
+    expect(aiStore.drawioSession.generating).toBe(false);
+    expect(aiStore.drawioSession.error).toBe(
+      "Builtin skill package \"drawio-academic-export\" is missing SKILL.md."
+    );
+  });
+
+  it("passes draw.io manual skills through the Copilot capability resolver and stores the resolved plan", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/copilot-drawio-manual-skills.drawio";
+    documentStore.snapshot.name = "copilot-drawio-manual-skills.drawio";
+    documentStore.snapshot.source = "<mxfile/>";
+    await nextTick();
+
+    composerStore.setManualSkills(["aws-architecture"]);
+    composerStore.setPrompt("Create a cloud system overview");
+
+    await runtimeStore.startConversationRun("generate", "copilot");
+
+    expect(mockResolveAiExecutionPlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tool: "drawio",
+        action: "update",
+        executionStage: "generate",
+        manualPackageIds: ["aws-architecture"]
+      })
+    );
+    expect(aiStore.drawioSession.capabilityPlan).toEqual(
+      expect.objectContaining({
+        capabilityPlanId: "drawio-plan-1",
+        snapshotHash: "drawio-hash-1"
+      })
+    );
+    expect(aiStore.drawioSession.manualPackageIds).toEqual(["aws-architecture"]);
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capabilityPlanId: "drawio-plan-1",
+        capabilitySnapshotHash: "drawio-hash-1"
+      })
+    );
+  });
+
+  it("resolves a mindmap capability plan for Copilot runs and forwards it to the run request", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "mindmap-file";
+    documentStore.snapshot.path = "/ws/copilot-mindmap-plan.mindmap";
+    documentStore.snapshot.name = "copilot-mindmap-plan.mindmap";
+    documentStore.snapshot.source = "{\"layout\":\"mindMap\",\"root\":{\"data\":{\"text\":\"Project\"},\"children\":[]}}";
+    await nextTick();
+
+    composerStore.setPrompt("Break this plan into milestones and risks");
+
+    await runtimeStore.startConversationRun("generate", "copilot");
+
+    expect(mockResolveAiExecutionPlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tool: "mindmap",
+        executionStage: "generate",
+        manualPackageIds: []
+      })
+    );
+    expect(aiStore.mindmapSession.capabilityPlan).toEqual(
+      expect.objectContaining({
+        capabilityPlanId: "mindmap-plan-1",
+        snapshotHash: "mindmap-hash-1"
+      })
+    );
+    expect(mockStartAiRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capabilityPlanId: "mindmap-plan-1",
+        capabilitySnapshotHash: "mindmap-hash-1"
+      })
+    );
+  });
+
   it("keeps the previous pending success candidate active when a re-modification fails", async () => {
     const aiStore = useAiStore();
     const documentStore = useDocumentStore();
@@ -1553,7 +1889,7 @@ describe("ai store", () => {
         content: pendingContent,
         validationError: "",
         baseSource: "document",
-        projectedInFloating: false
+        projectionState: "proposal"
       })
     );
 

@@ -1,0 +1,15 @@
+Draw.io vendored package license summary
+
+This package vendors material from `bahayonghang/drawio-skills`.
+
+Upstream license declaration:
+- Repository: `https://github.com/bahayonghang/drawio-skills`
+- Revision used locally: `2a17aabf97e52bb4bfb4fd6597c7d330dcb7d84f`
+- Declared license in upstream metadata: `ISC`
+- Evidence in the vendored snapshot: `README.md` license badge and `package.json` `"license": "ISC"`
+
+The upstream snapshot used for vendoring does not include a standalone `LICENSE` file.
+See `PROVENANCE.md` for copied files and normalization notes.
+
+Reference:
+- `https://spdx.org/licenses/ISC.html`

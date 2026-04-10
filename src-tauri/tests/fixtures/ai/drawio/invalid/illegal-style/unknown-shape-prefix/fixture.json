@@ -1,0 +1,10 @@
+{
+  "selectedLibraryIds": [],
+  "expected": {
+    "valid": false,
+    "failureStage": "style",
+    "hasCanonicalXml": true,
+    "issueReasons": ["style-key-not-supported", "unknown-shape-prefix"],
+    "repairMessageKeywords": ["style validation", "style-key-not-supported", "unknown-shape-prefix"]
+  }
+}

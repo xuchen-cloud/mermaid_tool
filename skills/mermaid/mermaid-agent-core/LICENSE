@@ -1,0 +1,10 @@
+Upstream license note
+
+This FlowDesk package adapts content from the Partme Mermaid skill published at:
+https://playbooks.com/skills/partme-ai/full-stack-skills/mermaid-agent
+
+The checked upstream skill snapshot on 2026-04-09 referenced "Complete terms in LICENSE.txt"
+inside the skill frontmatter, but the fetched package snapshot available during adaptation did not
+expose a simple standalone OSS license for the skill content itself.
+
+Review upstream terms before redistributing this adapted package outside FlowDesk.

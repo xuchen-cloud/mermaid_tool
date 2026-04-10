@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "overlapping arrows",
+      "connector cleanup",
+      "line crossing",
+      "edge routing",
+      "untangle lines",
+      "连线重叠",
+      "走线优化",
+      "线太乱"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream edge-quality rules whenever connector routing or spacing is a primary concern.",
+      "Prefer small structural fixes that preserve the existing diagram."
+    ],
+    "repair": [
+      "Reduce crossings, overlapping arrowheads, and label collisions before changing semantics or notation.",
+      "Keep attachment points clear and stable."
+    ]
+  },
+  "rules": [
+    "Preserve diagram semantics while improving routing clarity.",
+    "Prefer local rerouting over full relayout.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Clean up a dense diagram by reducing connector crossings and improving attachment clarity."
+  ]
+}

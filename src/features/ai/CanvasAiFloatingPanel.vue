@@ -4,25 +4,19 @@ import {
   Bot,
   Check,
   Copy,
-  FileImage,
   FileText,
-  Globe,
   ListTree,
   PanelRight,
   RefreshCw,
-  Sparkles,
   X
 } from "@lucide/vue";
 
+import AiComposerPane from "@/features/ai/AiComposerPane.vue";
 import Button from "@/ui/components/Button.vue";
-import TextAreaField from "@/ui/components/TextAreaField.vue";
-import { applySlashSkillSelection as applySlashSkillSelectionToPrompt } from "@/services/aiCapabilityService";
 import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
 import type {
-  AiSkillDescriptor,
-  AiInputSourceSummary,
   DrawioAiSession,
   MermaidInlineAiSession,
   MindmapAiSession
@@ -115,16 +109,6 @@ const description = computed(() => {
   }
 
   return "";
-});
-
-const promptPlaceholder = computed(() => {
-  if (activeKind.value === "mermaid-file") {
-    return t("ai.prompt.placeholder");
-  }
-
-  return activeKind.value === "drawio-file"
-    ? t("drawio.ai.prompt.placeholder")
-    : t("mindmap.ai.prompt.placeholder");
 });
 
 const canGenerate = computed(() =>
@@ -377,35 +361,6 @@ const errorDetailsText = computed(() => {
   return [t(currentSession.value.statusKey), currentSession.value.error.trim()].join("\n\n");
 });
 
-const showDrawioExecutionPlan = computed(() =>
-  activeKind.value === "drawio-file" && Boolean(aiStore.drawioSession.executionPlan)
-);
-
-const drawioSelectionModeLabel = computed(() => {
-  const mode = aiStore.drawioSession.executionPlan?.selectionMode ?? "none";
-  return t(`drawio.ai.plan.selectionMode.${mode}`);
-});
-
-const drawioPlanReasonText = computed(() => {
-  const reason = aiStore.drawioSession.executionPlan?.reason ?? [];
-  return reason.map((entry) => entry.value).join(" · ");
-});
-
-function resolveDrawioExecutionPlanSkills(skillIds: string[]) {
-  const order = new Map(skillIds.map((skillId, index) => [skillId, index]));
-  return aiStore.drawioAvailableSkills
-    .filter((skill) => order.has(skill.id))
-    .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
-}
-
-const drawioPrimarySkillDescriptors = computed(() =>
-  resolveDrawioExecutionPlanSkills(aiStore.drawioSession.executionPlan?.selectedPrimarySkillIds ?? [])
-);
-
-const drawioAuxiliarySkillDescriptors = computed(() =>
-  resolveDrawioExecutionPlanSkills(aiStore.drawioSession.executionPlan?.selectedAuxiliarySkillIds ?? [])
-);
-
 watch(
   () => [showThinking.value, currentSession.value?.thinkingText ?? ""],
   async ([nextVisible]) => {
@@ -475,10 +430,6 @@ watch(
     }
   }
 );
-
-async function removeInputSource(sourceId: string) {
-  await aiStore.removeActiveInputSource(sourceId);
-}
 
 function hasDragPayload(event: DragEvent) {
   return Array.from(event.dataTransfer?.types ?? []).length > 0;
@@ -554,68 +505,6 @@ async function handleDrop(event: DragEvent) {
   }
 
   await aiStore.addActiveInputFiles(files);
-}
-
-async function handlePromptPaste(event: ClipboardEvent) {
-  if (!canManageInputs.value) {
-    return;
-  }
-
-  const imageFiles = Array.from(event.clipboardData?.items ?? [])
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => Boolean(file));
-
-  if (!imageFiles.length) {
-    return;
-  }
-
-  event.preventDefault();
-  await aiStore.addActiveInputFiles(imageFiles);
-}
-
-function resolveSourceKindLabel(source: AiInputSourceSummary) {
-  if (source.kind === "image") {
-    return t("ai.input.kind.image");
-  }
-
-  if (source.kind === "pdf") {
-    return t("ai.input.kind.pdf");
-  }
-
-  if (source.kind === "url") {
-    return t("ai.input.kind.url");
-  }
-
-  return t("ai.input.kind.text");
-}
-
-function resolveSourceDetail(source: AiInputSourceSummary) {
-  const details = [resolveSourceKindLabel(source)];
-
-  if (typeof source.charCount === "number" && Number.isFinite(source.charCount)) {
-    details.push(t("ai.input.charCount", { count: source.charCount }));
-  }
-
-  if (source.sourceUri) {
-    details.push(source.sourceUri);
-  } else if (source.mimeType && source.kind === "image") {
-    details.push(source.mimeType);
-  }
-
-  return details.join(" • ");
-}
-
-function resolveSourceIcon(source: AiInputSourceSummary) {
-  if (source.kind === "image") {
-    return FileImage;
-  }
-
-  if (source.kind === "url") {
-    return Globe;
-  }
-
-  return FileText;
 }
 
 async function generate() {
@@ -712,24 +601,6 @@ async function toggleCompare() {
   if (activeKind.value === "mindmap-file") {
     await aiStore.toggleMindmapComparePreview();
   }
-}
-
-function applyDrawioSkill(skill: AiSkillDescriptor) {
-  if (activeKind.value !== "drawio-file" || !currentSession.value) {
-    return;
-  }
-
-  const next = applySlashSkillSelectionToPrompt(
-    currentSession.value.prompt,
-    skill,
-    currentSession.value.manualSkillIds
-  );
-  currentSession.value.prompt = next.prompt;
-  aiStore.setDrawioManualSkills(next.manualSkillIds);
-}
-
-function clearDrawioManualSkills() {
-  aiStore.clearDrawioManualSkills();
 }
 
 function resetCopiedTargetLater() {
@@ -832,58 +703,6 @@ async function copyErrorDetails() {
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4">
-        <div
-          v-if="showDrawioExecutionPlan"
-          class="space-y-2 rounded-[var(--radius-8)] border border-border bg-bg-subtle px-3 py-3"
-        >
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-ui font-medium text-text">{{ t("drawio.ai.plan.title") }}</span>
-            <span class="rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] text-text-soft">
-              {{ drawioSelectionModeLabel }}
-            </span>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <span
-              v-for="skill in drawioPrimarySkillDescriptors"
-              :key="skill.id"
-              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text"
-            >
-              primary · /{{ skill.id }}
-            </span>
-            <span
-              v-for="skill in drawioAuxiliarySkillDescriptors"
-              :key="skill.id"
-              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
-            >
-              aux · /{{ skill.id }}
-            </span>
-            <span
-              v-for="pack in aiStore.drawioAppliedLibraries"
-              :key="pack.id"
-              class="rounded-full border border-border bg-bg px-2 py-1 text-[11px] text-text-soft"
-            >
-              {{ pack.id }}
-            </span>
-          </div>
-          <p
-            v-if="drawioPlanReasonText"
-            class="text-ui text-text-muted"
-          >
-            {{ drawioPlanReasonText }}
-          </p>
-          <div
-            v-if="aiStore.drawioSession.manualSkillIds.length"
-            class="flex flex-wrap items-center gap-2"
-          >
-            <Button
-              variant="ghost"
-              size="sm"
-              @click="clearDrawioManualSkills"
-            >
-              {{ t("drawio.ai.plan.useAutomatic") }}
-            </Button>
-          </div>
-        </div>
         <template v-if="viewStage === 'idle' || isInlineInputError || showAdjustComposer">
           <div
             v-if="showAdjustComposer"
@@ -910,146 +729,72 @@ async function copyErrorDetails() {
           </div>
 
           <div
-            class="overflow-hidden rounded-[var(--radius-8)] border bg-bg-subtle"
-            :class="currentSession.inputDragActive ? 'border-text shadow-[0_0_0_1px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]' : 'border-border'"
+            class="relative"
             data-ai-input-dropzone="true"
           >
             <div
-              v-if="currentSession.inputSources.length"
-              class="flex flex-wrap gap-2 border-b border-border px-3 py-3"
+              v-if="dragOverlayVisible"
+              class="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-[var(--radius-8)] border border-dashed border-text bg-[color:color-mix(in_srgb,var(--color-accent)_7%,var(--color-bg))]"
             >
               <div
-                v-for="source in currentSession.inputSources"
-                :key="source.id"
-                class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-bg px-2 py-1.5 text-ui text-text"
+                class="space-y-1 text-center"
               >
-                <img
-                  v-if="source.previewDataUrl"
-                  :src="source.previewDataUrl"
-                  :alt="source.name"
-                  class="h-6 w-6 rounded-full border border-border object-cover"
-                >
-                <component
-                  :is="resolveSourceIcon(source)"
-                  v-else
-                  class="h-4 w-4 shrink-0 text-text-soft"
-                />
-                <div class="min-w-0">
-                  <p class="truncate text-ui font-medium text-text">{{ source.name }}</p>
-                  <p class="truncate text-[11px] text-text-soft">{{ resolveSourceDetail(source) }}</p>
-                </div>
-                <button
-                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-soft transition-colors hover:bg-bg-hover hover:text-text disabled:pointer-events-none disabled:text-text-disabled"
-                  :disabled="currentSession.inputBusy"
-                  :aria-label="t('ai.input.remove')"
-                  type="button"
-                  @click="removeInputSource(source.id)"
-                >
-                  <X class="h-3.5 w-3.5" />
-                </button>
+                <p class="text-ui font-medium text-text">{{ t("ai.input.dropTitle") }}</p>
+                <p class="text-ui text-text-muted">{{ t("ai.input.dropBody") }}</p>
               </div>
             </div>
 
             <div
-              v-if="currentSession.inputBusy"
-              class="flex items-center gap-2 border-b border-border px-3 py-2"
+              v-if="showAdjustComposer"
+              class="mb-3 flex flex-wrap items-center justify-end gap-2"
             >
-              <RefreshCw class="h-4 w-4 animate-spin text-text-soft" />
-              <p class="text-ui text-text">{{ t("ai.input.processing") }}</p>
-            </div>
-
-            <div
-              v-if="currentSession.inputError"
-              class="space-y-1 border-b border-[color:color-mix(in_srgb,var(--color-danger)_22%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-2"
-            >
-              <p class="text-ui font-medium text-danger">{{ t("ai.input.error.title") }}</p>
-              <p class="whitespace-pre-wrap break-words text-ui text-danger">{{ currentSession.inputError }}</p>
-            </div>
-
-            <div class="relative px-3 py-3">
-              <div
-                v-if="dragOverlayVisible"
-                class="pointer-events-none absolute inset-2 flex items-center justify-center rounded-[var(--radius-8)] border border-dashed border-text bg-[color:color-mix(in_srgb,var(--color-accent)_7%,var(--color-bg))]"
+              <Button
+                variant="secondary"
+                size="md"
+                @click="accept"
               >
-                <div class="space-y-1 text-center">
-                  <p class="text-ui font-medium text-text">{{ t("ai.input.dropTitle") }}</p>
-                  <p class="text-ui text-text-muted">{{ t("ai.input.dropBody") }}</p>
-                </div>
-              </div>
-
-              <TextAreaField
-                v-model="currentSession.prompt"
-                :rows="5"
-                :disabled="promptDisabled"
-                :placeholder="promptPlaceholder"
-                class="min-h-[132px] resize-none border-0 bg-transparent px-0 py-0 focus:border-transparent"
-                @paste="handlePromptPaste"
-              />
+                {{ t("ai.inline.accept") }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="md"
+                @click="reject"
+              >
+                {{ t("ai.inline.cancel") }}
+              </Button>
+              <Button
+                v-if="canCompare"
+                :variant="currentSession.compareShowingOriginal ? 'subtle' : 'ghost'"
+                size="md"
+                @click="toggleCompare"
+              >
+                {{ compareLabel }}
+              </Button>
             </div>
+
+            <AiComposerPane
+              variant="floating"
+              :prompt-disabled="promptDisabled"
+              :can-manage-inputs="canManageInputs"
+              :submit-disabled="!canGenerate"
+              :submit-label="t('ai.generate')"
+              submit-kind="sparkles"
+              submit-size="md"
+              :rows="5"
+              @submit="generate"
+            />
 
             <div
-              v-if="activeKind === 'drawio-file' && aiStore.drawioSlashSkillSuggestions.length"
-              class="border-t border-border px-3 py-2"
+              v-if="!showAdjustComposer"
+              class="mt-3 flex flex-wrap items-center gap-2"
             >
-              <p class="mb-2 text-[11px] uppercase tracking-[0.12em] text-text-soft">
-                {{ t("drawio.ai.plan.slashHint") }}
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <button
-                  v-for="skill in aiStore.drawioSlashSkillSuggestions"
-                  :key="skill.id"
-                  class="rounded-full border border-border bg-bg px-2 py-1 text-ui text-text transition-colors hover:bg-bg-hover"
-                  type="button"
-                  @click="applyDrawioSkill(skill)"
-                >
-                  /{{ skill.id }}
-                </button>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
               <div class="ml-auto flex flex-wrap items-center gap-2">
-                <template v-if="showAdjustComposer">
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    @click="accept"
-                  >
-                    {{ t("ai.inline.accept") }}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="md"
-                    @click="reject"
-                  >
-                    {{ t("ai.inline.cancel") }}
-                  </Button>
-                  <Button
-                    v-if="canCompare"
-                    :variant="currentSession.compareShowingOriginal ? 'subtle' : 'ghost'"
-                    size="md"
-                    @click="toggleCompare"
-                  >
-                    {{ compareLabel }}
-                  </Button>
-                </template>
-                <template v-else>
-                  <Button
-                    variant="ghost"
-                    size="md"
-                    @click="reject"
-                  >
-                    {{ t("ai.inline.reject") }}
-                  </Button>
-                </template>
                 <Button
-                  variant="primary"
+                  variant="ghost"
                   size="md"
-                  :disabled="!canGenerate"
-                  @click="generate"
+                  @click="reject"
                 >
-                  <Sparkles class="h-4 w-4" />
-                  {{ t("ai.generate") }}
+                  {{ t("ai.inline.reject") }}
                 </Button>
               </div>
             </div>

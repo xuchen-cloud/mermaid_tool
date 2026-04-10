@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "notation",
+  "triggers": {
+    "keywords": [
+      "aws",
+      "gcp",
+      "azure",
+      "kubernetes",
+      "cisco",
+      "vendor icon",
+      "icon pack",
+      "stencil",
+      "云厂商图标"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["aws4", "gcp2", "azure2", "kubernetes", "bpmn", "flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream stencil guide and icon mappings before emitting vendor-specific tokens.",
+      "Enable only the libraries that materially help the requested diagram."
+    ],
+    "repair": [
+      "Replace unsupported or uncertain icon tokens with registered values or semantic fallback shapes.",
+      "Prefer readability over maximum icon density."
+    ]
+  },
+  "rules": [
+    "Only use syntax from the selected libraries.",
+    "Do not guess vendor icon names or image paths.",
+    "Fall back to visible standard shapes when exact icon fidelity is not safely supported."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Add AWS, GCP, Azure, or Kubernetes icons only when they materially improve a cloud or platform diagram."
+  ]
+}

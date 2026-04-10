@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "sequence diagram",
+      "lifeline",
+      "participant",
+      "call flow",
+      "interaction diagram",
+      "时序图",
+      "序列图",
+      "交互时序"
+    ],
+    "intents": [
+      "sequence"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Model participants, lifelines, and messages with one clear row per interaction step.",
+      "Use the upstream sequence example and official XML/style references when message anchoring or lifeline structure matters."
+    ],
+    "repair": [
+      "Repair collapsed rows, overlapping arrows, and missing participant labels before changing visual styling.",
+      "Never solve broken sequence geometry by reusing one tall lifeline cell as every message endpoint."
+    ]
+  },
+  "rules": [
+    "Each message row must have a dedicated anchor pair.",
+    "Vertical order must reflect the actual step order.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create an OAuth or request-response sequence diagram with stable participants and ordered message rows."
+  ]
+}

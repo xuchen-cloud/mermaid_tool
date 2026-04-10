@@ -21,7 +21,9 @@ import type {
   AiPromptFamily,
   AiPromptMode,
   AiProviderRuntimeProfile,
-  SettingsSectionId
+  SettingsSectionId,
+  SkillPackageKind,
+  SkillPackageDescriptor
 } from "@/types/workbench";
 import AppDialog from "@/ui/components/AppDialog.vue";
 import AppScrollArea from "@/ui/components/AppScrollArea.vue";
@@ -32,6 +34,19 @@ import TextAreaField from "@/ui/components/TextAreaField.vue";
 
 type ThemeEditorMode = "official" | "custom";
 type InlineFeedbackTone = "success" | "error";
+type NewSkillDraft = {
+  name: string;
+  id: string;
+  description: string;
+  kind: SkillPackageKind;
+  keywords: string;
+  workflow: string;
+  generateGuidance: string;
+  repairGuidance: string;
+  rules: string;
+  examples: string;
+  libraries: string[];
+};
 
 const TOKEN_MASK = "************";
 
@@ -51,6 +66,9 @@ const officialThemeValue = ref("default");
 const customMermaidConfigText = ref("");
 const customConfigError = ref("");
 const tokenInputValue = ref("");
+const newSkillFormOpen = ref(false);
+const newSkillPending = ref(false);
+const newSkillDraft = reactive<NewSkillDraft>(createEmptySkillDraft());
 const promptFamilyInitialized = ref(false);
 const promptEditorOpen = reactive<Record<AiPromptFamily, boolean>>({
   mermaid: false,
@@ -277,19 +295,88 @@ const promptEditorVisible = computed(() => {
   return promptEditorOpen[aiStore.promptFamily] || resolvePromptMode(aiStore.promptFamily) === "custom";
 });
 
+const selectedSource = computed(() => {
+  return aiStore.draftSettings.sources.find((source) => source.id === aiStore.draftSettings.selectedSourceId) ??
+    aiStore.draftSettings.sources[0] ??
+    null;
+});
+
+const sourceOptions = computed(() => {
+  return aiStore.draftSettings.sources.map((source, index) => {
+    const detail = source.model || source.baseUrl || t("settings.ai.sourceUntitled");
+    const activeSuffix = source.id === aiStore.draftSettings.activeSourceId
+      ? ` · ${t("settings.ai.sourceActive")}`
+      : "";
+
+    return {
+      value: source.id,
+      label: `${source.name || `${t("settings.ai.source")} ${index + 1}`} · ${detail}${activeSuffix}`
+    };
+  });
+});
+
+const selectedSourceName = computed({
+  get: () => selectedSource.value?.name ?? "",
+  set: (value: string) => {
+    aiStore.updateSelectedSourceName(value);
+    clearFeedback("connection");
+  }
+});
+
+const selectedSourceBaseUrl = computed({
+  get: () => aiStore.draftSettings.baseUrl,
+  set: (value: string) => {
+    aiStore.updateSelectedSourceConnection({ baseUrl: value });
+    clearFeedback("connection");
+  }
+});
+
+const selectedSourceModel = computed({
+  get: () => aiStore.draftSettings.model,
+  set: (value: string) => {
+    aiStore.updateSelectedSourceConnection({ model: value });
+    clearFeedback("connection");
+  }
+});
+
+const selectedSourceRuntimeProfile = computed({
+  get: () => aiStore.draftSettings.runtimeProfile,
+  set: (value: AiProviderRuntimeProfile) => {
+    aiStore.updateSelectedSourceConnection({ runtimeProfile: value });
+    clearFeedback("connection");
+  }
+});
+
+const editingActiveSource = computed(() => {
+  return aiStore.draftSettings.selectedSourceId === aiStore.draftSettings.activeSourceId;
+});
+
+const canRemoveSource = computed(() => {
+  return aiStore.draftSettings.sources.length > 1;
+});
+
 const canReplaceToken = computed(() => {
   return Boolean(aiRuntimeAvailable.value && aiStore.draftSettings.token.trim());
 });
 
 const canClearToken = computed(() => {
-  return Boolean(aiRuntimeAvailable.value && aiStore.settings.tokenConfigured);
+  return Boolean(aiRuntimeAvailable.value && aiStore.draftSettings.tokenConfigured);
 });
 const builtinShapeLibraries = computed(() =>
   aiStore.shapeLibraryPacks.filter((pack) => pack.tool === "drawio")
 );
-const localAiSkills = computed(() =>
-  aiStore.aiSkills.filter((skill) => skill.source === "local")
+const drawioSkillCatalog = computed(() =>
+  aiStore.skillPackages.filter((skill) => skill.tool === "drawio")
 );
+const workspaceTrustStatus = computed(() => aiStore.workspaceCapabilityTrustStatus);
+const runtimeDiagnostics = computed(() => aiStore.draftSettings.runtimeDiagnostics ?? null);
+const skillKindOptions = computed(() => {
+  const values: SkillPackageKind[] = ["domain", "layout", "notation"];
+  return values.map((value) => ({
+    value,
+    label: t(`settings.ai.skillKind.${value}`)
+  }));
+});
 
 const showMaskedToken = computed(() => {
   return tokenInputValue.value === TOKEN_MASK && aiStore.hasSavedTokenMask;
@@ -300,7 +387,7 @@ const tokenHint = computed(() => {
     return t("settings.ai.tokenWillReplace");
   }
 
-  if (aiStore.settings.tokenConfigured) {
+  if (aiStore.draftSettings.tokenConfigured) {
     return t("settings.ai.tokenMaskedHint");
   }
 
@@ -315,9 +402,17 @@ watch(activeSection, (nextSection) => {
   }
 
   if (nextSection === "ai-skills") {
-    void aiStore.refreshCapabilityCatalog();
+    void refreshCapabilityCatalog();
   }
 });
+
+watch(
+  builtinShapeLibraries,
+  () => {
+    ensureDefaultNewSkillLibraries();
+  },
+  { deep: true }
+);
 
 watch(
   () => open.value,
@@ -394,6 +489,39 @@ function ensurePromptFamilySelection() {
   promptFamilyInitialized.value = true;
 }
 
+function createEmptySkillDraft(): NewSkillDraft {
+  return {
+    name: "",
+    id: "",
+    description: "",
+    kind: "domain",
+    keywords: "",
+    workflow: "",
+    generateGuidance: "",
+    repairGuidance: "",
+    rules: "",
+    examples: "",
+    libraries: []
+  };
+}
+
+function resetNewSkillDraft() {
+  Object.assign(newSkillDraft, createEmptySkillDraft());
+  ensureDefaultNewSkillLibraries();
+}
+
+function ensureDefaultNewSkillLibraries() {
+  if (newSkillDraft.libraries.length) {
+    return;
+  }
+
+  const defaultLibrary =
+    builtinShapeLibraries.value.find((pack) => pack.id === "flowchart") ?? builtinShapeLibraries.value[0];
+  if (defaultLibrary) {
+    newSkillDraft.libraries = [defaultLibrary.id];
+  }
+}
+
 async function initializePanelState() {
   const sequence = ++openSequence;
 
@@ -401,6 +529,9 @@ async function initializePanelState() {
   officialThemeValue.value = resolveOfficialTheme(appStore.mermaidConfig.theme ?? "default");
   customMermaidConfigText.value = appStore.mermaidConfigText;
   customConfigError.value = "";
+  newSkillFormOpen.value = false;
+  newSkillPending.value = false;
+  resetNewSkillDraft();
   clearFeedback("connection");
   clearFeedback("prompts");
   clearFeedback("skills");
@@ -431,18 +562,19 @@ async function refreshCapabilityCatalog() {
   clearFeedback("skills");
   try {
     await aiStore.refreshCapabilityCatalog();
+    ensureDefaultNewSkillLibraries();
   } catch (error) {
     setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
   }
 }
 
-async function importSkillManifest() {
+async function installSkillPackageFromPicker() {
   clearFeedback("skills");
 
   try {
     const api = getDesktopApi(["openTextFile"]);
     const result = await api.openTextFile({
-      filters: [{ name: "Skill manifest", extensions: ["json"] }]
+      filters: [{ name: "Skill package entry", extensions: ["md", "zip"] }]
     });
 
     if (result.canceled || !result.filePath) {
@@ -453,6 +585,118 @@ async function importSkillManifest() {
     setFeedback("skills", "success", t("settings.ai.skillsImported"));
   } catch (error) {
     setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function openNewSkillForm() {
+  clearFeedback("skills");
+  ensureDefaultNewSkillLibraries();
+  newSkillFormOpen.value = true;
+}
+
+function closeNewSkillForm() {
+  newSkillFormOpen.value = false;
+  resetNewSkillDraft();
+}
+
+function normalizeCommaSeparatedText(value: string) {
+  return value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function normalizeLineSeparatedText(value: string) {
+  return value
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function slugifySkillId(value: string) {
+  return value
+    .normalize("NFKD")
+    .replace(/[^\x00-\x7F]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+}
+
+function resolveDraftSkillId() {
+  return slugifySkillId(newSkillDraft.id.trim() || newSkillDraft.name.trim());
+}
+
+function toggleNewSkillLibrary(libraryId: string) {
+  if (newSkillDraft.libraries.includes(libraryId)) {
+    newSkillDraft.libraries = newSkillDraft.libraries.filter((value) => value !== libraryId);
+    return;
+  }
+
+  newSkillDraft.libraries = [...newSkillDraft.libraries, libraryId];
+}
+
+async function createSkillFromDraft() {
+  clearFeedback("skills");
+
+  const packageId = resolveDraftSkillId();
+  if (!packageId) {
+    setFeedback("skills", "error", t("settings.ai.createSkillIdRequired"));
+    return;
+  }
+  if (!newSkillDraft.name.trim()) {
+    setFeedback("skills", "error", t("settings.ai.createSkillNameRequired"));
+    return;
+  }
+  if (!newSkillDraft.description.trim()) {
+    setFeedback("skills", "error", t("settings.ai.createSkillDescriptionRequired"));
+    return;
+  }
+  if (!newSkillDraft.workflow.trim()) {
+    setFeedback("skills", "error", t("settings.ai.createSkillWorkflowRequired"));
+    return;
+  }
+  if (!normalizeCommaSeparatedText(newSkillDraft.keywords).length) {
+    setFeedback("skills", "error", t("settings.ai.createSkillKeywordsRequired"));
+    return;
+  }
+  if (!newSkillDraft.libraries.length) {
+    setFeedback("skills", "error", t("settings.ai.createSkillLibrariesRequired"));
+    return;
+  }
+
+  newSkillPending.value = true;
+
+  try {
+    await aiStore.createCapabilitySkill({
+      id: packageId,
+      name: newSkillDraft.name.trim(),
+      description: newSkillDraft.description.trim(),
+      tool: "drawio",
+      kind: newSkillDraft.kind,
+      keywords: normalizeCommaSeparatedText(newSkillDraft.keywords),
+      mode: ["new", "modify"],
+      inputSources: ["text"],
+      priority: 80,
+      libraries: [...newSkillDraft.libraries],
+      generateGuidance: normalizeLineSeparatedText(newSkillDraft.generateGuidance),
+      repairGuidance: normalizeLineSeparatedText(newSkillDraft.repairGuidance),
+      rules: normalizeLineSeparatedText(newSkillDraft.rules),
+      examples: normalizeLineSeparatedText(newSkillDraft.examples),
+      workflow: newSkillDraft.workflow.trim()
+    });
+    setFeedback("skills", "success", t("settings.ai.skillCreated"));
+    closeNewSkillForm();
+  } catch (error) {
+    setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
+  } finally {
+    newSkillPending.value = false;
+  }
+}
+
+function handleNewSkillKindChange(value: string) {
+  if (value === "domain" || value === "layout" || value === "notation") {
+    newSkillDraft.kind = value;
   }
 }
 
@@ -474,6 +718,62 @@ async function removeSkill(skillId: string) {
   } catch (error) {
     setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
   }
+}
+
+async function trustCurrentWorkspace() {
+  clearFeedback("skills");
+
+  try {
+    await aiStore.setWorkspaceCapabilityTrust(true);
+    setFeedback("skills", "success", t("settings.ai.workspaceTrusted"));
+  } catch (error) {
+    setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function revokeCurrentWorkspaceTrust() {
+  clearFeedback("skills");
+
+  try {
+    await aiStore.setWorkspaceCapabilityTrust(false);
+    setFeedback("skills", "success", t("settings.ai.workspaceTrustRevoked"));
+  } catch (error) {
+    setFeedback("skills", "error", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function resolveSkillSourceLabel(skill: SkillPackageDescriptor) {
+  return t(`settings.ai.skillSource.${skill.source}`);
+}
+
+function resolveSkillMetaText(skill: SkillPackageDescriptor) {
+  if (skill.loadError) {
+    return skill.loadError;
+  }
+
+  if (skill.trustRequired) {
+    return t("settings.ai.workspaceTrustRequired");
+  }
+
+  if (skill.shadowedBy) {
+    return t("settings.ai.skillShadowed");
+  }
+
+  return skill.description;
+}
+
+function resolveSkillDetailText(skill: SkillPackageDescriptor) {
+  const parts = [`v${skill.version}`];
+
+  if (skill.kind) {
+    parts.push(t(`settings.ai.skillKind.${skill.kind}`));
+  }
+
+  if (skill.source === "project" && skill.workspaceRoot) {
+    parts.push(`${skill.workspaceRoot}/.flowdesk/skills/${skill.tool}/${skill.id}`);
+  }
+
+  return parts.join(" · ");
 }
 
 function setThemeEditorMode(mode: ThemeEditorMode) {
@@ -518,46 +818,95 @@ function updateClipboardFormat(value: string) {
   }
 }
 
+function resolveSavedSelectedSource() {
+  return aiStore.settings.sources.find((source) => source.id === aiStore.draftSettings.selectedSourceId) ?? null;
+}
+
+function hasConnectionDraftChanges() {
+  const savedSelectedSource = resolveSavedSelectedSource();
+  const draftSelectedSource = selectedSource.value;
+
+  if (!draftSelectedSource) {
+    return false;
+  }
+
+  if (aiStore.draftSettings.enabled !== aiStore.settings.enabled) {
+    return true;
+  }
+
+  if (aiStore.draftSettings.activeSourceId !== aiStore.settings.activeSourceId) {
+    return true;
+  }
+
+  if (!savedSelectedSource) {
+    return true;
+  }
+
+  return savedSelectedSource.name !== draftSelectedSource.name ||
+    savedSelectedSource.baseUrl !== draftSelectedSource.baseUrl ||
+    savedSelectedSource.model !== draftSelectedSource.model ||
+    savedSelectedSource.runtimeProfile !== draftSelectedSource.runtimeProfile;
+}
+
+async function persistConnectionFeedback() {
+  clearFeedback("connection");
+
+  try {
+    const saved = await aiStore.saveConnectionSettings();
+    if (!saved) {
+      return false;
+    }
+    setFeedback("connection", "success", t("settings.status.connectionSaved"));
+    syncTokenInputValue();
+    return true;
+  } catch {
+    setFeedback("connection", "error", aiStore.settingsError || t("status.settingsErrorBadge"));
+    return false;
+  }
+}
+
 async function saveConnectionOnBlur() {
   if (!aiRuntimeAvailable.value) {
     return;
   }
 
-  const changed =
-    aiStore.draftSettings.baseUrl !== aiStore.settings.baseUrl ||
-    aiStore.draftSettings.model !== aiStore.settings.model;
-
-  if (!changed) {
+  if (!hasConnectionDraftChanges()) {
     return;
   }
 
-  clearFeedback("connection");
-
-  try {
-    const saved = await aiStore.saveConnectionSettings();
-    if (!saved) {
-      return;
-    }
-    setFeedback("connection", "success", t("settings.status.connectionSaved"));
-    syncTokenInputValue();
-  } catch {
-    setFeedback("connection", "error", aiStore.settingsError || t("status.settingsErrorBadge"));
-  }
+  await persistConnectionFeedback();
 }
 
 async function handleAiEnabledChange() {
-  clearFeedback("connection");
+  await persistConnectionFeedback();
+}
 
-  try {
-    const saved = await aiStore.saveConnectionSettings();
-    if (!saved) {
-      return;
-    }
-    setFeedback("connection", "success", t("settings.status.connectionSaved"));
-    syncTokenInputValue();
-  } catch {
-    setFeedback("connection", "error", aiStore.settingsError || t("status.settingsErrorBadge"));
-  }
+async function handleSelectSource(value: string) {
+  aiStore.selectDraftSource(value);
+  clearFeedback("connection");
+  syncTokenInputValue();
+}
+
+async function handleRuntimeProfileChange(value: string) {
+  selectedSourceRuntimeProfile.value = value as AiProviderRuntimeProfile;
+  await saveConnectionOnBlur();
+}
+
+async function handleAddSource() {
+  aiStore.addDraftSource();
+  syncTokenInputValue();
+  await persistConnectionFeedback();
+}
+
+async function handleRemoveSource() {
+  aiStore.removeSelectedDraftSource();
+  syncTokenInputValue();
+  await persistConnectionFeedback();
+}
+
+async function handleUseSelectedSource() {
+  aiStore.setDraftActiveSource(aiStore.draftSettings.selectedSourceId);
+  await persistConnectionFeedback();
 }
 
 function handleTokenFocus() {
@@ -575,7 +924,7 @@ function handleTokenInput(value: string | number) {
 }
 
 function handleTokenBlur() {
-  if (!aiStore.draftSettings.token.trim() && aiStore.settings.tokenConfigured) {
+  if (!aiStore.draftSettings.token.trim() && aiStore.draftSettings.tokenConfigured) {
     tokenInputValue.value = TOKEN_MASK;
   }
 }
@@ -974,37 +1323,116 @@ async function setPromptMode(mode: AiPromptMode) {
                 </p>
 
                 <template v-else>
+                  <div class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg p-3">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p class="text-ui font-medium text-text">{{ t("settings.ai.sourcesTitle") }}</p>
+                        <p class="text-ui text-text-muted">
+                          {{ t("settings.ai.sourcesDescription") }}
+                        </p>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          :disabled="!canRemoveSource || aiStore.savePending"
+                          @click="handleRemoveSource"
+                        >
+                          {{ t("settings.ai.removeSource") }}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          :disabled="aiStore.savePending"
+                          @click="handleAddSource"
+                        >
+                          {{ t("settings.ai.addSource") }}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.source") }}</p>
+                      <SelectField
+                        :model-value="aiStore.draftSettings.selectedSourceId"
+                        :options="sourceOptions"
+                        @update:model-value="handleSelectSource"
+                      />
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.sourceName") }}</p>
+                      <InputField
+                        v-model="selectedSourceName"
+                        :placeholder="t('settings.ai.sourceUntitled')"
+                        @blur="saveConnectionOnBlur"
+                      />
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-6)] border border-border bg-bg-subtle px-3 py-2">
+                      <span class="text-ui text-text-muted">
+                        {{
+                          editingActiveSource
+                            ? t("settings.ai.sourceActive")
+                            : t("settings.ai.sourceInactive")
+                        }}
+                      </span>
+                      <Button
+                        v-if="!editingActiveSource"
+                        variant="ghost"
+                        size="sm"
+                        :disabled="aiStore.savePending"
+                        @click="handleUseSelectedSource"
+                      >
+                        {{ t("settings.ai.useSource") }}
+                      </Button>
+                    </div>
+                  </div>
+
                   <div class="space-y-2">
                     <p class="text-ui font-medium text-text">{{ t("settings.ai.baseUrl") }}</p>
                     <InputField
-                      v-model="aiStore.draftSettings.baseUrl"
+                      v-model="selectedSourceBaseUrl"
                       placeholder="https://api.openai.com/v1"
                       @blur="saveConnectionOnBlur"
-                      @update:model-value="clearFeedback('connection')"
                     />
                   </div>
 
                   <div class="space-y-2">
                     <p class="text-ui font-medium text-text">{{ t("settings.ai.model") }}</p>
                     <InputField
-                      v-model="aiStore.draftSettings.model"
+                      v-model="selectedSourceModel"
                       placeholder="gpt-4.1-mini"
                       @blur="saveConnectionOnBlur"
-                      @update:model-value="clearFeedback('connection')"
                     />
                   </div>
 
                   <div class="space-y-2">
                     <p class="text-ui font-medium text-text">{{ t("settings.ai.runtimeProfile") }}</p>
                     <SelectField
-                      v-model="aiStore.draftSettings.runtimeProfile"
+                      :model-value="selectedSourceRuntimeProfile"
                       :options="aiRuntimeProfileOptions"
-                      @blur="saveConnectionOnBlur"
-                      @update:model-value="clearFeedback('connection')"
+                      @update:model-value="handleRuntimeProfileChange"
                     />
                     <p class="text-ui text-text-muted">
                       {{ t("settings.ai.runtimeProfileDescription") }}
                     </p>
+                    <div class="rounded-[var(--radius-6)] border border-border bg-bg p-3 text-ui text-text-muted">
+                      <p>{{ t("settings.ai.runtimeTruthfulNote") }}</p>
+                      <p
+                        v-if="runtimeDiagnostics"
+                        class="mt-2"
+                      >
+                        requested: {{ runtimeDiagnostics.requestedRuntimeProfile }} · effective: {{ runtimeDiagnostics.effectiveRuntimeProfile }} · adapter: {{ runtimeDiagnostics.providerAdapter }}
+                      </p>
+                      <p
+                        v-if="runtimeDiagnostics?.runtimeFallbackReason"
+                        class="mt-1 text-danger"
+                      >
+                        {{ runtimeDiagnostics.runtimeFallbackReason }}
+                      </p>
+                    </div>
                   </div>
 
                   <div class="space-y-2 rounded-[var(--radius-6)] border border-border bg-bg p-3">
@@ -1047,7 +1475,7 @@ async function setPromptMode(mode: AiPromptMode) {
 
                   <div class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-6)] border border-border bg-bg px-3 py-2">
                     <span class="text-ui text-text-muted">
-                      {{ aiStore.settings.tokenConfigured ? t("settings.ai.tokenSaved") : t("settings.ai.tokenMissing") }}
+                      {{ aiStore.draftSettings.tokenConfigured ? t("settings.ai.tokenSaved") : t("settings.ai.tokenMissing") }}
                     </span>
                     <Button
                       variant="ghost"
@@ -1218,7 +1646,15 @@ async function setPromptMode(mode: AiPromptMode) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    @click="void importSkillManifest()"
+                    :disabled="newSkillPending"
+                    @click="openNewSkillForm"
+                  >
+                    {{ t("settings.ai.createSkill") }}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    @click="void installSkillPackageFromPicker()"
                   >
                     {{ t("settings.ai.importSkill") }}
                   </Button>
@@ -1258,6 +1694,182 @@ async function setPromptMode(mode: AiPromptMode) {
               </section>
 
               <section class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg p-3">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillTitle") }}</p>
+                    <p class="text-ui text-text-muted">
+                      {{ t("settings.ai.createSkillDescription") }}
+                    </p>
+                  </div>
+
+                  <Button
+                    v-if="newSkillFormOpen"
+                    variant="ghost"
+                    size="sm"
+                    :disabled="newSkillPending"
+                    @click="closeNewSkillForm"
+                  >
+                    {{ t("settings.cancel") }}
+                  </Button>
+                </div>
+
+                <p class="text-ui text-text-muted">
+                  {{ t("settings.ai.projectSkillHint") }}
+                </p>
+
+                <div
+                  v-if="newSkillFormOpen"
+                  class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg-subtle p-3"
+                >
+                  <div class="grid gap-3 md:grid-cols-2">
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillName") }}</p>
+                      <InputField
+                        v-model="newSkillDraft.name"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillNamePlaceholder')"
+                      />
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillId") }}</p>
+                      <InputField
+                        v-model="newSkillDraft.id"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillIdPlaceholder')"
+                      />
+                      <p class="text-ui text-text-muted">
+                        {{ t("settings.ai.createSkillIdHint") }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px]">
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillDescriptionLabel") }}</p>
+                      <TextAreaField
+                        v-model="newSkillDraft.description"
+                        :rows="3"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillDescriptionPlaceholder')"
+                      />
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillKind") }}</p>
+                      <SelectField
+                        :model-value="newSkillDraft.kind"
+                        :options="skillKindOptions"
+                        @update:model-value="handleNewSkillKindChange"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="space-y-2">
+                    <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillKeywords") }}</p>
+                    <TextAreaField
+                      v-model="newSkillDraft.keywords"
+                      :rows="2"
+                      :disabled="newSkillPending"
+                      :placeholder="t('settings.ai.createSkillKeywordsPlaceholder')"
+                    />
+                  </div>
+
+                  <div class="space-y-2">
+                    <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillLibraries") }}</p>
+                    <div class="flex flex-wrap gap-2">
+                      <button
+                        v-for="pack in builtinShapeLibraries"
+                        :key="pack.id"
+                        type="button"
+                        class="rounded-full border px-2 py-1 text-ui transition-colors"
+                        :class="newSkillDraft.libraries.includes(pack.id)
+                          ? 'border-accent bg-accent-subtle text-text'
+                          : 'border-border bg-bg text-text-muted hover:bg-bg-hover'"
+                        :disabled="newSkillPending"
+                        @click="toggleNewSkillLibrary(pack.id)"
+                      >
+                        {{ pack.id }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="space-y-2">
+                    <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillWorkflow") }}</p>
+                    <TextAreaField
+                      v-model="newSkillDraft.workflow"
+                      :rows="6"
+                      :disabled="newSkillPending"
+                      :placeholder="t('settings.ai.createSkillWorkflowPlaceholder')"
+                    />
+                  </div>
+
+                  <div class="grid gap-3 md:grid-cols-2">
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillGenerateGuidance") }}</p>
+                      <TextAreaField
+                        v-model="newSkillDraft.generateGuidance"
+                        :rows="4"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillListPlaceholder')"
+                      />
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillRepairGuidance") }}</p>
+                      <TextAreaField
+                        v-model="newSkillDraft.repairGuidance"
+                        :rows="4"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillListPlaceholder')"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="grid gap-3 md:grid-cols-2">
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillRules") }}</p>
+                      <TextAreaField
+                        v-model="newSkillDraft.rules"
+                        :rows="3"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillListPlaceholder')"
+                      />
+                    </div>
+
+                    <div class="space-y-2">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.createSkillExamples") }}</p>
+                      <TextAreaField
+                        v-model="newSkillDraft.examples"
+                        :rows="3"
+                        :disabled="newSkillPending"
+                        :placeholder="t('settings.ai.createSkillListPlaceholder')"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      :disabled="newSkillPending"
+                      @click="closeNewSkillForm"
+                    >
+                      {{ t("settings.cancel") }}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      :disabled="newSkillPending"
+                      @click="void createSkillFromDraft()"
+                    >
+                      {{ newSkillPending ? t("settings.ai.createSkillRunning") : t("settings.ai.createSkillSubmit") }}
+                    </Button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg p-3">
                 <div>
                   <p class="text-ui font-medium text-text">{{ t("settings.ai.localSkillsTitle") }}</p>
                   <p class="text-ui text-text-muted">
@@ -1266,38 +1878,96 @@ async function setPromptMode(mode: AiPromptMode) {
                 </div>
 
                 <div
-                  v-if="localAiSkills.length"
+                  v-if="workspaceTrustStatus?.flowdeskDiscovered"
+                  class="rounded-[var(--radius-6)] border border-border bg-bg-subtle p-3"
+                >
+                  <p class="text-ui font-medium text-text">
+                    {{ workspaceTrustStatus.trusted ? t("settings.ai.workspaceTrustedTitle") : t("settings.ai.workspaceTrustTitle") }}
+                  </p>
+                  <p class="mt-1 text-ui text-text-muted">
+                    {{ workspaceTrustStatus.workspaceRoot }}
+                  </p>
+                  <p class="mt-1 text-ui text-text-muted">
+                    {{ workspaceTrustStatus.hasWorkspaceRules ? t("settings.ai.workspaceRulesDetected") : t("settings.ai.workspaceSkillsDetected") }}
+                    · {{ workspaceTrustStatus.projectSkillCount }} skills
+                  </p>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      v-if="!workspaceTrustStatus.trusted"
+                      variant="secondary"
+                      size="sm"
+                      :disabled="aiStore.workspaceCapabilityTrustPending"
+                      @click="void trustCurrentWorkspace()"
+                    >
+                      {{ t("settings.ai.trustWorkspace") }}
+                    </Button>
+                    <Button
+                      v-else
+                      variant="ghost"
+                      size="sm"
+                      :disabled="aiStore.workspaceCapabilityTrustPending"
+                      @click="void revokeCurrentWorkspaceTrust()"
+                    >
+                      {{ t("settings.ai.revokeWorkspaceTrust") }}
+                    </Button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="drawioSkillCatalog.length"
                   class="space-y-2"
                 >
                   <div
-                    v-for="skill in localAiSkills"
-                    :key="skill.id"
-                    class="flex flex-wrap items-center gap-3 rounded-[var(--radius-6)] border border-border bg-bg-subtle px-3 py-2"
+                    v-for="skill in drawioSkillCatalog"
+                    :key="skill.packageKey"
+                    class="rounded-[var(--radius-6)] border border-border bg-bg-subtle p-3"
                   >
-                    <div class="min-w-0 flex-1">
-                      <p class="text-ui font-medium text-text">{{ skill.title }}</p>
-                      <p class="truncate text-ui text-text-muted">
-                        {{ skill.description }}
-                      </p>
+                    <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                      <div class="min-w-0 flex-1 space-y-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <p class="text-ui font-medium text-text">{{ skill.name }}</p>
+                          <span class="rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] uppercase text-text-soft">
+                            {{ resolveSkillSourceLabel(skill) }}
+                          </span>
+                        </div>
+                        <p class="break-words text-ui text-text-muted">
+                          {{ resolveSkillMetaText(skill) }}
+                        </p>
+                        <p class="break-words text-[11px] text-text-soft">
+                          {{ resolveSkillDetailText(skill) }}
+                        </p>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-2 md:justify-end">
+                        <label
+                          v-if="skill.source === 'local'"
+                          class="flex items-center gap-2 text-ui text-text"
+                        >
+                          <input
+                            :checked="skill.enabled"
+                            type="checkbox"
+                            class="h-4 w-4 rounded-[var(--radius-4)] border border-border accent-[var(--color-accent)]"
+                            @change="toggleSkillEnabled(skill.id, ($event.target as HTMLInputElement).checked)"
+                          >
+                          {{ skill.enabled ? t("settings.ai.skillEnabled") : t("settings.ai.skillDisabled") }}
+                        </label>
+                        <span
+                          v-else
+                          class="text-ui text-text-soft"
+                        >
+                          {{ skill.trustRequired ? t("settings.ai.workspaceTrustRequired") : t("settings.ai.skillReadOnly") }}
+                        </span>
+
+                        <Button
+                          v-if="skill.source === 'local'"
+                          variant="ghost"
+                          size="sm"
+                          @click="void removeSkill(skill.id)"
+                        >
+                          {{ t("settings.ai.removeSkill") }}
+                        </Button>
+                      </div>
                     </div>
-
-                    <label class="flex items-center gap-2 text-ui text-text">
-                      <input
-                        :checked="skill.enabled"
-                        type="checkbox"
-                        class="h-4 w-4 rounded-[var(--radius-4)] border border-border accent-[var(--color-accent)]"
-                        @change="toggleSkillEnabled(skill.id, ($event.target as HTMLInputElement).checked)"
-                      >
-                      {{ skill.enabled ? t("settings.ai.skillEnabled") : t("settings.ai.skillDisabled") }}
-                    </label>
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      @click="void removeSkill(skill.id)"
-                    >
-                      {{ t("settings.ai.removeSkill") }}
-                    </Button>
                   </div>
                 </div>
                 <p

@@ -1,0 +1,10 @@
+Upstream license note
+
+This FlowDesk package adapts the Mitscherlich XMind skill content and bundled helper script from:
+- https://agentskills.so/skills/mitscherlich-skills-xmind
+- https://github.com/mitscherlich/skills
+
+The checked upstream repository snapshot available during adaptation on 2026-04-09 did not expose a
+clear root LICENSE file through the fetched paths used for this work.
+
+Review upstream repository terms before redistributing this adapted package outside FlowDesk.

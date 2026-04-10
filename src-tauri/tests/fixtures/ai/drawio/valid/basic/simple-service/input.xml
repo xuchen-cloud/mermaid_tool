@@ -1,0 +1,14 @@
+<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell
+      id="2"
+      parent="1"
+      vertex="1"
+      value="Service&lt;br/&gt;API"
+      style="rounded=1;"
+    >
+      <mxGeometry x="40" y="20" width="120" height="60" as="geometry"/>
+    </mxCell>
+  </root>
+</mxGraphModel>

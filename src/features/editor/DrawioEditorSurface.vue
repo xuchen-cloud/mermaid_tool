@@ -2,9 +2,14 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { createDrawioHost } from "@/drawio/drawio-host.js";
-import { DRAWIO_RAIL_HIT_AREA, resolveDrawioLeftSafeInset } from "@/drawio/layout";
+import {
+  DRAWIO_RAIL_HIT_AREA,
+  resolveDrawioLeftSafeInset,
+  resolveDrawioRightSafeInset
+} from "@/drawio/layout";
 import { useAppStore } from "@/stores/app";
 import { useAiStore } from "@/stores/ai";
+import { useAiConversationStore } from "@/stores/aiConversation";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { useUiStore } from "@/stores/ui";
@@ -13,6 +18,7 @@ import { useWindowSessionStore } from "@/stores/windowSession";
 const hostRef = ref<HTMLElement | null>(null);
 const appStore = useAppStore();
 const aiStore = useAiStore();
+const aiConversationStore = useAiConversationStore();
 const documentStore = useDocumentStore();
 const editorStore = useEditorStore();
 const uiStore = useUiStore();
@@ -33,11 +39,12 @@ function isAiOverlayTarget(target: EventTarget | null) {
 }
 
 function resolveDrawioLayoutInsets() {
+  const hasWorkspaceShell = !windowSessionStore.isTemporaryFileMode;
+  const hasAiDockHandle = uiStore.aiDockOpen && aiStore.isConfigured && aiConversationStore.supported;
+
   return {
-    safeInsetLeft: resolveDrawioLeftSafeInset(
-      windowSessionStore.isTemporaryFileMode || uiStore.workspaceSidebarCollapsed
-    ),
-    safeInsetRight: 0,
+    safeInsetLeft: resolveDrawioLeftSafeInset(hasWorkspaceShell),
+    safeInsetRight: resolveDrawioRightSafeInset(hasAiDockHandle),
     railWidth: DRAWIO_RAIL_HIT_AREA
   };
 }
@@ -89,7 +96,7 @@ async function flushAndSaveDrawioDocument() {
   }
 
   flushOnFocusExitPromise = (async () => {
-    if (aiStore.activeAiKind === "drawio" && aiStore.drawioSession.open && !aiStore.drawioSession.panelCollapsed) {
+    if (aiStore.activeAiKind === "drawio" && aiStore.activeFloatingPanelVisible) {
       const collapsed = await aiStore.collapseActiveContextualAiPanel();
       if (collapsed === false) {
         return;
@@ -229,7 +236,7 @@ watch(
 );
 
 watch(
-  () => [uiStore.workspaceSidebarCollapsed, windowSessionStore.mode],
+  () => [windowSessionStore.mode, uiStore.aiDockOpen, aiStore.isConfigured, aiConversationStore.supported],
   () => {
     syncDrawioLayoutInsets();
   }

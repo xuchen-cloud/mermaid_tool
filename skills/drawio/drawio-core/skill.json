@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "diagram",
+      "drawio",
+      "draw.io",
+      "mxfile"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the vendored upstream offline-first workflow before reaching for live editing.",
+      "Validate through the drawio-core CLI and keep `.drawio`, `.spec.yaml`, and `.arch.json` together for ongoing work.",
+      "If a narrower split package clearly matches the prompt, pair this core package with that package's domain-specific guidance."
+    ],
+    "repair": [
+      "Choose the upstream edit or replicate route that best matches the broken artifact.",
+      "If a draft imports blank or renders inconsistently, simplify styles aggressively before changing layout."
+    ]
+  },
+  "rules": [
+    "Treat YAML spec as the canonical intermediate representation for new or normalized work.",
+    "Do not invent unverified vendor style syntax outside the selected libraries.",
+    "Use the official XML and style references when raw draw.io XML authoring is unavoidable."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create or repair a draw.io diagram bundle when no narrower split package fully covers the request."
+  ]
+}

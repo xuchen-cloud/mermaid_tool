@@ -2,7 +2,7 @@ import { computed } from "vue";
 import { defineStore } from "pinia";
 
 import { useAiStore } from "@/stores/ai";
-import type { AiInputSourceSummary } from "@/types/workbench";
+import type { AiInputSourceSummary, CapabilityPlanSnapshot } from "@/types/workbench";
 
 type ComposerState = {
   prompt: string;
@@ -10,6 +10,8 @@ type ComposerState = {
   inputBusy: boolean;
   inputError: string;
   dragActive: boolean;
+  manualPackageIds: string[];
+  capabilityPlan: CapabilityPlanSnapshot | null;
 };
 
 function createDefaultComposerState(): ComposerState {
@@ -18,7 +20,9 @@ function createDefaultComposerState(): ComposerState {
     inputSources: [],
     inputBusy: false,
     inputError: "",
-    dragActive: false
+    dragActive: false,
+    manualPackageIds: [],
+    capabilityPlan: null
   };
 }
 
@@ -36,7 +40,9 @@ export const useAiComposerStore = defineStore("aiComposer", () => {
       inputSources: state.inputSources,
       inputBusy: state.inputBusy,
       inputError: state.inputError,
-      dragActive: state.inputDragActive
+      dragActive: state.inputDragActive,
+      manualPackageIds: state.manualPackageIds,
+      capabilityPlan: state.capabilityPlan
     };
   });
 
@@ -45,6 +51,8 @@ export const useAiComposerStore = defineStore("aiComposer", () => {
   const inputBusy = computed(() => activeState.value.inputBusy);
   const inputError = computed(() => activeState.value.inputError);
   const dragActive = computed(() => activeState.value.dragActive);
+  const manualPackageIds = computed(() => activeState.value.manualPackageIds);
+  const capabilityPlan = computed(() => activeState.value.capabilityPlan);
 
   function setPrompt(nextPrompt: string) {
     aiStore.setActiveContextualPrompt(String(nextPrompt ?? ""));
@@ -56,6 +64,14 @@ export const useAiComposerStore = defineStore("aiComposer", () => {
 
   function setDragActive(nextValue: boolean) {
     aiStore.setActiveInputDragActive(nextValue);
+  }
+
+  function setManualSkills(skillIds: string[]) {
+    aiStore.setActiveContextualManualSkills(skillIds);
+  }
+
+  function clearManualSkills() {
+    aiStore.clearActiveContextualManualSkills();
   }
 
   async function addInputFiles(files: File[] | FileList) {
@@ -84,9 +100,13 @@ export const useAiComposerStore = defineStore("aiComposer", () => {
     inputBusy,
     inputError,
     dragActive,
+    manualPackageIds,
+    capabilityPlan,
     setPrompt,
     setInputError,
     setDragActive,
+    setManualSkills,
+    clearManualSkills,
     addInputFiles,
     addInputUrl,
     removeInputSource,

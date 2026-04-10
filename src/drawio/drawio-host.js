@@ -839,6 +839,8 @@ function shouldIgnoreDrawioMessageError(message) {
 
   const nestedData = parseDrawioMessage(message?.data);
   return nestedData?.action === "mermaidLayout"
+    || nestedData?.action === "mermaidLanguage"
+    || nestedData?.action === "mermaidCommand"
     || nestedData?.action === "mermaidMenuRequest"
     || nestedData?.action === "mermaidMenuInvoke";
 }

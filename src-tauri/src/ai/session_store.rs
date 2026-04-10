@@ -104,6 +104,7 @@ pub struct AiArtifactVersion {
     pub canonical_content: String,
     pub valid: bool,
     pub validation_error: String,
+    pub validation_summary: Option<Value>,
     pub applied: bool,
     pub created_at: i64,
 }
@@ -179,6 +180,7 @@ pub(crate) struct CreateArtifactVersionOptions<'a> {
     pub canonical_content: &'a str,
     pub valid: bool,
     pub validation_error: &'a str,
+    pub validation_summary: Option<Value>,
     pub applied: bool,
 }
 
@@ -253,6 +255,19 @@ pub(crate) fn open_connection(
     let connection = Connection::open(db_path)
         .map_err(|error| format!("Failed to open AI conversation database: {error}"))?;
     configure_connection(&connection)?;
+    migrate_connection(&connection)?;
+    Ok(connection)
+}
+
+#[cfg(test)]
+pub(super) fn open_test_connection_for_tests() -> Result<Connection, String> {
+    let connection = Connection::open_in_memory()
+        .map_err(|error| format!("Failed to open in-memory AI conversation database: {error}"))?;
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .map_err(|error| {
+            format!("Failed to enable foreign keys for in-memory AI conversation database: {error}")
+        })?;
     migrate_connection(&connection)?;
     Ok(connection)
 }
@@ -340,6 +355,7 @@ fn migrate_connection(connection: &Connection) -> Result<(), String> {
               canonical_content TEXT NOT NULL DEFAULT '',
               valid INTEGER NOT NULL DEFAULT 0,
               validation_error TEXT NOT NULL DEFAULT '',
+              validation_summary_json TEXT,
               applied INTEGER NOT NULL DEFAULT 0,
               created_at INTEGER NOT NULL
             );
@@ -373,6 +389,44 @@ fn migrate_connection(connection: &Connection) -> Result<(), String> {
             ",
         )
         .map_err(|error| format!("Failed to migrate AI conversation database: {error}"))?;
+    ensure_optional_json_column(
+        connection,
+        "ai_artifact_versions",
+        "validation_summary_json",
+    )?;
+    Ok(())
+}
+
+fn ensure_optional_json_column(
+    connection: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> Result<(), String> {
+    let pragma_sql = format!("PRAGMA table_info({table_name})");
+    let mut statement = connection
+        .prepare(pragma_sql.as_str())
+        .map_err(|error| format!("Failed to inspect {table_name} schema: {error}"))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|error| format!("Failed to query {table_name} schema: {error}"))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("Failed to iterate {table_name} schema: {error}"))?
+    {
+        let existing_name: String = row
+            .get("name")
+            .map_err(|error| format!("Failed to read {table_name} schema row: {error}"))?;
+        if existing_name == column_name {
+            return Ok(());
+        }
+    }
+
+    connection
+        .execute(
+            format!("ALTER TABLE {table_name} ADD COLUMN {column_name} TEXT").as_str(),
+            [],
+        )
+        .map_err(|error| format!("Failed to add {column_name} to {table_name}: {error}"))?;
     Ok(())
 }
 
@@ -480,18 +534,28 @@ fn parse_run_record(row: &rusqlite::Row<'_>) -> Result<AiRunRecord, String> {
     })
 }
 
-fn parse_artifact_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiArtifactVersion> {
+fn parse_artifact_version(row: &rusqlite::Row<'_>) -> Result<AiArtifactVersion, String> {
     Ok(AiArtifactVersion {
-        id: row.get("id")?,
-        conversation_id: row.get("conversation_id")?,
-        run_id: row.get("run_id")?,
-        tool: row.get("tool")?,
-        content: row.get("content")?,
-        canonical_content: row.get("canonical_content")?,
-        valid: row.get::<_, i64>("valid")? != 0,
-        validation_error: row.get("validation_error")?,
-        applied: row.get::<_, i64>("applied")? != 0,
-        created_at: row.get("created_at")?,
+        id: row.get("id").map_err(|error| error.to_string())?,
+        conversation_id: row
+            .get("conversation_id")
+            .map_err(|error| error.to_string())?,
+        run_id: row.get("run_id").map_err(|error| error.to_string())?,
+        tool: row.get("tool").map_err(|error| error.to_string())?,
+        content: row.get("content").map_err(|error| error.to_string())?,
+        canonical_content: row
+            .get("canonical_content")
+            .map_err(|error| error.to_string())?,
+        valid: row.get::<_, i64>("valid").map_err(|error| error.to_string())? != 0,
+        validation_error: row
+            .get("validation_error")
+            .map_err(|error| error.to_string())?,
+        validation_summary: parse_json_value(
+            row.get("validation_summary_json")
+                .map_err(|error| error.to_string())?,
+        )?,
+        applied: row.get::<_, i64>("applied").map_err(|error| error.to_string())? != 0,
+        created_at: row.get("created_at").map_err(|error| error.to_string())?,
     })
 }
 
@@ -991,8 +1055,8 @@ pub(crate) fn create_artifact_version(
         .execute(
             "
             INSERT INTO ai_artifact_versions (
-              id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, applied, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+              id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, validation_summary_json, applied, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ",
             params![
                 id,
@@ -1003,6 +1067,7 @@ pub(crate) fn create_artifact_version(
                 options.canonical_content,
                 if options.valid { 1 } else { 0 },
                 options.validation_error,
+                json_to_string(options.validation_summary.as_ref())?,
                 if options.applied { 1 } else { 0 },
                 now
             ],
@@ -1019,12 +1084,18 @@ pub(crate) fn get_artifact_version(
     connection
         .query_row(
             "
-            SELECT id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, applied, created_at
+            SELECT id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, validation_summary_json, applied, created_at
             FROM ai_artifact_versions
             WHERE id = ?1
             ",
             params![version_id],
-            parse_artifact_version,
+            |row| parse_artifact_version(row).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                )
+            }),
         )
         .map_err(|error| format!("Failed to read AI artifact version: {error}"))
 }
@@ -1036,7 +1107,7 @@ pub(crate) fn list_versions(
     let mut statement = connection
         .prepare(
             "
-            SELECT id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, applied, created_at
+            SELECT id, conversation_id, run_id, tool, content, canonical_content, valid, validation_error, validation_summary_json, applied, created_at
             FROM ai_artifact_versions
             WHERE conversation_id = ?1
             ORDER BY created_at DESC
@@ -1044,7 +1115,15 @@ pub(crate) fn list_versions(
         )
         .map_err(|error| format!("Failed to prepare AI versions query: {error}"))?;
     let rows = statement
-        .query_map(params![conversation_id], parse_artifact_version)
+        .query_map(params![conversation_id], |row| {
+            parse_artifact_version(row).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                )
+            })
+        })
         .map_err(|error| format!("Failed to query AI versions: {error}"))?;
     let mut versions = Vec::new();
     for row in rows {

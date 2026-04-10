@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "notation",
+  "triggers": {
+    "keywords": [
+      "formula",
+      "equation",
+      "latex",
+      "asciimath",
+      "mathjax",
+      "inline math",
+      "block math",
+      "公式",
+      "行内公式",
+      "行间公式"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Load the upstream math typesetting and formula docs before writing labels with equations.",
+      "Keep formula nodes readable and consistent with the diagram's visual hierarchy."
+    ],
+    "repair": [
+      "Replace unsupported delimiters and fix escaping before adjusting layout.",
+      "Keep formulas legible instead of compressing them into tiny labels."
+    ]
+  },
+  "rules": [
+    "Do not emit `$...$` inline math.",
+    "Use `$$...$$`, `\\(...\\)`, or backticks for AsciiMath, depending on the requested form.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Add equations or formula-heavy annotations to a draw.io diagram without using unsupported delimiters."
+  ]
+}

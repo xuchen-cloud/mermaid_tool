@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "architecture diagram",
+      "system architecture",
+      "cloud architecture",
+      "deployment diagram",
+      "microservices",
+      "架构图",
+      "系统架构"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream architecture examples and design-system docs to organize layers, containers, and boundaries.",
+      "Model repeated services or tiers consistently instead of styling each block independently."
+    ],
+    "repair": [
+      "Repair container hierarchy and boundary labels before tuning colors or spacing.",
+      "If vendor-specific visuals are unclear, keep the architecture semantic and pair with a stencil package only when necessary."
+    ]
+  },
+  "rules": [
+    "Prefer clear group boundaries and visible labels.",
+    "Use `flowchart` as the safe base library for this package.",
+    "Do not guess vendor icon syntax without a selected stencil package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create a layered microservices architecture with gateways, services, data stores, and external systems."
+  ]
+}

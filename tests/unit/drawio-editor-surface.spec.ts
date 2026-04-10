@@ -29,8 +29,11 @@ vi.mock("@/drawio/drawio-host.js", () => ({
 }));
 
 import DrawioEditorSurface from "@/features/editor/DrawioEditorSurface.vue";
+import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
+import { useUiStore } from "@/stores/ui";
+import { useWindowSessionStore } from "@/stores/windowSession";
 
 describe("DrawioEditorSurface", () => {
   let pinia: ReturnType<typeof createPinia>;
@@ -116,5 +119,62 @@ describe("DrawioEditorSurface", () => {
 
     wrapper.unmount();
     expect(drawioHostMock.host.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("syncs draw.io layout insets with the surrounding shell handles", async () => {
+    const documentStore = useDocumentStore();
+    const uiStore = useUiStore();
+    const aiStore = useAiStore();
+    const windowSessionStore = useWindowSessionStore();
+
+    Object.assign(documentStore.snapshot, {
+      name: "board.drawio",
+      path: "/ws/board.drawio",
+      kind: "drawio-file",
+      source: "<mxfile><diagram id=\"1\"/></mxfile>",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+    uiStore.setAiDockOpen(true);
+    aiStore.settings = {
+      ...aiStore.settings,
+      enabled: true,
+      baseUrl: "https://example.test/v1",
+      model: "mock-model"
+    };
+
+    const wrapper = mount(DrawioEditorSurface, {
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    expect(drawioHostMock.host.updateLayoutInsets).toHaveBeenLastCalledWith({
+      safeInsetLeft: 14,
+      safeInsetRight: 6,
+      railWidth: 5
+    });
+
+    windowSessionStore.setSessionMode("temporary-file");
+    await flushPromises();
+
+    expect(drawioHostMock.host.updateLayoutInsets).toHaveBeenLastCalledWith({
+      safeInsetLeft: 0,
+      safeInsetRight: 6,
+      railWidth: 5
+    });
+
+    uiStore.setAiDockOpen(false);
+    await flushPromises();
+
+    expect(drawioHostMock.host.updateLayoutInsets).toHaveBeenLastCalledWith({
+      safeInsetLeft: 0,
+      safeInsetRight: 0,
+      railWidth: 5
+    });
+
+    wrapper.unmount();
   });
 });

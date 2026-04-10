@@ -89,10 +89,16 @@ export function normalizeAiDrawioXmlProposal(value) {
     const isEdge = cell.getAttribute("edge") === "1";
     const value = cell.getAttribute("value");
 
-    if (typeof value === "string" && /<\s*br\s*\/?>/iu.test(value)) {
-      cell.setAttribute("value", value.replace(/<\s*br\s*\/?>/giu, "<br>"));
-      styleMap.html = "1";
-      styleMap.whiteSpace ||= "wrap";
+    if (typeof value === "string") {
+      const normalizedLabel = normalizeDrawioCellLabelValue(value);
+      if (normalizedLabel.value !== value) {
+        cell.setAttribute("value", normalizedLabel.value);
+      }
+
+      if (normalizedLabel.usesHtmlBreaks) {
+        styleMap.html = "1";
+        styleMap.whiteSpace ||= "wrap";
+      }
     }
 
     if (isVertex) {
@@ -116,6 +122,42 @@ export function normalizeAiDrawioXmlProposal(value) {
   repairCollapsedSequenceDiagramLayouts(document);
 
   return new XMLSerializer().serializeToString(document);
+}
+
+function normalizeDrawioCellLabelValue(value) {
+  const normalizedValue = String(value ?? "");
+  if (!normalizedValue) {
+    return {
+      value: "",
+      usesHtmlBreaks: false
+    };
+  }
+
+  let nextValue = normalizedValue;
+  let usesHtmlBreaks = false;
+
+  if (/<\s*br\s*\/?>/iu.test(nextValue)) {
+    nextValue = nextValue.replace(/<\s*br\s*\/?>/giu, "<br>");
+    usesHtmlBreaks = true;
+  }
+
+  if (/\\r\\n|\\n|\\r/u.test(nextValue)) {
+    nextValue = nextValue
+      .replace(/\\r\\n/gu, "<br>")
+      .replace(/\\n/gu, "<br>")
+      .replace(/\\r/gu, "<br>");
+    usesHtmlBreaks = true;
+  }
+
+  if (/\r?\n/u.test(nextValue)) {
+    nextValue = nextValue.replace(/\r?\n/gu, "<br>");
+    usesHtmlBreaks = true;
+  }
+
+  return {
+    value: nextValue,
+    usesHtmlBreaks
+  };
 }
 
 export function sanitizeAiMindmapMarkdown(value) {
@@ -213,17 +255,17 @@ function repairCollapsedSequenceDiagram(diagramElement) {
   }
 
   const topParticipantById = new Map(topParticipants.map((participant) => [participant.id, participant]));
-  const lifelines = collectSequenceLifelines(cells, topParticipantById);
-  if (lifelines.size < Math.min(2, topParticipants.length)) {
+  const detectedLifelines = collectSequenceLifelines(cells, topParticipantById);
+  if (detectedLifelines.size < Math.min(2, topParticipants.length)) {
     return;
   }
 
-  let messages = collectCollapsedSequenceMessages(cells, topParticipantById);
+  let messages = collectCollapsedSequenceMessages(cells, topParticipantById, detectedLifelines);
   if (messages.length < 2) {
     return;
   }
 
-  const activeParticipantIds = new Set([...lifelines.keys()]);
+  const activeParticipantIds = new Set([...detectedLifelines.keys()]);
   for (const message of messages) {
     activeParticipantIds.add(message.sourceParticipant.id);
     activeParticipantIds.add(message.targetParticipant.id);
@@ -235,7 +277,8 @@ function repairCollapsedSequenceDiagram(diagramElement) {
   }
 
   const participantById = new Map(participants.map((participant) => [participant.id, participant]));
-  messages = collectCollapsedSequenceMessages(cells, participantById);
+  const lifelines = collectSequenceLifelines(cells, participantById);
+  messages = collectCollapsedSequenceMessages(cells, participantById, lifelines);
   if (messages.length < 2) {
     return;
   }
@@ -365,14 +408,19 @@ function collectTopRowParticipants(cells) {
 }
 
 function collectSequenceLifelines(cells, participantById) {
-  const invisiblePoints = new Map(
+  const verticesById = new Map(
     cells
-      .filter((cell) => cell.getAttribute("vertex") === "1" && isInvisibleDrawioCell(cell))
+      .filter((cell) => cell.getAttribute("vertex") === "1")
       .map((cell) => {
         const geometry = readDrawioGeometry(cell);
-        return geometry ? [cell.getAttribute("id") ?? "", { cell, geometry }] : null;
+        const id = cell.getAttribute("id") ?? "";
+        return geometry && id ? [id, { cell, geometry }] : null;
       })
       .filter(Boolean)
+  );
+
+  const invisiblePoints = new Map(
+    [...verticesById.entries()].filter(([, entry]) => isInvisibleDrawioCell(entry.cell))
   );
 
   const lifelines = new Map();
@@ -404,10 +452,82 @@ function collectSequenceLifelines(cells, participantById) {
     });
   }
 
+  const participantBandBottom = Math.max(
+    0,
+    ...Array.from(participantById.values()).map((participant) => participant.geometry.y + participant.geometry.height)
+  );
+  const candidateTerminalIds = new Set();
+  for (const cell of cells) {
+    if (cell.getAttribute("edge") !== "1") {
+      continue;
+    }
+
+    const sourceId = cell.getAttribute("source") ?? "";
+    const targetId = cell.getAttribute("target") ?? "";
+    if (sourceId && !participantById.has(sourceId)) {
+      candidateTerminalIds.add(sourceId);
+    }
+    if (targetId && !participantById.has(targetId)) {
+      candidateTerminalIds.add(targetId);
+    }
+  }
+
+  for (const terminalId of candidateTerminalIds) {
+    const candidate = verticesById.get(terminalId);
+    if (!candidate || isInvisibleDrawioCell(candidate.cell)) {
+      continue;
+    }
+
+    const participant = resolveLegacySequenceLifelineParticipant(
+      candidate.geometry,
+      participantById,
+      participantBandBottom
+    );
+    if (!participant) {
+      continue;
+    }
+
+    const existing = lifelines.get(participant.id) ?? {};
+    lifelines.set(participant.id, {
+      ...existing,
+      legacyVertex: candidate.cell
+    });
+  }
+
   return lifelines;
 }
 
-function collectCollapsedSequenceMessages(cells, participantById) {
+function resolveLegacySequenceLifelineParticipant(geometry, participantById, participantBandBottom) {
+  const width = Math.max(geometry.width, 1);
+  const height = geometry.height;
+  const centerX = geometry.x + width / 2;
+  if (width > 8 || height < 120 || geometry.y > participantBandBottom + 24 || geometry.y < participantBandBottom - 24) {
+    return null;
+  }
+
+  let bestParticipant = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const participant of participantById.values()) {
+    const horizontalTolerance = Math.max(18, participant.geometry.width * 0.2);
+    const distance = Math.abs(participant.centerX - centerX);
+    if (distance > horizontalTolerance || distance >= bestDistance) {
+      continue;
+    }
+
+    const participantBottom = participant.geometry.y + participant.geometry.height;
+    if (Math.abs(geometry.y - participantBottom) > 24) {
+      continue;
+    }
+
+    bestParticipant = participant;
+    bestDistance = distance;
+  }
+
+  return bestParticipant;
+}
+
+function collectCollapsedSequenceMessages(cells, participantById, lifelines = new Map()) {
+  const participantIdByTerminalId = buildSequenceParticipantTerminalMap(participantById, lifelines);
   return cells
     .map((cell, index) => {
       if (cell.getAttribute("edge") !== "1") {
@@ -416,7 +536,9 @@ function collectCollapsedSequenceMessages(cells, participantById) {
 
       const sourceId = cell.getAttribute("source") ?? "";
       const targetId = cell.getAttribute("target") ?? "";
-      if (!participantById.has(sourceId) || !participantById.has(targetId)) {
+      const sourceParticipantId = participantIdByTerminalId.get(sourceId);
+      const targetParticipantId = participantIdByTerminalId.get(targetId);
+      if (!sourceParticipantId || !targetParticipantId) {
         return null;
       }
 
@@ -426,12 +548,34 @@ function collectCollapsedSequenceMessages(cells, participantById) {
         index,
         hintY: resolveEdgeHintY(cell),
         stepNumber: resolveSequenceStepNumber(cell.getAttribute("value")),
-        sourceParticipant: participantById.get(sourceId),
-        targetParticipant: participantById.get(targetId),
-        selfEdge: sourceId === targetId
+        sourceParticipant: participantById.get(sourceParticipantId),
+        targetParticipant: participantById.get(targetParticipantId),
+        selfEdge: sourceParticipantId === targetParticipantId
       };
     })
     .filter(Boolean);
+}
+
+function buildSequenceParticipantTerminalMap(participantById, lifelines) {
+  const participantIdByTerminalId = new Map();
+
+  for (const participantId of participantById.keys()) {
+    participantIdByTerminalId.set(participantId, participantId);
+  }
+
+  for (const [participantId, lifeline] of lifelines.entries()) {
+    const legacyVertexId = lifeline?.legacyVertex?.getAttribute("id") ?? "";
+    if (legacyVertexId) {
+      participantIdByTerminalId.set(legacyVertexId, participantId);
+    }
+
+    const pointId = lifeline?.point?.getAttribute("id") ?? "";
+    if (pointId) {
+      participantIdByTerminalId.set(pointId, participantId);
+    }
+  }
+
+  return participantIdByTerminalId;
 }
 
 function sortSequenceMessages(messages) {
@@ -633,6 +777,10 @@ function setEdgeWaypoints(cell, document, points) {
 }
 
 function ensureSequenceLifeline(root, document, nextId, participant, existingLifeline, bottomY) {
+  if (existingLifeline?.legacyVertex) {
+    hideLegacySequenceLifelineVertex(existingLifeline.legacyVertex);
+  }
+
   const point = existingLifeline?.point ?? appendSequenceLifelinePoint(root, document, nextId, participant, bottomY);
   updateSequencePointGeometry(point, participant.centerX, bottomY);
 
@@ -658,6 +806,17 @@ function appendSequenceLifelinePoint(root, document, nextId, participant, bottom
 
   root.appendChild(point);
   return point;
+}
+
+function hideLegacySequenceLifelineVertex(cell) {
+  const styleMap = parseDrawioStyleMap(cell.getAttribute("style") ?? "");
+  styleMap.opacity = "0";
+  styleMap.strokeOpacity = "0";
+  styleMap.fillOpacity = "0";
+  styleMap.outlineConnect = "0";
+  styleMap.connectable = "0";
+  styleMap.whiteSpace ||= "wrap";
+  cell.setAttribute("style", serializeDrawioStyleMap(styleMap));
 }
 
 function updateSequencePointGeometry(point, x, y) {
@@ -709,8 +868,30 @@ export function hasMeaningfulDiagram(source, sampleCode = "") {
   return !normalizedSample || normalizedSource !== normalizedSample;
 }
 
-export function resolveAiActionMode(source) {
-  return String(source ?? "").trim() ? "modify" : "new";
+export function normalizeAiAction(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (normalized === "create" || normalized === "update" || normalized === "repair" || normalized === "assist") {
+    return normalized;
+  }
+
+  return null;
+}
+
+export function resolveAiAction(source, options = {}) {
+  const explicitAction = normalizeAiAction(options?.action);
+  if (options?.executionStage === "repair" || explicitAction === "repair") {
+    return "repair";
+  }
+
+  if (explicitAction) {
+    return explicitAction;
+  }
+
+  return String(source ?? "").trim() ? "update" : "create";
+}
+
+export function resolveAiActionMode(source, options = {}) {
+  return resolveAiAction(source, options) === "create" ? "new" : "modify";
 }
 
 export function validateAiSettingsDraft(draft) {
@@ -758,13 +939,14 @@ export function validateAiSettingsDraft(draft) {
  * @param {{
  *   prompt: string;
  *   mode: "merge" | "new";
+ *   action?: AiAction | null;
  *   currentCode?: string | null;
  *   previousCode?: string | null;
  *   validationError?: string | null;
  *   inputSourceIds?: string[] | null;
  *   requestToken?: number | null;
- *   executionPlanId?: string | null;
- *   executionSnapshotHash?: string | null;
+ *   capabilityPlanId?: string | null;
+ *   capabilitySnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
  * }} options
  * @returns {GenerateAiMermaidPayload}
@@ -772,31 +954,36 @@ export function validateAiSettingsDraft(draft) {
 export function buildAiRequestPayload({
   prompt,
   mode,
+  action,
   currentCode,
   previousCode,
   validationError,
   inputSourceIds,
   requestToken,
-  executionPlanId,
-  executionSnapshotHash,
+  capabilityPlanId,
+  capabilitySnapshotHash,
   executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
-  const mergeMode = mode === "merge";
+  const resolvedAction =
+    normalizeAiAction(action) ||
+    (executionStage === "repair" ? "repair" : mode === "merge" ? "update" : "create");
+  const mergeMode = resolvedAction === "update" || resolvedAction === "repair";
   const normalizedCurrentCode = mergeMode ? String(currentCode ?? "").trim() : "";
   const normalizedPreviousCode = sanitizeAiMermaidText(previousCode);
   const normalizedValidationError = String(validationError ?? "").trim();
 
   return {
     prompt: normalizedPrompt,
+    action: resolvedAction,
     mergeMode,
     currentCode: normalizedCurrentCode || null,
     previousCode: normalizedPreviousCode || null,
     validationError: normalizedValidationError || null,
     inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
-    executionPlanId: normalizeOptionalId(executionPlanId),
-    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    capabilityPlanId: normalizeOptionalId(capabilityPlanId),
+    capabilitySnapshotHash: normalizeOptionalId(capabilitySnapshotHash),
     executionStage: normalizeExecutionStage(executionStage)
   };
 }
@@ -805,13 +992,14 @@ export function buildAiRequestPayload({
  * @param {{
  *   prompt: string;
  *   mode: "merge" | "new";
+ *   action?: AiAction | null;
  *   currentXml?: string | null;
  *   previousXml?: string | null;
  *   validationError?: string | null;
  *   inputSourceIds?: string[] | null;
  *   requestToken?: number | null;
- *   executionPlanId?: string | null;
- *   executionSnapshotHash?: string | null;
+ *   capabilityPlanId?: string | null;
+ *   capabilitySnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
  * }} options
  * @returns {GenerateAiDrawioPayload}
@@ -819,31 +1007,36 @@ export function buildAiRequestPayload({
 export function buildAiDrawioRequestPayload({
   prompt,
   mode,
+  action,
   currentXml,
   previousXml,
   validationError,
   inputSourceIds,
   requestToken,
-  executionPlanId,
-  executionSnapshotHash,
+  capabilityPlanId,
+  capabilitySnapshotHash,
   executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
-  const mergeMode = mode === "merge";
+  const resolvedAction =
+    normalizeAiAction(action) ||
+    (executionStage === "repair" ? "repair" : mode === "merge" ? "update" : "create");
+  const mergeMode = resolvedAction === "update" || resolvedAction === "repair";
   const normalizedCurrentXml = mergeMode ? sanitizeAiDrawioXml(currentXml) : "";
   const normalizedPreviousXml = sanitizeAiDrawioXml(previousXml);
   const normalizedValidationError = String(validationError ?? "").trim();
 
   return {
     prompt: normalizedPrompt,
+    action: resolvedAction,
     mergeMode,
     currentXml: normalizedCurrentXml || null,
     previousXml: normalizedPreviousXml || null,
     validationError: normalizedValidationError || null,
     inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
-    executionPlanId: normalizeOptionalId(executionPlanId),
-    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    capabilityPlanId: normalizeOptionalId(capabilityPlanId),
+    capabilitySnapshotHash: normalizeOptionalId(capabilitySnapshotHash),
     executionStage: normalizeExecutionStage(executionStage)
   };
 }
@@ -852,13 +1045,14 @@ export function buildAiDrawioRequestPayload({
  * @param {{
  *   prompt: string;
  *   mode: "merge" | "new";
+ *   action?: AiAction | null;
  *   currentMarkdown?: string | null;
  *   previousMarkdown?: string | null;
  *   validationError?: string | null;
  *   inputSourceIds?: string[] | null;
  *   requestToken?: number | null;
- *   executionPlanId?: string | null;
- *   executionSnapshotHash?: string | null;
+ *   capabilityPlanId?: string | null;
+ *   capabilitySnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
  * }} options
  * @returns {GenerateAiMindmapPayload}
@@ -866,31 +1060,36 @@ export function buildAiDrawioRequestPayload({
 export function buildAiMindmapRequestPayload({
   prompt,
   mode,
+  action,
   currentMarkdown,
   previousMarkdown,
   validationError,
   inputSourceIds,
   requestToken,
-  executionPlanId,
-  executionSnapshotHash,
+  capabilityPlanId,
+  capabilitySnapshotHash,
   executionStage
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
-  const mergeMode = mode === "merge";
+  const resolvedAction =
+    normalizeAiAction(action) ||
+    (executionStage === "repair" ? "repair" : mode === "merge" ? "update" : "create");
+  const mergeMode = resolvedAction === "update" || resolvedAction === "repair";
   const normalizedCurrentMarkdown = mergeMode ? sanitizeAiMindmapMarkdown(currentMarkdown) : "";
   const normalizedPreviousMarkdown = sanitizeAiMindmapMarkdown(previousMarkdown);
   const normalizedValidationError = String(validationError ?? "").trim();
 
   return {
     prompt: normalizedPrompt,
+    action: resolvedAction,
     mergeMode,
     currentMarkdown: normalizedCurrentMarkdown || null,
     previousMarkdown: normalizedPreviousMarkdown || null,
     validationError: normalizedValidationError || null,
     inputSourceIds: normalizeAiInputSourceIds(inputSourceIds),
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
-    executionPlanId: normalizeOptionalId(executionPlanId),
-    executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
+    capabilityPlanId: normalizeOptionalId(capabilityPlanId),
+    capabilitySnapshotHash: normalizeOptionalId(capabilitySnapshotHash),
     executionStage: normalizeExecutionStage(executionStage)
   };
 }

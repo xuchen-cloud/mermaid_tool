@@ -109,7 +109,7 @@ async function flushAndSaveMindmapDocument() {
   }
 
   flushOnFocusExitPromise = (async () => {
-    if (aiStore.activeAiKind === "mindmap" && aiStore.mindmapSession.open && !aiStore.mindmapSession.panelCollapsed) {
+    if (aiStore.activeAiKind === "mindmap" && aiStore.activeFloatingPanelVisible) {
       const collapsed = await aiStore.collapseActiveContextualAiPanel();
       if (collapsed === false) {
         return;

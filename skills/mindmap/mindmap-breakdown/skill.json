@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "tool": "mindmap",
+  "kind": "notation",
+  "triggers": {
+    "keywords": [
+      "mindmap",
+      "mind map",
+      "break down",
+      "outline",
+      "map out",
+      "meeting notes",
+      "priorities",
+      "decision map"
+    ],
+    "intents": [
+      "structure",
+      "summarize",
+      "visualize",
+      "plan"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": 82
+  },
+  "libraries": [],
+  "guidance": {
+    "generate": [
+      "Convert the request into one rooted Markdown outline with branch and depth limits that stay readable in FlowDesk.",
+      "Prefer category grouping and concise labels over deep or noisy node text."
+    ],
+    "repair": [
+      "Repair invalid mindmap outlines by restoring exactly one root topic and a valid hierarchy.",
+      "If the outline is too deep, merge lower levels into shorter summary nodes instead of expanding further."
+    ]
+  },
+  "rules": [
+    "Return Markdown outline content only.",
+    "Keep the structure within three child levels below the root.",
+    "Do not emit delivery instructions for Telegram or PNG exports."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Break meeting notes into decisions, action items, risks, and open questions under one root topic."
+  ]
+}

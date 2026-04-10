@@ -132,8 +132,8 @@ export const useAppStore = defineStore("app", () => {
     if (documentStore.isMermaidDocument) {
       const { useAiStore } = await import("@/stores/ai");
       const aiStore = useAiStore();
-      if (aiStore.mermaidSession.open) {
-        await aiStore.refreshMermaidPreview();
+      if (aiStore.isMermaidSourceControlledByAi || aiStore.activeFloatingPanelVisible) {
+        await aiStore.applyActiveProjectionToSurface();
         return;
       }
 

@@ -1,0 +1,20 @@
+Draw.io vendored package license summary
+
+This package vendors material from multiple upstream projects.
+
+1. `bahayonghang/drawio-skills`
+   - Revision: `2a17aabf97e52bb4bfb4fd6597c7d330dcb7d84f`
+   - Declared license in upstream metadata: `ISC`
+   - Evidence in the vendored snapshot: `README.md` license badge and `package.json` `"license": "ISC"`
+   - The upstream snapshot used for vendoring does not include a standalone `LICENSE` file.
+
+2. `DayuanJiang/next-ai-draw-io`
+   - Revision: `b9fdf9538c38f7d34d4f7137d9ef6e0dcd3badae`
+   - License file shipped by upstream: `Apache-2.0`
+   - Upstream license path: `LICENSE`
+
+See `PROVENANCE.md` for file-level sourcing and normalization notes.
+
+References:
+- `https://spdx.org/licenses/ISC.html`
+- `http://www.apache.org/licenses/LICENSE-2.0`

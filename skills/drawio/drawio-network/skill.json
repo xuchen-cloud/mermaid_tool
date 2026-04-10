@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "network diagram",
+      "network topology",
+      "topology",
+      "vpc",
+      "dmz",
+      "campus lan",
+      "router",
+      "switch",
+      "firewall",
+      "网络拓扑",
+      "拓扑图"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream topology examples and edge-quality rules to model zones, links, and device roles first.",
+      "Treat the copied network shape reference as guidance, but stay within FlowDesk's selected libraries unless a stencil package is also active."
+    ],
+    "repair": [
+      "Fix crossings, unclear attachment points, and missing zone labels before chasing icon fidelity.",
+      "If an exact network token is unsupported, fall back to semantic labeled shapes instead of guessing."
+    ]
+  },
+  "rules": [
+    "Use `flowchart` as the safe base library for this split package.",
+    "Pair with `drawio-stencil-heavy` when exact vendor or icon packs are required.",
+    "Do not guess unsupported `mxgraph.networks.*` syntax during generation or repair."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create a campus or VPC topology with zones, links, and explicit traffic paths."
+  ]
+}

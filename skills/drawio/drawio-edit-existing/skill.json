@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "edit existing",
+      "edit the existing",
+      "existing diagram",
+      "edit diagram",
+      "modify the existing",
+      "modify diagram",
+      "update the existing",
+      "update diagram",
+      "modify existing diagram",
+      "update existing diagram",
+      "existing drawio",
+      "existing mxfile",
+      "编辑已有图",
+      "修改现有图"
+    ],
+    "intents": [],
+    "mode": ["modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Treat this package as an edit route: preserve existing structure and make the smallest safe change set.",
+      "Use live editing only when the required capabilities exist; otherwise fall back to the offline bundle workflow."
+    ],
+    "repair": [
+      "Repair broken or incomplete edits by restoring stable structure before adding new content.",
+      "Keep existing valid styles and geometry when possible instead of rebuilding the diagram."
+    ]
+  },
+  "rules": [
+    "Preserve existing ids, labels, and geometry unless the requested change requires otherwise.",
+    "Do not redraw the whole artifact when a targeted patch is sufficient.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Update an existing draw.io file by changing only the affected labels, nodes, or connectors."
+  ]
+}

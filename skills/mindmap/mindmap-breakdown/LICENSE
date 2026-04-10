@@ -1,0 +1,9 @@
+Upstream license note
+
+This FlowDesk package adapts the OpenClaw `mindmap-generator` skill content fetched from:
+https://raw.githubusercontent.com/openclaw/skills/main/skills/parasharnagle/mindmap-generator/SKILL.md
+
+The checked source snapshot on 2026-04-09 was available as a raw skill file, but a clear package-local
+license artifact for the skill body was not reliably available during adaptation.
+
+Review upstream repository terms before redistributing this adapted package outside FlowDesk.

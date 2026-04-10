@@ -1,0 +1,10 @@
+{
+  "selectedLibraryIds": [],
+  "expected": {
+    "valid": false,
+    "failureStage": "structure",
+    "hasCanonicalXml": true,
+    "issueReasons": ["missing-edge-reference"],
+    "repairMessageKeywords": ["structural validation", "missing-edge-reference"]
+  }
+}

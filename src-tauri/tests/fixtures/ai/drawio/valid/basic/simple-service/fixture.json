@@ -1,0 +1,10 @@
+{
+  "selectedLibraryIds": [],
+  "expected": {
+    "valid": true,
+    "failureStage": null,
+    "hasCanonicalXml": true,
+    "issueReasons": [],
+    "repairMessageKeywords": []
+  }
+}

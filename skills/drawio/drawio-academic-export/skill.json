@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "ieee",
+      "paper figure",
+      "thesis figure",
+      "manuscript",
+      "journal figure",
+      "academic diagram",
+      "论文配图",
+      "学术图"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream academic checklist and examples to optimize readability, grayscale safety, and export hygiene.",
+      "Prefer publication clarity over maximal detail density."
+    ],
+    "repair": [
+      "Repair crowded labels, weak contrast, or export-unsafe styling before adding more detail.",
+      "Keep formulas and legends readable at publication scale."
+    ]
+  },
+  "rules": [
+    "Prefer vector-safe styling and readable label sizes.",
+    "Keep grayscale contrast strong enough for print.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Prepare a publication-ready system or network figure for a paper or thesis."
+  ]
+}

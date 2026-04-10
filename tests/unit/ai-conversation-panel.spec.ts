@@ -17,6 +17,7 @@ const {
   mockFinalizeAiArtifact,
   mockRestoreAiVersion,
   mockPrepareAiBinarySources,
+  mockPrepareAiUrlSource,
   mockReleaseAiInputSources,
   mockExportDrawioXmlPreviewDataUrl,
   mockListenToDesktopEvent,
@@ -228,6 +229,15 @@ const {
       ],
       errors: []
     })),
+    mockPrepareAiUrlSource: vi.fn(async ({ url }: { url: string }) => ({
+      id: "prepared-url-1",
+      kind: "url",
+      name: url,
+      mimeType: "text/html",
+      charCount: 120,
+      sourceUri: url,
+      previewDataUrl: null
+    })),
     mockReleaseAiInputSources: vi.fn(async () => true),
     mockExportDrawioXmlPreviewDataUrl: vi.fn(async () => "data:image/png;base64,AAA"),
     mockListenToDesktopEvent: vi.fn(async (eventName: string, callback: (event: { payload?: unknown }) => void) => {
@@ -267,7 +277,46 @@ vi.mock("@/services/aiConversationService", () => ({
 }));
 
 vi.mock("@/services/aiService", () => ({
+  cloneAiSettings: (value: unknown) => JSON.parse(JSON.stringify(value)),
+  listAiShapeLibraryPacks: vi.fn(async () => []),
+  listSkillPackages: vi.fn(async () => []),
+  getWorkspaceCapabilityTrustStatus: vi.fn(async () => ({
+    workspaceRoot: "/ws",
+    trusted: false,
+    trustRequired: false,
+    flowdeskDiscovered: false,
+    hasWorkspaceRules: false,
+    projectSkillCount: 0
+  })),
+  loadAiSettings: vi.fn(async () => ({
+    enabled: true,
+    activeSourceId: "default",
+    sources: [
+      {
+        id: "default",
+        name: "Default Source",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4.1-mini",
+        runtimeProfile: "auto",
+        tokenConfigured: true,
+        runtimeDiagnostics: null
+      }
+    ],
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+    runtimeProfile: "auto",
+    systemPromptTemplate: "system",
+    userPromptTemplate: "user",
+    drawioSystemPromptTemplate: "drawio-system",
+    drawioUserPromptTemplate: "drawio-user",
+    mindmapSystemPromptTemplate: "mindmap-system",
+    mindmapUserPromptTemplate: "mindmap-user",
+    tokenConfigured: true,
+    runtimeSupported: true,
+    runtimeDiagnostics: null
+  })),
   prepareAiBinarySources: mockPrepareAiBinarySources,
+  prepareAiUrlSource: mockPrepareAiUrlSource,
   releaseAiInputSources: mockReleaseAiInputSources
 }));
 
@@ -314,6 +363,52 @@ describe("AiConversationPanel", () => {
     setActivePinia(pinia);
     resetConversationServiceState();
     vi.clearAllMocks();
+  });
+
+  it("shows localized URL import errors in the composer input area", async () => {
+    const documentStore = useDocumentStore();
+
+    mockPrepareAiUrlSource.mockRejectedValueOnce(
+      new Error(
+        "This page is protected by a security verification challenge. Public webpage import cannot access it directly. Upload a PDF, screenshot, or copied text instead."
+      )
+    );
+
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/url-panel.mmd";
+    documentStore.snapshot.name = "url-panel.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Doc] --> B[Base]";
+    await nextTick();
+
+    const wrapper = mount(AiConversationPanel, {
+      props: {
+        mode: "dock"
+      },
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    const urlToggle = wrapper
+      .findAll("button")
+      .find((button) => button.text().trim() === "URL");
+    expect(urlToggle).toBeTruthy();
+    await urlToggle!.trigger("click");
+
+    const urlInput = wrapper.get('input[type="url"]');
+    await urlInput.setValue("https://example.test/protected");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text().trim() === t("ai.copilot.urlAdd"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mockPrepareAiUrlSource).toHaveBeenCalledWith({
+      url: "https://example.test/protected"
+    });
+    expect(wrapper.text()).toContain(t("ai.input.error.urlProtectedPage"));
   });
 
   it("renders the shared confirm state card at the end of the dock dialogue flow", async () => {
@@ -578,6 +673,145 @@ describe("AiConversationPanel", () => {
     expect(wrapper.get('[data-testid="ai-current-state-card"]').text()).toContain(t("drawio.ai.status.generating"));
     expect(wrapper.get('[data-testid="ai-current-state-stage"]').text()).toContain("rendering");
     expect(wrapper.text()).toContain(t("ai.inline.reject"));
+  });
+
+  it("lets draw.io Copilot apply slash skill suggestions into shared manual skill state", async () => {
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/dock-slash-skills.drawio";
+    documentStore.snapshot.name = "dock-slash-skills.drawio";
+    documentStore.snapshot.source = "<mxfile><diagram name=\"Page-1\"/></mxfile>";
+    await nextTick();
+
+    aiStore.skillPackages = [
+      {
+        schemaVersion: 1,
+        id: "aws-architecture",
+        tool: "drawio",
+        name: "AWS Architecture",
+        title: "AWS Architecture",
+        version: "1.0.0",
+        description: "AWS draw.io helper",
+        enabled: true,
+        triggers: {
+          keywords: ["aws"],
+          intents: ["cloud"],
+          mode: ["new", "modify"],
+          inputSources: [],
+          priority: 100
+        },
+        match: {
+          keywords: ["aws"],
+          intents: ["cloud"],
+          mode: ["new", "modify"],
+          inputSources: [],
+          priority: 100
+        },
+        guidance: {
+          generate: [],
+          repair: []
+        },
+        promptFragments: {
+          generate: [],
+          repair: []
+        },
+        libraries: ["aws4"],
+        libraryRefs: ["aws4"],
+        rules: [],
+        protocolRules: [],
+        output: {
+          preferVisibleLabels: true,
+          fallbackToStandardShapes: true
+        },
+        outputPolicy: {
+          preferVisibleLabels: true,
+          fallbackToStandardShapes: true
+        },
+        examples: [],
+        source: "local",
+        readOnly: false,
+        format: "agent-skill-v1",
+        entryFile: "SKILL.md"
+      }
+    ];
+    aiStore.drawioSession = {
+      ...aiStore.drawioSession,
+      prompt: "Need /aws",
+      manualPackageIds: [],
+      capabilityPlan: null
+    };
+
+    const wrapper = mount(AiConversationPanel, {
+      props: {
+        mode: "dock"
+      },
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+    aiStore.skillPackages = [
+      {
+        id: "aws-architecture",
+        packageKey: "local::drawio::aws-architecture",
+        name: "AWS Architecture",
+        version: "1.0.0",
+        description: "AWS diagrams",
+        enabled: true,
+        schemaVersion: 1,
+        tool: "drawio",
+        kind: "domain",
+        triggers: {
+          keywords: ["aws"],
+          intents: ["cloud"],
+          mode: ["new", "modify"],
+          inputSources: [],
+          priority: 90
+        },
+        guidance: {
+          generate: [],
+          repair: []
+        },
+        promptFragments: {
+          generate: [],
+          repair: []
+        },
+        libraries: ["aws4"],
+        libraryRefs: ["aws4"],
+        rules: [],
+        protocolRules: [],
+        output: {
+          preferVisibleLabels: true,
+          fallbackToStandardShapes: true
+        },
+        outputPolicy: {
+          preferVisibleLabels: true,
+          fallbackToStandardShapes: true
+        },
+        examples: [],
+        source: "local",
+        readOnly: false,
+        format: "agent-skill-v1",
+        entryFile: "SKILL.md"
+      }
+    ];
+    await nextTick();
+
+    const slashButton = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("/aws-architecture"));
+
+    expect(slashButton).toBeTruthy();
+
+    await slashButton!.trigger("click");
+    await nextTick();
+
+    expect(aiStore.drawioSession.manualPackageIds).toEqual(["aws-architecture"]);
+    expect(aiStore.drawioSession.prompt.trim()).toBe("Need");
+    expect(wrapper.text()).toContain("manual · /aws-architecture");
   });
 
   it("auto-scrolls live reasoning and artifact blocks as streaming content grows", async () => {

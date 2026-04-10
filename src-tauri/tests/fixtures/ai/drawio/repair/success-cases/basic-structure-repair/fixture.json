@@ -1,0 +1,17 @@
+{
+  "selectedLibraryIds": [],
+  "expected": {
+    "valid": false,
+    "failureStage": "structure",
+    "hasCanonicalXml": true,
+    "issueReasons": ["missing-geometry"],
+    "repairMessageKeywords": ["structural validation", "missing-geometry"]
+  },
+  "repairedExpected": {
+    "valid": true,
+    "failureStage": null,
+    "hasCanonicalXml": true,
+    "issueReasons": [],
+    "repairMessageKeywords": []
+  }
+}

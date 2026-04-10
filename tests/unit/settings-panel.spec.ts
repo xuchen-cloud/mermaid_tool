@@ -5,9 +5,22 @@ import SettingsPanel from "@/features/settings/SettingsPanel.vue";
 import { useAiStore } from "@/stores/ai";
 import { useDocumentStore } from "@/stores/document";
 import { useUiStore } from "@/stores/ui";
+import type { SkillPackageDescriptor } from "@/types/workbench";
 
 const baseSnapshot = {
   enabled: true,
+  activeSourceId: "default",
+  sources: [
+    {
+      id: "default",
+      name: "Default Source",
+      baseUrl: "https://example.test/v1",
+      model: "mock-model",
+      runtimeProfile: "auto",
+      tokenConfigured: true,
+      runtimeDiagnostics: null
+    }
+  ],
   baseUrl: "https://example.test/v1",
   model: "mock-model",
   runtimeProfile: "auto",
@@ -20,6 +33,49 @@ const baseSnapshot = {
   tokenConfigured: true,
   runtimeSupported: true
 };
+
+function createSkill(
+  overrides: Partial<SkillPackageDescriptor> = {}
+): SkillPackageDescriptor {
+  return {
+    schemaVersion: 1,
+    packageKey: "project::/workspace/demo::drawio::project-sequence",
+    id: "project-sequence",
+    tool: "drawio",
+    name: "Project Sequence",
+    version: "1.0.0",
+    description: "Project-level draw.io skill",
+    enabled: true,
+    triggers: {
+      keywords: ["sequence"],
+      intents: [],
+      mode: ["new", "modify"],
+      inputSources: [],
+      priority: 80
+    },
+    guidance: {
+      generate: [],
+      repair: []
+    },
+    libraries: ["flowchart"],
+    rules: [],
+    output: {
+      preferVisibleLabels: true,
+      fallbackToStandardShapes: true
+    },
+    examples: [],
+    source: "project",
+    readOnly: true,
+    format: "agent-skill-v1",
+    entryFile: "SKILL.md",
+    trusted: false,
+    trustRequired: true,
+    shadowedBy: null,
+    workspaceRoot: "/workspace/demo",
+    loadError: null,
+    ...overrides
+  };
+}
 
 function mountSettingsPanel() {
   return mount(SettingsPanel, {
@@ -107,6 +163,17 @@ describe("settings panel", () => {
       saveAiSettings: vi.fn(async (options: Record<string, unknown>) => ({
         ...baseSnapshot,
         ...options,
+        sources: Array.isArray(options.sources)
+          ? options.sources.map((source: Record<string, unknown>) => ({
+              id: String(source.id ?? "default"),
+              name: String(source.name ?? "Default Source"),
+              baseUrl: String(source.baseUrl ?? ""),
+              model: String(source.model ?? ""),
+              runtimeProfile: String(source.runtimeProfile ?? "auto"),
+              tokenConfigured: !options.clearToken,
+              runtimeDiagnostics: null
+            }))
+          : baseSnapshot.sources,
         tokenConfigured: !options.clearToken
       })),
       testAiConnection: vi.fn(async () => ({
@@ -233,5 +300,214 @@ describe("settings panel", () => {
     expect(wrapper.text()).toContain("Mindmap preset");
     expect(wrapper.text()).toContain("Default canvas layout");
     expect(wrapper.text()).toContain("Default line style");
+  });
+
+  it("allows adding and selecting multiple AI sources", async () => {
+    const uiStore = useUiStore();
+    uiStore.setLastSettingsSection("ai-connection");
+
+    const wrapper = mountSettingsPanel();
+    await wrapper.setProps({
+      modelValue: true,
+      "onUpdate:modelValue": () => {}
+    });
+    await flushPromises();
+
+    const addSourceButton = wrapper.findAll("button").find((button) => button.text() === "Add source");
+    expect(addSourceButton).toBeTruthy();
+    await addSourceButton!.trigger("click");
+    await flushPromises();
+
+    const aiStore = useAiStore();
+    expect(aiStore.draftSettings.sources).toHaveLength(2);
+    expect(aiStore.draftSettings.selectedSourceId).toBe(aiStore.draftSettings.sources[1].id);
+
+    const sourceSelect = wrapper.findAll("select")[0];
+    expect(sourceSelect.findAll("option")).toHaveLength(2);
+    expect(wrapper.text()).toContain("Editing inactive source");
+  });
+
+  it("shows truthful runtime diagnostics in the AI connection section", async () => {
+    window.__MERMAID_TOOL_DESKTOP_API__ = {
+      loadAiSettings: vi.fn(async () => ({
+        ...baseSnapshot,
+        runtimeProfile: "structured_json",
+        runtimeDiagnostics: {
+          requestedRuntimeProfile: "structured_json",
+          effectiveRuntimeProfile: "text_only",
+          providerAdapter: "legacy_text",
+          runtimeFallbackReason: "Provider only supports text responses for this model."
+        }
+      })),
+      saveAiSettings: vi.fn(async (options: Record<string, unknown>) => ({
+        ...baseSnapshot,
+        ...options,
+        tokenConfigured: !options.clearToken
+      })),
+      testAiConnection: vi.fn(async () => ({
+        ok: true,
+        model: "mock-model",
+        endpointHost: "example.test",
+        message: "ok"
+      }))
+    };
+
+    const uiStore = useUiStore();
+    uiStore.setLastSettingsSection("ai-connection");
+
+    const wrapper = mountSettingsPanel();
+    await wrapper.setProps({
+      modelValue: true,
+      "onUpdate:modelValue": () => {}
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "Structured JSON and Native Tools are request preferences for now."
+    );
+    expect(wrapper.text()).toContain(
+      "requested: structured_json · effective: text_only · adapter: legacy_text"
+    );
+    expect(wrapper.text()).toContain(
+      "Provider only supports text responses for this model."
+    );
+  });
+
+  it("surfaces workspace trust gating and read-only project skills in the AI skills section", async () => {
+    const uiStore = useUiStore();
+    uiStore.setLastSettingsSection("ai-skills");
+
+    const aiStore = useAiStore();
+    vi.spyOn(aiStore, "refreshCapabilityCatalog").mockImplementation(async () => {
+      aiStore.workspaceCapabilityTrustStatus = {
+        workspaceRoot: "/workspace/demo",
+        trusted: false,
+        trustRequired: true,
+        flowdeskDiscovered: true,
+        hasWorkspaceRules: true,
+        projectSkillCount: 1
+      };
+      aiStore.skillPackages = [createSkill()];
+    });
+    vi.spyOn(aiStore, "setWorkspaceCapabilityTrust").mockImplementation(async () => {
+      aiStore.workspaceCapabilityTrustStatus = {
+        workspaceRoot: "/workspace/demo",
+        trusted: true,
+        trustRequired: false,
+        flowdeskDiscovered: true,
+        hasWorkspaceRules: true,
+        projectSkillCount: 1
+      };
+      aiStore.skillPackages = [
+        createSkill({
+          trusted: true,
+          trustRequired: false
+        })
+      ];
+      return aiStore.workspaceCapabilityTrustStatus;
+    });
+
+    const wrapper = mountSettingsPanel();
+    await wrapper.setProps({
+      modelValue: true,
+      "onUpdate:modelValue": () => {}
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Workspace Skills Detected");
+    expect(wrapper.text()).toContain("/workspace/demo");
+    expect(wrapper.text()).toContain("Workspace rules detected");
+    expect(wrapper.text()).toContain("Trust Workspace");
+    expect(wrapper.text()).toContain("project");
+    expect(wrapper.text()).toContain(
+      "Trust required before this workspace skill can participate in runtime resolution."
+    );
+
+    const trustButton = wrapper.findAll("button").find((button) => button.text() === "Trust Workspace");
+    expect(trustButton).toBeTruthy();
+    await trustButton!.trigger("click");
+    await flushPromises();
+
+    expect(aiStore.setWorkspaceCapabilityTrust).toHaveBeenCalledWith(true);
+    expect(wrapper.text()).toContain(
+      "Workspace rules and project skills are now trusted for this root."
+    );
+    expect(wrapper.text()).toContain("Workspace Skills Trusted");
+    expect(wrapper.text()).toContain("Read only");
+  });
+
+  it("creates a custom local skill directly from the settings panel", async () => {
+    const uiStore = useUiStore();
+    uiStore.setLastSettingsSection("ai-skills");
+
+    const aiStore = useAiStore();
+    vi.spyOn(aiStore, "refreshCapabilityCatalog").mockImplementation(async () => {
+      aiStore.shapeLibraryPacks = [
+        {
+          id: "flowchart",
+          tool: "drawio"
+        } as any
+      ];
+      aiStore.skillPackages = [];
+    });
+    const createCapabilitySkill = vi.spyOn(aiStore, "createCapabilitySkill").mockResolvedValue(
+      createSkill({
+        packageKey: "local::drawio::order-approval-flow",
+        id: "order-approval-flow",
+        name: "Order Approval Flow",
+        description: "Use when the task is an order approval workflow in draw.io.",
+        source: "local",
+        readOnly: false,
+        trusted: true,
+        trustRequired: false
+      })
+    );
+
+    const wrapper = mountSettingsPanel();
+    await wrapper.setProps({
+      modelValue: true,
+      "onUpdate:modelValue": () => {}
+    });
+    await flushPromises();
+
+    const newSkillButton = wrapper.findAll("button").find((button) => button.text() === "New Skill");
+    expect(newSkillButton).toBeTruthy();
+    await newSkillButton!.trigger("click");
+    await flushPromises();
+
+    await wrapper.get('input[placeholder="Order Approval Flow"]').setValue("Order Approval Flow");
+    await wrapper
+      .get('textarea[placeholder="Use when the task is an order approval workflow in draw.io."]')
+      .setValue("Use when the task is an order approval workflow in draw.io.");
+    await wrapper
+      .get('textarea[placeholder="workflow, approval, flowchart"]')
+      .setValue("workflow, approval");
+    await wrapper
+      .get('textarea[placeholder^="1. Prefer rounded rectangles for tasks."]')
+      .setValue("1. Prefer rounded rectangles for tasks.\n2. Keep approval and rejection branches readable.");
+
+    const createButton = wrapper.findAll("button").find((button) => button.text() === "Create Skill");
+    expect(createButton).toBeTruthy();
+    await createButton!.trigger("click");
+    await flushPromises();
+
+    expect(createCapabilitySkill).toHaveBeenCalledWith({
+      id: "order-approval-flow",
+      name: "Order Approval Flow",
+      description: "Use when the task is an order approval workflow in draw.io.",
+      tool: "drawio",
+      kind: "domain",
+      keywords: ["workflow", "approval"],
+      mode: ["new", "modify"],
+      inputSources: ["text"],
+      priority: 80,
+      libraries: ["flowchart"],
+      generateGuidance: [],
+      repairGuidance: [],
+      rules: [],
+      examples: [],
+      workflow: "1. Prefer rounded rectangles for tasks.\n2. Keep approval and rejection branches readable."
+    });
+    expect(wrapper.text()).toContain("Skill package created.");
   });
 });

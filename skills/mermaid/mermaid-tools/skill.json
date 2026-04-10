@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "tool": "mermaid",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "render mermaid",
+      "extract mermaid",
+      "validate mermaid",
+      "mmdc",
+      "mermaid png",
+      "mermaid svg"
+    ],
+    "intents": [
+      "extract",
+      "render",
+      "validate",
+      "debug"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf"],
+    "priority": 64
+  },
+  "libraries": [],
+  "guidance": {
+    "generate": [
+      "When Mermaid already exists inside Markdown, extract the code blocks first and validate them before export.",
+      "Use the bundled extractor and troubleshooting reference instead of ad hoc regexes whenever possible."
+    ],
+    "repair": [
+      "Repair Mermaid syntax before rerunning render/export helpers.",
+      "If extraction succeeds but rendering fails, isolate the failing block and simplify it until mmdc can render it."
+    ]
+  },
+  "rules": [
+    "Do not treat render/export helpers as the primary authoring path for new Mermaid documents.",
+    "Preserve block order when extracting multiple Mermaid diagrams from one Markdown source."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Extract Mermaid blocks into numbered .mmd files, validate them, and render PNG assets only after the source is stable."
+  ]
+}

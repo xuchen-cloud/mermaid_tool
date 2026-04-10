@@ -140,7 +140,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(WindowRoutingState::default());
             app.manage(ai::AiInputCacheState::default());
-            app.manage(ai::AiExecutionPlanState::default());
+            app.manage(ai::CapabilityPlanState::default());
             app.manage(ai::AiConversationStoreState::default());
             app.manage(ai::AiConversationRuntimeState::default());
 
@@ -198,11 +198,15 @@ pub fn run() {
             ai::delete_ai_attachment,
             ai::list_ai_shape_library_packs,
             ai::get_ai_shape_library_detail,
-            ai::list_ai_skills,
-            ai::import_ai_skill_package,
-            ai::remove_ai_skill,
-            ai::set_ai_skill_enabled,
-            ai::resolve_ai_execution_plan,
+            ai::list_skill_packages,
+            ai::get_workspace_capability_trust_status,
+            ai::create_skill_package,
+            ai::install_skill_package,
+            ai::set_workspace_capability_trust_status,
+            ai::uninstall_skill_package,
+            ai::set_skill_package_enabled,
+            ai::resolve_capability_plan,
+            ai::validate_ai_drawio_artifact,
             ai::validate_ai_drawio_semantics,
             ai::generate_ai_mermaid,
             ai::generate_ai_mermaid_stream,

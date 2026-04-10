@@ -23,6 +23,7 @@ import { useRouter } from "vue-router";
 import Button from "@/ui/components/Button.vue";
 import IconButton from "@/ui/components/IconButton.vue";
 import SplitPaneHandle from "@/ui/components/SplitPaneHandle.vue";
+import { WORKSPACE_SIDEBAR_HANDLE_HIT_AREA } from "@/layout/shell";
 import {
   getWorkspaceFileTypeIcon,
   WORKSPACE_FILE_TYPE_OPTIONS
@@ -46,12 +47,11 @@ const ignoreNextSidebarHandleClick = ref(false);
 const sidebarResizeStartX = ref(0);
 const sidebarResizeStartWidth = ref(0);
 const WORKSPACE_COLLAPSED_WIDTH = 36;
-const WORKSPACE_HANDLE_HIT_AREA = 14;
 const shellWidth = computed(() => (
   uiStore.workspaceSidebarCollapsed ? WORKSPACE_COLLAPSED_WIDTH : uiStore.workspaceSidebarWidth
 ));
 const sidebarHandleStyle = computed(() => ({
-  right: `-${WORKSPACE_HANDLE_HIT_AREA}px`
+  right: `-${WORKSPACE_SIDEBAR_HANDLE_HIT_AREA}px`
 }));
 const sidebarHandleLabel = computed(() => (
   uiStore.workspaceSidebarCollapsed
@@ -631,7 +631,7 @@ onBeforeUnmount(() => {
       class="absolute inset-y-0 right-0"
       :active="resizingSidebar"
       :edge="'left'"
-      :hit-area-width="WORKSPACE_HANDLE_HIT_AREA"
+      :hit-area-width="WORKSPACE_SIDEBAR_HANDLE_HIT_AREA"
       :label="sidebarHandleLabel"
       :mode="uiStore.workspaceSidebarCollapsed ? 'toggle' : 'resize'"
       position-mode="absolute"

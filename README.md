@@ -63,6 +63,10 @@
     - 基于当前 `draw.io` 图做修改
     - 先在当前画布预览结果，再通过 `Apply` / `Cancel` 决定保留或恢复
     - 本地校验失败时会尝试一次自动修复
+  - Skills / Skill Packages：
+    - 内置 `drawio-core`、`drawio-sequence`、`drawio-flowchart` 等标准 skill packages
+    - 统一采用 `SKILL.md + skill.json` 结构
+    - 通过 capability plan 按需激活，不再依赖集中式 `skill-manifests.json`
 - 设置项支持：
   - 界面语言切换（中文 / English）
   - 主题切换
@@ -190,6 +194,15 @@
   - 基于当前 `draw.io` 图做修改
   - 先把结果预览应用到当前画布，再通过 `Apply` / `Cancel` 确认保留或回退
   - 首轮本地校验失败后自动尝试一次修复
+- Skill Packages：
+  - 采用 `SKILL.md + skill.json` 的标准 package 结构
+  - 内置 draw.io skill packages 会按 capability plan 按需加载
+  - sequence、flowchart、architecture、BPMN 等图种不再共用一份大 prompt
+- AI 文档：
+  - Skills 规范见 [`docs/SKILLS_SPEC.md`](docs/SKILLS_SPEC.md)
+  - Skills 使用说明见 [`docs/SKILLS_USAGE.md`](docs/SKILLS_USAGE.md)
+  - 路线与目标态见 [`docs/AI_CAPABILITY_GOAL.md`](docs/AI_CAPABILITY_GOAL.md)
+  - 开发者上手说明见 [`docs/AI_CAPABILITY_GUIDE.md`](docs/AI_CAPABILITY_GUIDE.md)
 
 说明：
 - `AI+` 当前只在 `Tauri` 运行时可用
@@ -349,6 +362,10 @@ It combines Mermaid live preview, `.mmd` and `.drawio` workspace management, emb
     - revise the current draw.io diagram
     - preview the result on the canvas before deciding with `Apply` or `Cancel`
     - attempt one automatic repair pass if local validation fails
+  - Skills / Skill Packages:
+    - built-in standard packages such as `drawio-core`, `drawio-sequence`, and `drawio-flowchart`
+    - normalized `SKILL.md + skill.json` package structure
+    - capability-plan-driven activation instead of one centralized `skill-manifests.json`
 - Settings support:
   - interface language switch (`中文` / `English`)
   - theme selection
@@ -476,6 +493,15 @@ Open `Settings` from the top-right corner to configure:
   - revising the current draw.io XML
   - applying the result to the current canvas as a preview before `Apply` / `Cancel`
   - automatically attempting one repair pass after a failed local validation
+- Skill Packages:
+  - standard `SKILL.md + skill.json` package structure
+  - built-in draw.io packages are activated on demand by capability plan
+  - sequence, flowchart, architecture, and BPMN guidance no longer share one monolithic prompt
+- AI docs:
+  - Skills specification: [`docs/SKILLS_SPEC.md`](docs/SKILLS_SPEC.md)
+  - Skills usage guide: [`docs/SKILLS_USAGE.md`](docs/SKILLS_USAGE.md)
+  - roadmap and goal state: [`docs/AI_CAPABILITY_GOAL.md`](docs/AI_CAPABILITY_GOAL.md)
+  - developer onboarding guide: [`docs/AI_CAPABILITY_GUIDE.md`](docs/AI_CAPABILITY_GUIDE.md)
 
 Notes:
 - `AI+` is currently available only in the `Tauri` runtime

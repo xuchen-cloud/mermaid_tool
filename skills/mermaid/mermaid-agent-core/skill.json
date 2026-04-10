@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "tool": "mermaid",
+  "kind": "notation",
+  "triggers": {
+    "keywords": [
+      "mermaid",
+      "flowchart",
+      "sequence diagram",
+      "class diagram",
+      "state diagram",
+      "er diagram",
+      "mindmap",
+      "architecture diagram"
+    ],
+    "intents": [
+      "diagram",
+      "visualize",
+      "document"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": 88
+  },
+  "libraries": [],
+  "guidance": {
+    "generate": [
+      "Choose the Mermaid declaration that best matches the request and return one complete Mermaid document only.",
+      "Use the closest example file as the structural template before inventing new syntax."
+    ],
+    "repair": [
+      "Repair invalid Mermaid by restoring a single valid top-level declaration and preserving unaffected nodes and edges.",
+      "If a requested feature is version-sensitive, degrade to simpler Mermaid syntax instead of guessing unsupported forms."
+    ]
+  },
+  "rules": [
+    "Do not return Markdown fences or explanation text.",
+    "Keep exactly one Mermaid declaration in the final output.",
+    "Prefer broadly supported Mermaid syntax unless the task explicitly requires newer features."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "If architecture-beta is risky for the target renderer, convert the same structure into a flowchart instead of failing."
+  ]
+}

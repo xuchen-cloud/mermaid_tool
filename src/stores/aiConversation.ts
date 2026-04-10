@@ -10,6 +10,7 @@ import {
   restoreAiVersion,
   setAiConversationActive
 } from "@/services/aiConversationService";
+import { buildAiConversationValidationReport } from "@/services/aiConversationDiagnostics";
 import {
   loadAiActiveConversationMap,
   saveAiActiveConversationMap
@@ -81,6 +82,18 @@ export const useAiConversationStore = defineStore("aiConversation", () => {
   const activeMessages = computed(() => activeConversation.value?.messages ?? []);
   const activeRuns = computed(() => activeConversation.value?.runs ?? []);
   const activeVersions = computed(() => activeConversation.value?.versions ?? []);
+  const activeValidationReport = computed(() => {
+    const detail = activeConversation.value;
+    if (!detail) {
+      return null;
+    }
+
+    return buildAiConversationValidationReport(
+      detail.conversation.id,
+      detail.conversation.tool,
+      detail.versions
+    );
+  });
   const supported = computed(() => Boolean(activeTool.value));
 
   function persistActiveConversationMap() {
@@ -312,6 +325,7 @@ export const useAiConversationStore = defineStore("aiConversation", () => {
     activeMessages,
     activeRuns,
     activeVersions,
+    activeValidationReport,
     loadingConversationId,
     ensureActiveFileConversations,
     createConversationForActiveFile,

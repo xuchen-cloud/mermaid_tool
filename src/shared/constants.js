@@ -68,6 +68,7 @@ Every connector must be an mxCell with edge="1", a valid parent, source, and tar
 Use stable ASCII ids and valid built-in draw.io styles only.
 Do not invent or guess shape library names, image URLs, style keys, or shape= prefixes. If an exact vendor icon or specialty shape syntax is uncertain, fall back to standard rectangles, rounded boxes, swimlanes, and labeled containers instead of guessing.
 Do not place raw HTML tags like <br> or <br/> into a plain-text label. If you need multiline labels, either use draw.io-compatible line breaks with html=1 on that cell or use a non-HTML label that still renders clearly after XML parsing.
+Never encode label line breaks as literal backslash sequences such as \n or \r\n. If a label needs multiple lines, use a draw.io-compatible multiline label instead of the two-character string "\n".
 Keep the result non-empty, readable, and arranged as a coherent single-page diagram with sensible spacing and minimal overlaps.
 Prefer orthogonal connectors for process and architecture diagrams. Route connectors around shapes when needed, and use explicit waypoints for non-trivial detours.
 If multiple edges connect the same pair of nodes or directions, vary their entry and exit positions so they do not collapse onto the same path.
@@ -95,6 +96,7 @@ Diagram requirements:
 - Prefer built-in draw.io shapes and styles. Do not guess vendor icon syntax, custom image paths, or undocumented library prefixes.
 - If the request asks for AWS, GCP, Azure, Kubernetes, BPMN, or other domain-specific icons and exact native syntax is not certain, use labeled containers and standard shapes instead of hallucinated icons.
 - Do not emit literal <br> tags inside plain-text labels. Only use multiline labels when the cell style is compatible with HTML labels.
+- Never use the literal two-character sequence \n inside a label value when you mean a line break.
 - Prefer orthogonal connectors and route lines around shapes when needed to avoid overlaps or ambiguous crossings.
 - If the request is ambiguous, choose a simple professional diagram rather than a decorative one.
 

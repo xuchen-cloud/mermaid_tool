@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "er diagram",
+      "entity relationship",
+      "database schema",
+      "table relationship",
+      "实体关系图",
+      "数据库表关系"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Keep entity names, keys, and relationship labels explicit from the start.",
+      "Use the upstream ER guidance and official XML/style references when structuring tables or relationship lines."
+    ],
+    "repair": [
+      "Repair missing key markers, relationship labels, and cardinality before changing cosmetics.",
+      "If table-like detail is needed, keep the result readable and avoid drifting into UML class notation."
+    ]
+  },
+  "rules": [
+    "Keep entity labels and keys visible.",
+    "Use `flowchart` as the safe base library for this package.",
+    "Do not silently convert ER structure into unrelated notation."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create a database ER diagram with entities, primary keys, and relationship labels."
+  ]
+}

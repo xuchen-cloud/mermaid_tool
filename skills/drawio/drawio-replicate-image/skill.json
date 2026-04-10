@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "layout",
+  "triggers": {
+    "keywords": [
+      "replicate image",
+      "recreate from image",
+      "redraw screenshot",
+      "screenshot",
+      "screenshot to drawio",
+      "redraw from sketch",
+      "sketch",
+      "临摹",
+      "重画",
+      "看图重绘"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Use the upstream replicate workflow: extract the diagram structure and palette before rebuilding it as editable draw.io content.",
+      "Preserve the source palette by default unless the user asks for recoloring."
+    ],
+    "repair": [
+      "Repair ambiguous replication output by restoring structure first and only then refining style.",
+      "Use standard shapes when screenshot detail is too uncertain to justify exact icon guesses."
+    ]
+  },
+  "rules": [
+    "Treat source images as reference only; rebuild editable structure instead of embedding a screenshot.",
+    "Keep palette decisions explicit.",
+    "Use `flowchart` as the safe base library for this package."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Recreate a screenshot or whiteboard sketch as an editable draw.io diagram while preserving the original palette."
+  ]
+}

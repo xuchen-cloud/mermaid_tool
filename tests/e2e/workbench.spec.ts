@@ -40,7 +40,16 @@ test.beforeEach(async ({ page }) => {
       [`${rootPath}/architecture.drawio`, {
         kind: "file",
         fileType: "drawio",
-        text: "<mxfile/>",
+        text: `<mxfile host="app.diagrams.net" modified="2026-04-01T00:00:00.000Z" agent="FlowDesk" version="29.6.7" type="device" compressed="false">
+  <diagram id="page-1" name="Page-1">
+    <mxGraphModel dx="1366" dy="768" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" background="none" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>`,
         createdAt: 1,
         updatedAt: 1
       }],
@@ -74,6 +83,16 @@ test.beforeEach(async ({ page }) => {
 
     const basename = (path: string) => path.split("/").pop() || path;
     const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || rootPath;
+    const buildConversationSummary = (filePath: string, tool: "mermaid" | "drawio" | "mindmap") => ({
+      id: `${tool}:${filePath}`,
+      title: `Shared ${tool} conversation`,
+      tool,
+      filePath,
+      active: true,
+      archivedAt: null,
+      createdAt: "2026-04-06T00:00:00.000Z",
+      updatedAt: "2026-04-06T00:00:00.000Z"
+    });
 
     const extensionFor = (fileType?: "mermaid" | "drawio" | "mindmap") => {
       if (fileType === "drawio") return ".drawio";
@@ -228,6 +247,74 @@ test.beforeEach(async ({ page }) => {
           mindmapUserPromptTemplate: String(options.mindmapUserPromptTemplate ?? ""),
           tokenConfigured: true,
           runtimeSupported: true
+        };
+      },
+      async listAiConversations({ filePath, tool }: { filePath: string; tool: "mermaid" | "drawio" | "mindmap" }) {
+        return [buildConversationSummary(filePath, tool)];
+      },
+      async createAiConversation({ filePath, tool, title }: { filePath: string; tool: "mermaid" | "drawio" | "mindmap"; title: string }) {
+        return {
+          ...buildConversationSummary(filePath, tool),
+          title
+        };
+      },
+      async setAiConversationActive() {
+        return true;
+      },
+      async getAiConversation({ conversationId }: { conversationId: string }) {
+        const [tool = "drawio", ...filePathParts] = conversationId.split(":");
+        const filePath = filePathParts.join(":");
+        const conversation = buildConversationSummary(
+          filePath || `${rootPath}/architecture.drawio`,
+          tool === "mindmap" || tool === "mermaid" ? tool : "drawio"
+        );
+
+        return {
+          conversation,
+          messages: [],
+          runs: [],
+          versions: []
+        };
+      },
+      async listAiShapeLibraryPacks() {
+        return [];
+      },
+      async getAiShapeLibraryDetail() {
+        return null;
+      },
+      async listSkillPackages() {
+        return [];
+      },
+      async getWorkspaceCapabilityTrustStatus({ workspaceRoot }: { workspaceRoot: string }) {
+        return {
+          workspaceRoot,
+          trusted: true,
+          trustRequired: false,
+          flowdeskDiscovered: false,
+          hasWorkspaceRules: false,
+          projectSkillCount: 0
+        };
+      },
+      async setWorkspaceCapabilityTrustStatus({ workspaceRoot, trusted }: { workspaceRoot: string; trusted: boolean }) {
+        return {
+          workspaceRoot,
+          trusted,
+          trustRequired: false,
+          flowdeskDiscovered: false,
+          hasWorkspaceRules: false,
+          projectSkillCount: 0
+        };
+      },
+      async resolveCapabilityPlan() {
+        return {
+          capabilityPlanId: "mock-plan",
+          capabilitySnapshotHash: "mock-hash",
+          projectSkillPackages: [],
+          projectSkillPackageIds: [],
+          selectedShapeLibraryPackIds: [],
+          suggestedBuiltinSkillIds: [],
+          slashSkillSuggestions: [],
+          notes: []
         };
       },
       async generateAiMermaidStream() {
@@ -795,6 +882,96 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
   });
   await expect(shapesPanelToggle).toBeVisible();
   await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+});
+
+test("keeps draw.io side panels clear of the surrounding shell handles", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("mermaid-tool.ai-dock-open", "true");
+  });
+  await page.setViewportSize({ width: 1680, height: 900 });
+
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  await page
+    .locator("[data-workspace-row='true']")
+    .filter({ hasText: "architecture.drawio" })
+    .first()
+    .click();
+
+  const drawioFrame = page.frameLocator("iframe.drawio-frame");
+  const shapesPanel = drawioFrame.locator('.mxWindow[data-mermaid-panel="shapes"][data-mermaid-panel-dock="left"]');
+  const formatPanel = drawioFrame.locator('.mxWindow[data-mermaid-panel="format"][data-mermaid-panel-dock="right"]');
+  const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+  const formatRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="format"]');
+  const workspaceHandle = page.getByTestId("workspace-sidebar-handle");
+  const dockHandle = page.getByRole("button", { name: "Resize AI dock" });
+  const outerShapesButton = page.getByRole("button", { name: "Toggle draw.io shapes panel" });
+  const outerFormatButton = page.getByRole("button", { name: "Toggle draw.io format panel" });
+
+  await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
+
+  if (await shapesPanel.count() === 0) {
+    await outerShapesButton.click();
+  }
+
+  if (await formatPanel.count() === 0) {
+    await outerFormatButton.click();
+  }
+
+  await expect
+    .poll(async () => ({
+      panelCount: await drawioFrame.locator(".mxWindow[data-mermaid-panel]").count(),
+      railCount: await drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"]').count()
+    }))
+    .toEqual({
+      panelCount: 2,
+      railCount: 2
+    });
+  await expect(shapesPanel).toBeVisible();
+  await expect(formatPanel).toBeVisible();
+  await expect(shapesRail).toBeVisible();
+  await expect(formatRail).toBeVisible();
+  await expect(workspaceHandle).toBeVisible();
+  await expect(dockHandle).toBeVisible();
+
+  const [
+    shapesPanelBox,
+    formatPanelBox,
+    shapesRailBox,
+    formatRailBox,
+    workspaceHandleBox,
+    dockHandleBox
+  ] = await Promise.all([
+    shapesPanel.boundingBox(),
+    formatPanel.boundingBox(),
+    shapesRail.boundingBox(),
+    formatRail.boundingBox(),
+    workspaceHandle.boundingBox(),
+    dockHandle.boundingBox()
+  ]);
+
+  expect(shapesPanelBox).not.toBeNull();
+  expect(formatPanelBox).not.toBeNull();
+  expect(shapesRailBox).not.toBeNull();
+  expect(formatRailBox).not.toBeNull();
+  expect(workspaceHandleBox).not.toBeNull();
+  expect(dockHandleBox).not.toBeNull();
+
+  expect((shapesPanelBox?.x ?? 0)).toBeGreaterThanOrEqual(
+    (workspaceHandleBox?.x ?? 0) + (workspaceHandleBox?.width ?? 0) - 1
+  );
+  expect((shapesRailBox?.x ?? 0)).toBeGreaterThanOrEqual(
+    (workspaceHandleBox?.x ?? 0) + (workspaceHandleBox?.width ?? 0) - 1
+  );
+  expect((formatPanelBox?.x ?? 0) + (formatPanelBox?.width ?? 0)).toBeLessThanOrEqual(
+    (dockHandleBox?.x ?? 0) + 1
+  );
+  expect((formatRailBox?.x ?? 0) + (formatRailBox?.width ?? 0)).toBeLessThanOrEqual(
+    (dockHandleBox?.x ?? 0) + 1
+  );
 });
 
 test("keeps draw.io language aligned with the outer language while ignoring inner-only changes", async ({ page }) => {

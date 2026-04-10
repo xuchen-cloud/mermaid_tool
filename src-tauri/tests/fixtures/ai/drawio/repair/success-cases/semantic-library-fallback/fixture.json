@@ -1,0 +1,17 @@
+{
+  "selectedLibraryIds": [],
+  "expected": {
+    "valid": false,
+    "failureStage": "semantic",
+    "hasCanonicalXml": true,
+    "issueReasons": ["library-not-selected"],
+    "repairMessageKeywords": ["semantic validation", "library-not-selected", "no vendor library was selected"]
+  },
+  "repairedExpected": {
+    "valid": true,
+    "failureStage": null,
+    "hasCanonicalXml": true,
+    "issueReasons": [],
+    "repairMessageKeywords": []
+  }
+}

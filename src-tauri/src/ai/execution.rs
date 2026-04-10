@@ -7,125 +7,181 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
-use super::builtins::builtin_shape_library_packs;
 use super::capability::{
-    AiExecutionPlanReasonItem, AiExecutionPlanSnapshot, AiExecutionSelectionMode,
-    AiExecutionStage, AiSkillDescriptor, AiSkillKind, AiTool, ResolveAiExecutionPlanOptions,
-    ResolveAiExecutionPlanResult, ShapeLibraryPack,
+    AiAction, AiExecutionSelectionMode, AiExecutionStage, AiTool, CapabilityPlanReasonItem,
+    CapabilityPlanSnapshot, ResolveCapabilityPlanOptions, ResolveCapabilityPlanResult,
+    ShapeLibraryPack, SkillPackageDescriptor, SkillPackageKind,
 };
-use super::shape_library::hydrate_shape_library_pack;
-use super::skills::list_skill_descriptors;
+use super::shape_library::hydrated_builtin_shape_library_packs;
+use super::skills::{activate_skill_packages, list_skill_packages};
 
 #[derive(Default)]
-pub(crate) struct AiExecutionPlanState {
+pub(crate) struct CapabilityPlanState {
     next_id: AtomicU64,
-    entries: Mutex<HashMap<String, AiExecutionPlanSnapshot>>,
+    entries: Mutex<HashMap<String, CapabilityPlanSnapshot>>,
 }
 
-pub fn resolve_execution_plan(
+pub fn resolve_capability_plan(
     app: &AppHandle,
-    state: &AiExecutionPlanState,
-    options: ResolveAiExecutionPlanOptions,
-) -> Result<ResolveAiExecutionPlanResult, String> {
-    let skills = list_skill_descriptors(app, Some(&options.tool))?
+    state: &CapabilityPlanState,
+    options: ResolveCapabilityPlanOptions,
+) -> Result<ResolveCapabilityPlanResult, String> {
+    let discovered_packages = list_skill_packages(
+        app,
+        Some(&options.tool),
+        options.workspace_root.as_deref(),
+    )?
         .into_iter()
-        .filter(|descriptor| descriptor.manifest.enabled)
+        .filter(|descriptor| descriptor.enabled && descriptor.shadowed_by.is_none())
+        .filter(|descriptor| descriptor.load_error.is_none())
+        .filter(|descriptor| match descriptor.source {
+            super::capability::SkillPackageSource::Project => descriptor.trusted && !descriptor.trust_required,
+            super::capability::SkillPackageSource::Local | super::capability::SkillPackageSource::Builtin => true,
+        })
         .collect::<Vec<_>>();
-    let libraries = builtin_shape_library_packs()?
-        .iter()
-        .filter(|pack| pack.tool == options.tool)
-        .cloned()
-        .collect::<Vec<_>>();
+    let libraries = hydrated_builtin_shape_library_packs(Some(&options.tool))?;
 
     let prompt = options.prompt.trim().to_string();
     let input_source_kinds = infer_input_source_kinds(options.input_source_ids.as_deref());
+    let action = resolve_execution_action(
+        options.action.clone(),
+        options.execution_stage.clone(),
+        options.mode.as_str(),
+    );
     let stage = options
         .execution_stage
+        .or_else(|| {
+            if action == AiAction::Repair {
+                Some(AiExecutionStage::Repair)
+            } else {
+                None
+            }
+        })
         .unwrap_or(AiExecutionStage::Generate);
-    let manual_skill_ids = normalize_ids(options.manual_skill_ids.as_deref());
-    let (selection_mode, selected_primary_skills, selected_auxiliary_skills, reason) =
-        select_skills_for_prompt(
-            &skills,
-            &prompt,
-            &options.mode,
-            &input_source_kinds,
-            &manual_skill_ids,
-        );
-    let mut selected_skills = selected_primary_skills.clone();
-    selected_skills.extend(selected_auxiliary_skills.clone());
+    let legacy_mode = legacy_mode_for_action(&action, options.mode.as_str());
+    let manual_package_ids = normalize_ids(options.manual_package_ids.as_deref());
+    let (
+        selection_mode,
+        selected_primary_candidates,
+        selected_auxiliary_candidates,
+        reason,
+    ) = select_packages_for_prompt(
+        &discovered_packages,
+        &prompt,
+        legacy_mode.as_str(),
+        &input_source_kinds,
+        &manual_package_ids,
+    );
+
+    let selected_primary_package_ids = selected_primary_candidates
+        .iter()
+        .map(|package| package.id.clone())
+        .collect::<Vec<_>>();
+    let selected_auxiliary_package_ids = selected_auxiliary_candidates
+        .iter()
+        .map(|package| package.id.clone())
+        .collect::<Vec<_>>();
+    let mut selected_package_ids = selected_primary_package_ids.clone();
+    selected_package_ids.extend(selected_auxiliary_package_ids.clone());
+
+    if !manual_package_ids.is_empty() {
+        let invalid_manual_selection = list_skill_packages(
+            app,
+            Some(&options.tool),
+            options.workspace_root.as_deref(),
+        )?
+        .into_iter()
+        .find(|descriptor| {
+            manual_package_ids.iter().any(|requested| requested == &descriptor.id)
+                && (descriptor.load_error.is_some() || descriptor.trust_required)
+        });
+        if let Some(invalid) = invalid_manual_selection {
+            return Err(invalid.load_error.unwrap_or_else(|| {
+                format!(
+                    "Trust the current workspace before using project skill \"{}\".",
+                    invalid.id
+                )
+            }));
+        }
+    }
+
+    let activated_packages = activate_skill_packages(
+        app,
+        &options.tool,
+        &selected_package_ids,
+        options.workspace_root.as_deref(),
+    )?
+        .into_iter()
+        .filter(|descriptor| descriptor.enabled)
+        .collect::<Vec<_>>();
+    let selected_primary_packages =
+        order_packages_by_id(&activated_packages, &selected_primary_package_ids);
+    let selected_auxiliary_packages =
+        order_packages_by_id(&activated_packages, &selected_auxiliary_package_ids);
+    let selected_packages = order_packages_by_id(&activated_packages, &selected_package_ids);
 
     let selected_library_ids =
-        resolve_library_ids(&options.tool, &prompt, &selected_skills, &libraries);
+        resolve_library_ids(&options.tool, &prompt, &selected_packages, &libraries);
     let selected_libraries = libraries
         .iter()
         .filter(|library| selected_library_ids.iter().any(|id| id == &library.id))
-        .map(hydrate_shape_library_pack)
-        .collect::<Result<Vec<_>, _>>()?;
-    let selected_skill_ids = selected_skills
-        .iter()
-        .map(|skill| skill.manifest.id.clone())
-        .collect::<Vec<_>>();
-    let selected_primary_skill_ids = selected_primary_skills
-        .iter()
-        .map(|skill| skill.manifest.id.clone())
-        .collect::<Vec<_>>();
-    let selected_auxiliary_skill_ids = selected_auxiliary_skills
-        .iter()
-        .map(|skill| skill.manifest.id.clone())
+        .cloned()
         .collect::<Vec<_>>();
 
-    let snapshot = build_execution_plan_snapshot(
+    let snapshot = build_capability_plan_snapshot(
         state,
         &options.tool,
+        &action,
         stage,
         selection_mode,
-        &selected_skill_ids,
-        &selected_primary_skill_ids,
-        &selected_auxiliary_skill_ids,
+        &selected_package_ids,
+        &selected_primary_package_ids,
+        &selected_auxiliary_package_ids,
         &selected_library_ids,
         &reason,
     )?;
 
-    Ok(ResolveAiExecutionPlanResult {
+    Ok(ResolveCapabilityPlanResult {
         snapshot,
-        selected_primary_skills,
-        selected_auxiliary_skills,
-        selected_skills,
+        selected_primary_packages,
+        selected_auxiliary_packages,
+        selected_packages,
         selected_libraries,
     })
 }
 
-pub fn find_execution_plan(
-    state: &AiExecutionPlanState,
-    execution_plan_id: &str,
+pub fn find_capability_plan(
+    state: &CapabilityPlanState,
+    capability_plan_id: &str,
     snapshot_hash: &str,
-) -> Result<Option<AiExecutionPlanSnapshot>, String> {
+) -> Result<Option<CapabilityPlanSnapshot>, String> {
     let entries = state
         .entries
         .lock()
-        .map_err(|_| "AI execution plan cache lock failed.".to_string())?;
-    let Some(snapshot) = entries.get(execution_plan_id) else {
+        .map_err(|_| "Capability plan cache lock failed.".to_string())?;
+    let Some(snapshot) = entries.get(capability_plan_id) else {
         return Ok(None);
     };
     if snapshot.snapshot_hash != snapshot_hash {
-        return Err("AI execution plan snapshot hash is stale.".into());
+        return Err("Capability plan snapshot hash is stale.".into());
     }
     Ok(Some(snapshot.clone()))
 }
 
-fn build_execution_plan_snapshot(
-    state: &AiExecutionPlanState,
+fn build_capability_plan_snapshot(
+    state: &CapabilityPlanState,
     tool: &AiTool,
+    action: &AiAction,
     stage: AiExecutionStage,
     selection_mode: AiExecutionSelectionMode,
-    selected_skill_ids: &[String],
-    selected_primary_skill_ids: &[String],
-    selected_auxiliary_skill_ids: &[String],
+    selected_package_ids: &[String],
+    selected_primary_package_ids: &[String],
+    selected_auxiliary_package_ids: &[String],
     selected_library_ids: &[String],
-    reason: &[AiExecutionPlanReasonItem],
-) -> Result<AiExecutionPlanSnapshot, String> {
-    let execution_plan_id = format!(
-        "ai-plan-{}",
+    reason: &[CapabilityPlanReasonItem],
+) -> Result<CapabilityPlanSnapshot, String> {
+    let capability_plan_id = format!(
+        "capability-plan-{}",
         state.next_id.fetch_add(1, Ordering::Relaxed) + 1
     );
     let created_at = SystemTime::now()
@@ -135,25 +191,27 @@ fn build_execution_plan_snapshot(
 
     let snapshot_hash = build_snapshot_hash(
         tool,
+        action,
         &stage,
         &selection_mode,
-        selected_skill_ids,
-        selected_primary_skill_ids,
-        selected_auxiliary_skill_ids,
+        selected_package_ids,
+        selected_primary_package_ids,
+        selected_auxiliary_package_ids,
         selected_library_ids,
         reason,
         created_at,
     );
 
-    let snapshot = AiExecutionPlanSnapshot {
-        execution_plan_id: execution_plan_id.clone(),
+    let snapshot = CapabilityPlanSnapshot {
+        capability_plan_id: capability_plan_id.clone(),
         snapshot_hash,
         tool: tool.clone(),
+        action: action.clone(),
         stage,
         selection_mode,
-        selected_skill_ids: selected_skill_ids.to_vec(),
-        selected_primary_skill_ids: selected_primary_skill_ids.to_vec(),
-        selected_auxiliary_skill_ids: selected_auxiliary_skill_ids.to_vec(),
+        selected_package_ids: selected_package_ids.to_vec(),
+        selected_primary_package_ids: selected_primary_package_ids.to_vec(),
+        selected_auxiliary_package_ids: selected_auxiliary_package_ids.to_vec(),
         selected_library_ids: selected_library_ids.to_vec(),
         reason: reason.to_vec(),
         compiled_protocol_profile: if *tool == AiTool::Drawio {
@@ -161,50 +219,53 @@ fn build_execution_plan_snapshot(
         } else {
             format!("{}-compat-v1", tool.as_str())
         },
-        compiled_prompt_profile_version: "capability-platform-v2".into(),
+        compiled_prompt_profile_version: "skill-package-registry-v1".into(),
         created_at,
     };
 
     let mut entries = state
         .entries
         .lock()
-        .map_err(|_| "AI execution plan cache lock failed.".to_string())?;
-    entries.insert(execution_plan_id, snapshot.clone());
+        .map_err(|_| "Capability plan cache lock failed.".to_string())?;
+    entries.insert(capability_plan_id, snapshot.clone());
     Ok(snapshot)
 }
 
 fn build_snapshot_hash(
     tool: &AiTool,
+    action: &AiAction,
     stage: &AiExecutionStage,
     selection_mode: &AiExecutionSelectionMode,
-    selected_skill_ids: &[String],
-    selected_primary_skill_ids: &[String],
-    selected_auxiliary_skill_ids: &[String],
+    selected_package_ids: &[String],
+    selected_primary_package_ids: &[String],
+    selected_auxiliary_package_ids: &[String],
     selected_library_ids: &[String],
-    reason: &[AiExecutionPlanReasonItem],
+    reason: &[CapabilityPlanReasonItem],
     created_at: i64,
 ) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct SnapshotHashPayload<'a> {
         tool: &'a AiTool,
+        action: &'a AiAction,
         stage: &'a AiExecutionStage,
         selection_mode: &'a AiExecutionSelectionMode,
-        selected_skill_ids: &'a [String],
-        selected_primary_skill_ids: &'a [String],
-        selected_auxiliary_skill_ids: &'a [String],
+        selected_package_ids: &'a [String],
+        selected_primary_package_ids: &'a [String],
+        selected_auxiliary_package_ids: &'a [String],
         selected_library_ids: &'a [String],
-        reason: &'a [AiExecutionPlanReasonItem],
+        reason: &'a [CapabilityPlanReasonItem],
         created_at: i64,
     }
 
     let payload = SnapshotHashPayload {
         tool,
+        action,
         stage,
         selection_mode,
-        selected_skill_ids,
-        selected_primary_skill_ids,
-        selected_auxiliary_skill_ids,
+        selected_package_ids,
+        selected_primary_package_ids,
+        selected_auxiliary_package_ids,
         selected_library_ids,
         reason,
         created_at,
@@ -213,62 +274,98 @@ fn build_snapshot_hash(
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn is_auxiliary_skill(skill: &AiSkillDescriptor) -> bool {
+fn resolve_execution_action(
+    explicit_action: Option<AiAction>,
+    explicit_stage: Option<AiExecutionStage>,
+    legacy_mode: &str,
+) -> AiAction {
+    if matches!(explicit_stage, Some(AiExecutionStage::Repair))
+        || matches!(explicit_action, Some(AiAction::Repair))
+    {
+        return AiAction::Repair;
+    }
+
+    if let Some(action) = explicit_action {
+        return action;
+    }
+
+    if legacy_mode.eq_ignore_ascii_case("modify") {
+        AiAction::Update
+    } else {
+        AiAction::Create
+    }
+}
+
+fn legacy_mode_for_action(action: &AiAction, legacy_mode: &str) -> String {
+    match action {
+        AiAction::Create => "new".to_string(),
+        AiAction::Update | AiAction::Repair => "modify".to_string(),
+        AiAction::Assist => {
+            if legacy_mode.eq_ignore_ascii_case("new") {
+                "new".to_string()
+            } else {
+                "modify".to_string()
+            }
+        }
+    }
+}
+
+fn is_auxiliary_package(package: &SkillPackageDescriptor) -> bool {
     matches!(
-        skill.manifest.kind,
-        Some(AiSkillKind::Layout) | Some(AiSkillKind::Notation)
+        package.config.kind,
+        Some(SkillPackageKind::Layout) | Some(SkillPackageKind::Notation)
     )
 }
 
-fn select_skills_for_prompt(
-    skills: &[AiSkillDescriptor],
+fn select_packages_for_prompt(
+    packages: &[SkillPackageDescriptor],
     prompt: &str,
     mode: &str,
     input_source_kinds: &HashSet<String>,
-    manual_skill_ids: &[String],
+    manual_package_ids: &[String],
 ) -> (
     AiExecutionSelectionMode,
-    Vec<AiSkillDescriptor>,
-    Vec<AiSkillDescriptor>,
-    Vec<AiExecutionPlanReasonItem>,
+    Vec<SkillPackageDescriptor>,
+    Vec<SkillPackageDescriptor>,
+    Vec<CapabilityPlanReasonItem>,
 ) {
-    if !manual_skill_ids.is_empty() {
-        let selected = manual_skill_ids
+    if !manual_package_ids.is_empty() {
+        let selected = manual_package_ids
             .iter()
-            .filter_map(|skill_id| {
-                skills
+            .filter_map(|package_id| {
+                packages
                     .iter()
-                    .find(|skill| skill.manifest.id == *skill_id)
+                    .find(|package| package.id == *package_id)
                     .cloned()
             })
             .collect::<Vec<_>>();
-        let selected_primary_skills = selected.iter().take(1).cloned().collect::<Vec<_>>();
-        let selected_auxiliary_skills = selected
+        let selected_primary_packages = selected.iter().take(1).cloned().collect::<Vec<_>>();
+        let selected_auxiliary_packages = selected
             .iter()
             .skip(1)
-            .filter(|skill| is_auxiliary_skill(skill))
+            .filter(|package| is_auxiliary_package(package))
             .take(2)
             .cloned()
             .collect::<Vec<_>>();
-        let reason = if selected_primary_skills.is_empty() {
-            vec![AiExecutionPlanReasonItem {
+        let reason = if selected_primary_packages.is_empty() {
+            vec![CapabilityPlanReasonItem {
                 kind: "manual-miss".into(),
-                value: "Manual skill selection did not match an enabled skill.".into(),
+                value: "Manual package selection did not match an enabled skill package.".into(),
                 score: None,
             }]
         } else {
-            let mut entries = selected_primary_skills
+            let mut entries = selected_primary_packages
                 .iter()
-                .map(|skill| AiExecutionPlanReasonItem {
+                .map(|package| CapabilityPlanReasonItem {
                     kind: "manual-primary".into(),
-                    value: skill.manifest.title.clone(),
+                    value: package.name.clone(),
                     score: None,
                 })
                 .collect::<Vec<_>>();
-            entries.extend(selected_auxiliary_skills.iter().map(|skill| {
-                AiExecutionPlanReasonItem {
+            entries.extend(selected_auxiliary_packages.iter().map(|package| {
+                CapabilityPlanReasonItem {
                     kind: "manual-auxiliary".into(),
-                    value: skill.manifest.title.clone(),
+                    value: package.name.clone(),
                     score: None,
                 }
             }));
@@ -276,84 +373,73 @@ fn select_skills_for_prompt(
         };
         return (
             AiExecutionSelectionMode::Manual,
-            selected_primary_skills,
-            selected_auxiliary_skills,
+            selected_primary_packages,
+            selected_auxiliary_packages,
             reason,
         );
     }
 
     let prompt_lc = prompt.to_ascii_lowercase();
     let intent_tags = infer_intents(&prompt_lc);
-    let mut scored = skills
+    let mut scored = packages
         .iter()
-        .map(|skill| {
-            let score = skill.manifest.match_.priority
-                + score_skill(skill, &prompt_lc, &intent_tags, mode, input_source_kinds);
-            (skill.clone(), score)
+        .map(|package| {
+            let score = package.config.triggers.priority
+                + score_package(package, &prompt_lc, &intent_tags, mode, input_source_kinds);
+            (package.clone(), score)
         })
         .filter(|(_, score)| *score > 0)
         .collect::<Vec<_>>();
-    scored.sort_by(|left, right| {
-        right
-            .1
-            .cmp(&left.1)
-            .then(left.0.manifest.id.cmp(&right.0.manifest.id))
-    });
+    scored.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.id.cmp(&right.0.id)));
 
     if scored.is_empty() {
         return (
             AiExecutionSelectionMode::None,
             Vec::new(),
             Vec::new(),
-            vec![AiExecutionPlanReasonItem {
+            vec![CapabilityPlanReasonItem {
                 kind: "none".into(),
-                value: "No skill matched the current tool and prompt.".into(),
+                value: "No skill package matched the current tool and prompt.".into(),
                 score: None,
             }],
         );
     }
 
-    let selected_primary_skills = scored
+    let selected_primary_packages = scored
         .iter()
-        .find(|(skill, _)| skill.manifest.kind == Some(AiSkillKind::Domain))
+        .find(|(package, _)| package.config.kind == Some(SkillPackageKind::Domain))
         .cloned()
         .or_else(|| scored.first().cloned())
-        .map(|(skill, _)| vec![skill])
+        .map(|(package, _)| vec![package])
         .unwrap_or_default();
-    let selected_primary_ids = selected_primary_skills
+    let selected_primary_ids = selected_primary_packages
         .iter()
-        .map(|skill| skill.manifest.id.as_str())
+        .map(|package| package.id.as_str())
         .collect::<HashSet<_>>();
-    let selected_auxiliary_skills = scored
+    let selected_auxiliary_packages = scored
         .iter()
-        .filter(|(skill, _)| {
-            !selected_primary_ids.contains(skill.manifest.id.as_str()) && is_auxiliary_skill(skill)
+        .filter(|(package, _)| {
+            !selected_primary_ids.contains(package.id.as_str()) && is_auxiliary_package(package)
         })
         .take(2)
-        .map(|(skill, _)| skill.clone())
+        .map(|(package, _)| package.clone())
         .collect::<Vec<_>>();
 
     let mut reason = Vec::new();
-    if let Some(primary) = selected_primary_skills.first() {
-        if let Some((_, score)) = scored
-            .iter()
-            .find(|(skill, _)| skill.manifest.id == primary.manifest.id)
-        {
-            reason.push(AiExecutionPlanReasonItem {
+    if let Some(primary) = selected_primary_packages.first() {
+        if let Some((_, score)) = scored.iter().find(|(package, _)| package.id == primary.id) {
+            reason.push(CapabilityPlanReasonItem {
                 kind: "auto-primary".into(),
-                value: primary.manifest.title.clone(),
+                value: primary.name.clone(),
                 score: Some(*score),
             });
         }
     }
-    for auxiliary in &selected_auxiliary_skills {
-        if let Some((_, score)) = scored
-            .iter()
-            .find(|(skill, _)| skill.manifest.id == auxiliary.manifest.id)
-        {
-            reason.push(AiExecutionPlanReasonItem {
+    for auxiliary in &selected_auxiliary_packages {
+        if let Some((_, score)) = scored.iter().find(|(package, _)| package.id == auxiliary.id) {
+            reason.push(CapabilityPlanReasonItem {
                 kind: "auto-auxiliary".into(),
-                value: auxiliary.manifest.title.clone(),
+                value: auxiliary.name.clone(),
                 score: Some(*score),
             });
         }
@@ -361,10 +447,25 @@ fn select_skills_for_prompt(
 
     (
         AiExecutionSelectionMode::Auto,
-        selected_primary_skills,
-        selected_auxiliary_skills,
+        selected_primary_packages,
+        selected_auxiliary_packages,
         reason,
     )
+}
+
+fn order_packages_by_id(
+    packages: &[SkillPackageDescriptor],
+    package_ids: &[String],
+) -> Vec<SkillPackageDescriptor> {
+    let mut by_id = packages
+        .iter()
+        .cloned()
+        .map(|package| (package.id.clone(), package))
+        .collect::<HashMap<_, _>>();
+    package_ids
+        .iter()
+        .filter_map(|package_id| by_id.remove(package_id))
+        .collect::<Vec<_>>()
 }
 
 fn normalize_ids(value: Option<&[String]>) -> Vec<String> {
@@ -378,8 +479,8 @@ fn normalize_ids(value: Option<&[String]>) -> Vec<String> {
         .collect::<Vec<_>>()
 }
 
-fn score_skill(
-    skill: &AiSkillDescriptor,
+fn score_package(
+    package: &SkillPackageDescriptor,
     prompt_lc: &str,
     intent_tags: &[&str],
     mode: &str,
@@ -387,13 +488,13 @@ fn score_skill(
 ) -> i32 {
     let mut score = 0;
 
-    for keyword in &skill.manifest.match_.keywords {
+    for keyword in &package.config.triggers.keywords {
         if prompt_lc.contains(&keyword.to_ascii_lowercase()) {
             score += 12;
         }
     }
 
-    for intent in &skill.manifest.match_.intents {
+    for intent in &package.config.triggers.intents {
         if intent_tags
             .iter()
             .any(|tag| intent.eq_ignore_ascii_case(tag))
@@ -402,9 +503,9 @@ fn score_skill(
         }
     }
 
-    if skill
-        .manifest
-        .match_
+    if package
+        .config
+        .triggers
         .mode
         .iter()
         .any(|entry| entry.eq_ignore_ascii_case(mode))
@@ -412,10 +513,10 @@ fn score_skill(
         score += 4;
     }
 
-    if !skill.manifest.match_.input_sources.is_empty()
-        && skill
-            .manifest
-            .match_
+    if !package.config.triggers.input_sources.is_empty()
+        && package
+            .config
+            .triggers
             .input_sources
             .iter()
             .any(|entry| input_source_kinds.contains(&entry.to_ascii_lowercase()))
@@ -491,12 +592,12 @@ fn infer_input_source_kinds(input_source_ids: Option<&[String]>) -> HashSet<Stri
 fn resolve_library_ids(
     tool: &AiTool,
     prompt: &str,
-    selected_skills: &[AiSkillDescriptor],
+    selected_packages: &[SkillPackageDescriptor],
     libraries: &[ShapeLibraryPack],
 ) -> Vec<String> {
-    let mut selected = selected_skills
+    let mut selected = selected_packages
         .iter()
-        .flat_map(|skill| skill.manifest.library_refs.clone())
+        .flat_map(|package| package.config.libraries.clone())
         .collect::<Vec<_>>();
 
     if *tool != AiTool::Drawio {
@@ -524,48 +625,72 @@ fn resolve_library_ids(
 
 #[cfg(test)]
 mod tests {
-    use super::{infer_intents, select_skills_for_prompt};
+    use super::{
+        build_capability_plan_snapshot, infer_intents, resolve_execution_action,
+        select_packages_for_prompt, CapabilityPlanState,
+    };
     use crate::ai::capability::{
-        AiExecutionSelectionMode, AiSkillDescriptor, AiSkillKind, AiSkillSource, AiTool,
-        SkillManifest, SkillMatchRule, SkillOutputPolicy, SkillPromptFragments,
+        AiAction, AiExecutionSelectionMode, AiExecutionStage, AiTool, SkillGuidance,
+        SkillPackageCompatibility, SkillPackageConfig, SkillPackageDescriptor, SkillPackageKind,
+        SkillPackageOutput,
+        SkillPackageSource, SkillTriggerRule,
     };
     use std::collections::HashSet;
 
     fn create_skill_descriptor(
         id: &str,
         title: &str,
-        kind: Option<AiSkillKind>,
+        kind: Option<SkillPackageKind>,
         keywords: &[&str],
         priority: i32,
-    ) -> AiSkillDescriptor {
-        AiSkillDescriptor {
-            manifest: SkillManifest {
+    ) -> SkillPackageDescriptor {
+        SkillPackageDescriptor {
+            package_key: format!("builtin::drawio::{id}"),
+            id: id.into(),
+            name: title.into(),
+            version: "1.0.0".into(),
+            description: title.into(),
+            license: None,
+            enabled: true,
+            config: SkillPackageConfig {
                 schema_version: 1,
-                id: id.into(),
                 tool: AiTool::Drawio,
-                title: title.into(),
-                version: "1.0.0".into(),
-                description: title.into(),
-                enabled: true,
-                match_: SkillMatchRule {
+                kind,
+                triggers: SkillTriggerRule {
                     keywords: keywords.iter().map(|entry| (*entry).to_string()).collect(),
                     intents: Vec::new(),
                     mode: vec!["new".into(), "modify".into()],
                     input_sources: Vec::new(),
                     priority,
                 },
-                kind,
-                prompt_fragments: SkillPromptFragments::default(),
-                library_refs: vec!["flowchart".into()],
-                protocol_rules: Vec::new(),
-                output_policy: SkillOutputPolicy {
+                guidance: SkillGuidance::default(),
+                libraries: vec!["flowchart".into()],
+                rules: Vec::new(),
+                output: SkillPackageOutput {
                     prefer_visible_labels: true,
                     fallback_to_standard_shapes: true,
                 },
                 examples: Vec::new(),
             },
-            source: AiSkillSource::Builtin,
+            summary: Some(title.into()),
+            body: None,
+            resource_index: None,
+            compatibility: Some(SkillPackageCompatibility {
+                supports_discovery_summary: true,
+                supports_activation_body: true,
+                supported_modes: vec!["new".into(), "modify".into()],
+                supported_input_sources: Vec::new(),
+            }),
+            allowed_tools: vec![AiTool::Drawio],
+            source: SkillPackageSource::Builtin,
             read_only: true,
+            format: "agent-skill-v1".into(),
+            entry_file: "SKILL.md".into(),
+            trusted: true,
+            trust_required: false,
+            shadowed_by: None,
+            workspace_root: None,
+            load_error: None,
         }
     }
 
@@ -597,27 +722,27 @@ mod tests {
             create_skill_descriptor(
                 "sequence-layout",
                 "Sequence Layout",
-                Some(AiSkillKind::Layout),
+                Some(SkillPackageKind::Layout),
                 &["sequence layout", "timeline"],
                 70,
             ),
             create_skill_descriptor(
                 "aws-architecture",
                 "AWS Architecture",
-                Some(AiSkillKind::Domain),
+                Some(SkillPackageKind::Domain),
                 &["aws", "lambda", "architecture"],
                 90,
             ),
             create_skill_descriptor(
                 "label-clarity",
                 "Label Clarity",
-                Some(AiSkillKind::Notation),
+                Some(SkillPackageKind::Notation),
                 &["clear labels", "readable"],
                 45,
             ),
         ];
 
-        let (selection_mode, primary, auxiliary, reason) = select_skills_for_prompt(
+        let (selection_mode, primary, auxiliary, reason) = select_packages_for_prompt(
             &skills,
             "Draw an AWS lambda architecture and keep labels readable with a timeline layout",
             "new",
@@ -627,13 +752,13 @@ mod tests {
 
         assert_eq!(selection_mode, AiExecutionSelectionMode::Auto);
         assert_eq!(
-            primary.iter().map(|skill| skill.manifest.id.as_str()).collect::<Vec<_>>(),
+            primary.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>(),
             vec!["aws-architecture"]
         );
         assert_eq!(
             auxiliary
                 .iter()
-                .map(|skill| skill.manifest.id.as_str())
+                .map(|skill| skill.id.as_str())
                 .collect::<Vec<_>>(),
             vec!["sequence-layout", "label-clarity"]
         );
@@ -647,50 +772,50 @@ mod tests {
             create_skill_descriptor(
                 "aws-architecture",
                 "AWS Architecture",
-                Some(AiSkillKind::Domain),
+                Some(SkillPackageKind::Domain),
                 &["aws"],
                 90,
             ),
             create_skill_descriptor(
                 "compact-layout",
                 "Compact Layout",
-                Some(AiSkillKind::Layout),
+                Some(SkillPackageKind::Layout),
                 &["compact"],
                 40,
             ),
             create_skill_descriptor(
                 "label-clarity",
                 "Label Clarity",
-                Some(AiSkillKind::Notation),
+                Some(SkillPackageKind::Notation),
                 &["readable"],
                 30,
             ),
             create_skill_descriptor(
                 "minimal-style",
                 "Minimal Style",
-                Some(AiSkillKind::Notation),
+                Some(SkillPackageKind::Notation),
                 &["minimal"],
                 30,
             ),
         ];
-        let manual_skill_ids = vec![
+        let manual_package_ids = vec![
             "aws-architecture".to_string(),
             "compact-layout".to_string(),
             "label-clarity".to_string(),
             "minimal-style".to_string(),
         ];
 
-        let (selection_mode, primary, auxiliary, reason) = select_skills_for_prompt(
+        let (selection_mode, primary, auxiliary, reason) = select_packages_for_prompt(
             &skills,
             "Draw something",
             "new",
             &HashSet::new(),
-            &manual_skill_ids,
+            &manual_package_ids,
         );
 
         assert_eq!(selection_mode, AiExecutionSelectionMode::Manual);
         assert_eq!(
-            primary.iter().map(|skill| skill.manifest.id.as_str()).collect::<Vec<_>>(),
+            primary.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>(),
             vec!["aws-architecture"]
         );
         assert_eq!(auxiliary.len(), 2);
@@ -702,5 +827,32 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn explicit_repair_action_wins_even_without_legacy_modify_mode() {
+        let action = resolve_execution_action(Some(AiAction::Repair), None, "new");
+
+        assert_eq!(action, AiAction::Repair);
+    }
+
+    #[test]
+    fn capability_plan_snapshot_freezes_action() {
+        let state = CapabilityPlanState::default();
+        let snapshot = build_capability_plan_snapshot(
+            &state,
+            &AiTool::Drawio,
+            &AiAction::Update,
+            AiExecutionStage::Generate,
+            AiExecutionSelectionMode::Auto,
+            &Vec::new(),
+            &Vec::new(),
+            &Vec::new(),
+            &Vec::new(),
+            &Vec::new(),
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.action, AiAction::Update);
     }
 }

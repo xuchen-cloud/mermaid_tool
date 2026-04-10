@@ -1,0 +1,10 @@
+{
+  "selectedLibraryIds": ["aws4", "gcp2", "kubernetes"],
+  "expected": {
+    "valid": true,
+    "failureStage": null,
+    "hasCanonicalXml": true,
+    "issueReasons": [],
+    "repairMessageKeywords": []
+  }
+}

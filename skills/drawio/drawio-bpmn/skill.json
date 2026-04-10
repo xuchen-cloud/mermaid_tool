@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "bpmn",
+      "swimlane",
+      "gateway",
+      "business process",
+      "user task",
+      "service task",
+      "业务流程图",
+      "泳道图"
+    ],
+    "intents": [],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["bpmn", "flowchart"],
+  "guidance": {
+    "generate": [
+      "Follow the upstream BPMN workflow and use BPMN shapes for events, gateways, and tasks whenever possible.",
+      "Keep swimlanes and process ownership explicit."
+    ],
+    "repair": [
+      "Repair BPMN semantics and flow direction before adjusting decoration.",
+      "If an exact BPMN symbol is uncertain, preserve meaning with visible fallback shapes rather than guessing."
+    ]
+  },
+  "rules": [
+    "Use the `bpmn` library first and keep `flowchart` only as a safe fallback.",
+    "Do not silently convert BPMN concepts into unrelated notation.",
+    "Keep event, gateway, and task labels visible."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create a BPMN workflow with swimlanes, gateway decisions, timer or message events, and task ownership."
+  ]
+}

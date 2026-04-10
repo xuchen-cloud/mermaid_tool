@@ -44,6 +44,34 @@ describe("drawio host exports", () => {
     );
   });
 
+  it("ignores transient unknownMessage errors for mermaid shell language sync", () => {
+    const mountNode = document.createElement("div");
+    const onError = vi.fn();
+    const host = createDrawioHost({ mountNode, language: "en", onError }) as any;
+    const readyReject = vi.fn();
+    const contentWindow = {};
+
+    host.iframe = {
+      contentWindow,
+      remove: vi.fn()
+    };
+    host.readyReject = readyReject;
+
+    host.handleWindowMessage({
+      source: contentWindow,
+      data: JSON.stringify({
+        error: "unknownMessage",
+        data: JSON.stringify({
+          action: "mermaidLanguage",
+          language: "zh"
+        })
+      })
+    });
+
+    expect(readyReject).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("requests svg exports as text and resolves the returned markup", async () => {
     const mountNode = document.createElement("div");
     const host = createDrawioHost({ mountNode }) as any;

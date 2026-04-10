@@ -1,7 +1,14 @@
-export const DEFAULT_SPLIT_HANDLE_HIT_AREA = 12;
-export const DRAWIO_RAIL_HIT_AREA = 5;
-export const DRAWIO_ADJACENT_WORKSPACE_RAIL_WIDTH = DRAWIO_RAIL_HIT_AREA;
+import {
+  CENTER_SPLIT_HANDLE_EDITOR_OVERLAP,
+  WORKSPACE_SIDEBAR_HANDLE_HIT_AREA
+} from "@/layout/shell";
 
-export function resolveDrawioLeftSafeInset(workspaceSidebarCollapsed: boolean) {
-  return workspaceSidebarCollapsed ? DEFAULT_SPLIT_HANDLE_HIT_AREA : DRAWIO_ADJACENT_WORKSPACE_RAIL_WIDTH;
+export const DRAWIO_RAIL_HIT_AREA = 5;
+
+export function resolveDrawioLeftSafeInset(hasWorkspaceShell: boolean) {
+  return hasWorkspaceShell ? WORKSPACE_SIDEBAR_HANDLE_HIT_AREA : 0;
+}
+
+export function resolveDrawioRightSafeInset(hasAdjacentDockHandle: boolean) {
+  return hasAdjacentDockHandle ? CENTER_SPLIT_HANDLE_EDITOR_OVERLAP : 0;
 }

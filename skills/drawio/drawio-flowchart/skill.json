@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "tool": "drawio",
+  "kind": "domain",
+  "triggers": {
+    "keywords": [
+      "flowchart",
+      "process diagram",
+      "decision tree",
+      "approval flow",
+      "workflow diagram",
+      "流程图",
+      "审批流程"
+    ],
+    "intents": [
+      "workflow",
+      "process"
+    ],
+    "mode": ["new", "modify"],
+    "inputSources": ["text", "url", "pdf", "image"],
+    "priority": -8
+  },
+  "libraries": ["flowchart"],
+  "guidance": {
+    "generate": [
+      "Follow the upstream create or edit workflow and stay close to the upstream flowchart shape library.",
+      "Prefer clear process, decision, data, and terminal nodes over decorative variations."
+    ],
+    "repair": [
+      "Repair broken process order and branching before adding stylistic detail.",
+      "If an exact flowchart token is uncertain, fall back to visible standard shapes with clear labels."
+    ]
+  },
+  "rules": [
+    "Keep the process direction legible and consistent.",
+    "Use the `flowchart` library only for this package.",
+    "Do not introduce vendor icon packs unless a separate stencil package is also selected."
+  ],
+  "output": {
+    "preferVisibleLabels": true,
+    "fallbackToStandardShapes": true
+  },
+  "examples": [
+    "Create an approval flow with decisions, retries, and terminal states."
+  ]
+}

@@ -131,7 +131,7 @@ watch(drawioInsertMenuOpen, (nextOpen) => {
 
 async function copySource() {
   try {
-    const source = documentStore.isMermaidDocument && aiStore.mermaidSession.open
+    const source = documentStore.isMermaidDocument && aiStore.isMermaidSourceControlledByAi
       ? aiStore.mermaidDisplayedSource
       : documentStore.snapshot.source;
     await navigator.clipboard.writeText(source);
@@ -533,10 +533,10 @@ async function invokeDrawioMenuEntry(commandId: string) {
         <CanvasAiFloatingPanel
           v-if="
             aiStore.isConfigured &&
-              uiStore.aiPanelOpen &&
+              aiStore.activeFloatingPanelVisible &&
               (
-                (documentStore.snapshot.kind === 'drawio-file' && aiStore.drawioSession.open) ||
-                  (documentStore.snapshot.kind === 'mindmap-file' && aiStore.mindmapSession.open)
+                documentStore.snapshot.kind === 'drawio-file' ||
+                  documentStore.snapshot.kind === 'mindmap-file'
               )
           "
         />

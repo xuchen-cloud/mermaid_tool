@@ -50,7 +50,7 @@ function createEditor() {
         return;
       }
 
-      if (aiStore.mermaidSession.open && documentStore.isMermaidDocument) {
+      if (aiStore.isMermaidSourceControlledByAi && documentStore.isMermaidDocument) {
         aiStore.handleMermaidDraftChange(nextValue);
         applyDecorations();
         return;

@@ -1,27 +1,37 @@
 import {
+  createSkillPackage,
   getAiShapeLibraryDetail,
-  importAiSkillPackage,
+  getWorkspaceCapabilityTrustStatus,
+  installSkillPackage,
   listAiShapeLibraryPacks,
-  listAiSkills,
-  removeAiSkill,
-  resolveAiExecutionPlan,
-  setAiSkillEnabled,
+  listSkillPackages,
+  resolveCapabilityPlan,
+  setWorkspaceCapabilityTrustStatus,
+  setSkillPackageEnabled,
+  uninstallSkillPackage,
+  validateAiDrawioArtifact as validateAiDrawioArtifactRemote,
   validateAiDrawioSemantics as validateAiDrawioSemanticsRemote
 } from "@/services/aiService";
 import { isTauriEnvironment } from "@/services/desktopApi";
 import type {
+  AiDrawioArtifactValidationResult,
   AiSemanticValidationResult,
-  AiExecutionPlanSnapshot,
-  AiSkillDescriptor,
+  AiArtifactFailureStage,
+  CapabilityPlanSnapshot,
+  SkillPackageDescriptor,
   AiTool,
+  CreateSkillPackagePayload,
   GetAiShapeLibraryDetailPayload,
   GetAiShapeLibraryDetailResult,
-  ImportAiSkillPackagePayload,
-  RemoveAiSkillPayload,
-  ResolveAiExecutionPlanPayload,
-  ResolveAiExecutionPlanResult,
-  SetAiSkillEnabledPayload,
-  ShapeLibraryPack
+  InstallSkillPackagePayload,
+  UninstallSkillPackagePayload,
+  ResolveCapabilityPlanPayload,
+  ResolveCapabilityPlanResult,
+  SetSkillPackageEnabledPayload,
+  SetWorkspaceCapabilityTrustPayload,
+  ShapeLibraryPack,
+  WorkspaceCapabilityTrustPayload,
+  WorkspaceCapabilityTrustStatus
 } from "@/types/workbench";
 
 export async function loadAiShapeLibraryPacks(tool?: AiTool | null) {
@@ -34,26 +44,42 @@ export async function loadAiShapeLibraryDetail(
   return getAiShapeLibraryDetail(payload);
 }
 
-export async function loadAiSkills(tool?: AiTool | null) {
-  return listAiSkills({ tool: tool ?? null });
+export async function loadSkillPackages(tool?: AiTool | null, workspaceRoot?: string | null) {
+  return listSkillPackages({ tool: tool ?? null, workspaceRoot: workspaceRoot ?? null });
 }
 
-export async function importLocalAiSkill(payload: ImportAiSkillPackagePayload) {
-  return importAiSkillPackage(payload);
+export async function loadWorkspaceCapabilityTrustStatus(
+  payload: WorkspaceCapabilityTrustPayload
+): Promise<WorkspaceCapabilityTrustStatus> {
+  return getWorkspaceCapabilityTrustStatus(payload);
 }
 
-export async function deleteLocalAiSkill(payload: RemoveAiSkillPayload) {
-  return removeAiSkill(payload);
+export async function createLocalSkillPackage(payload: CreateSkillPackagePayload) {
+  return createSkillPackage(payload);
 }
 
-export async function updateAiSkillEnabled(payload: SetAiSkillEnabledPayload) {
-  return setAiSkillEnabled(payload);
+export async function updateWorkspaceCapabilityTrustStatus(
+  payload: SetWorkspaceCapabilityTrustPayload
+): Promise<WorkspaceCapabilityTrustStatus> {
+  return setWorkspaceCapabilityTrustStatus(payload);
 }
 
-export async function resolveCapabilityExecutionPlan(
-  payload: ResolveAiExecutionPlanPayload
-): Promise<ResolveAiExecutionPlanResult> {
-  return resolveAiExecutionPlan(payload);
+export async function installLocalSkillPackage(payload: InstallSkillPackagePayload) {
+  return installSkillPackage(payload);
+}
+
+export async function uninstallLocalSkillPackage(payload: UninstallSkillPackagePayload) {
+  return uninstallSkillPackage(payload);
+}
+
+export async function updateSkillPackageEnabled(payload: SetSkillPackageEnabledPayload) {
+  return setSkillPackageEnabled(payload);
+}
+
+export async function resolveCapabilityPlanSnapshot(
+  payload: ResolveCapabilityPlanPayload
+): Promise<ResolveCapabilityPlanResult> {
+  return resolveCapabilityPlan(payload);
 }
 
 export interface DrawioSemanticIssue {
@@ -86,7 +112,7 @@ const VENDOR_SHAPE_PACKS = [
 
 export function validateDrawioSemanticTokens(
   xml: string,
-  executionPlan: AiExecutionPlanSnapshot | null,
+  capabilityPlan: CapabilityPlanSnapshot | null,
   packs: ShapeLibraryPack[]
 ): DrawioSemanticValidationResult {
   const document = new DOMParser().parseFromString(String(xml ?? "").trim(), "application/xml");
@@ -99,7 +125,7 @@ export function validateDrawioSemanticTokens(
   }
 
   const packIndex = new Map(packs.map((pack) => [pack.id, pack]));
-  const selectedPacks = (executionPlan?.selectedLibraryIds ?? [])
+  const selectedPacks = (capabilityPlan?.selectedLibraryIds ?? [])
     .map((packId) => packIndex.get(packId))
     .filter((pack): pack is ShapeLibraryPack => Boolean(pack));
   const selectedPackIds = new Set(selectedPacks.map((pack) => pack.id));
@@ -159,52 +185,184 @@ export function validateDrawioSemanticTokens(
     issues,
     message: issues.length ? buildSemanticRepairMessage(issues, selectedPacks) : "",
     repairMessage: issues.length ? buildSemanticRepairMessage(issues, selectedPacks) : "",
-    selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+    selectedLibraries: capabilityPlan?.selectedLibraryIds ?? []
   };
 }
 
 export async function validateDrawioSemantics(
   xml: string,
-  executionPlan: AiExecutionPlanSnapshot | null
+  capabilityPlan: CapabilityPlanSnapshot | null
 ): Promise<AiSemanticValidationResult> {
+  const artifactValidation = await validateDrawioArtifact(xml, capabilityPlan);
+  return {
+    valid: artifactValidation.valid,
+    issues: artifactValidation.issues.map((issue) => ({
+      cellId: issue.cellId,
+      key: issue.key,
+      value: issue.value,
+      packId: String(issue.packId ?? ""),
+      reason: issue.reason,
+      allowedValues: issue.allowedValues,
+      fallbackValues: issue.fallbackValues,
+      legalCandidates: issue.legalCandidates
+    })),
+    repairMessage: artifactValidation.repairMessage,
+    selectedLibraries: artifactValidation.selectedLibraries
+  };
+}
+
+export async function validateDrawioArtifact(
+  xml: string,
+  capabilityPlan: CapabilityPlanSnapshot | null
+): Promise<AiDrawioArtifactValidationResult> {
   const normalizedXml = String(xml ?? "").trim();
   if (!normalizedXml) {
     return {
-      valid: true,
+      valid: false,
+      canonicalXml: "",
       issues: [],
-      repairMessage: "",
-      selectedLibraries: executionPlan?.selectedLibraryIds ?? []
+      repairMessage: "The draw.io XML is empty. Rebuild a complete <mxfile> document before adding diagram details.",
+      failureStage: "structure",
+      selectedLibraries: capabilityPlan?.selectedLibraryIds ?? []
     };
   }
 
   const tauriEnvironment =
     typeof isTauriEnvironment === "function" && isTauriEnvironment();
-  const canUseDesktopValidator =
+  const canUseArtifactValidator =
     tauriEnvironment ||
     typeof window !== "undefined" &&
-      typeof window.__MERMAID_TOOL_DESKTOP_API__?.validateAiDrawioSemantics === "function";
+      typeof window.__MERMAID_TOOL_DESKTOP_API__?.validateAiDrawioArtifact === "function";
+  const canUseSemanticValidator =
+    typeof window !== "undefined" &&
+    typeof window.__MERMAID_TOOL_DESKTOP_API__?.validateAiDrawioSemantics === "function";
 
-  if (canUseDesktopValidator) {
+  if (canUseArtifactValidator || canUseSemanticValidator) {
     try {
-      return await validateAiDrawioSemanticsRemote({
+      if (canUseArtifactValidator) {
+        return await validateAiDrawioArtifactRemote({
+          xml: normalizedXml,
+          capabilityPlan
+        });
+      }
+
+      const semanticResult = await validateAiDrawioSemanticsRemote({
         xml: normalizedXml,
-        executionPlan
+        capabilityPlan
       });
+      return {
+        valid: semanticResult.valid,
+        canonicalXml: normalizedXml,
+        issues: semanticResult.issues.map((issue) => ({
+          stage: "semantic",
+          cellId: issue.cellId,
+          key: issue.key,
+          value: issue.value,
+          packId: issue.packId,
+          reason: issue.reason,
+          allowedValues: issue.allowedValues,
+          fallbackValues: issue.fallbackValues,
+          legalCandidates: issue.legalCandidates
+        })),
+        repairMessage: semanticResult.repairMessage,
+        failureStage: semanticResult.valid ? null : "semantic",
+        selectedLibraries: semanticResult.selectedLibraries
+      };
     } catch (error) {
-      console.warn("validateAiDrawioSemantics fallback", error);
+      console.warn("validateAiDrawioArtifact fallback", error);
     }
   }
 
-  const packs = await loadAiShapeLibraryPacks("drawio");
-  const localResult = validateDrawioSemanticTokens(normalizedXml, executionPlan, packs);
+  try {
+    const { validateDrawioXml } = await import("@/drawio/drawio-host.js");
+    const canonicalXml = await validateDrawioXml({
+      xml: normalizedXml,
+      title: "draw.io Validation"
+    });
+
+    if (!hasMeaningfulDrawioDiagram(canonicalXml)) {
+      return {
+        valid: false,
+        canonicalXml,
+        issues: [
+          buildArtifactIssue(
+            "structure",
+            "xml",
+            canonicalXml,
+            "empty-diagram",
+            "draw.io imported the XML but the graph is still empty after canonicalization."
+          )
+        ],
+        repairMessage: "The previous draw.io draft still resolves to an empty diagram. Restore a non-empty graph with visible shapes or connectors and keep the XML loadable by draw.io.",
+        failureStage: "structure",
+        selectedLibraries: capabilityPlan?.selectedLibraryIds ?? []
+      };
+    }
+
+    const packs = await loadAiShapeLibraryPacks("drawio");
+    const localResult = validateDrawioSemanticTokens(canonicalXml, capabilityPlan, packs);
+    return {
+      valid: localResult.valid,
+      canonicalXml,
+      issues: localResult.issues.map((issue) => ({
+        stage: "semantic",
+        cellId: issue.cellId,
+        key: issue.key,
+        value: issue.value,
+        packId: issue.packId,
+        reason: issue.reason,
+        allowedValues: issue.allowedValues,
+        fallbackValues: issue.fallbackValues,
+        legalCandidates: issue.legalCandidates ?? []
+      })),
+      repairMessage: localResult.repairMessage ?? localResult.message,
+      failureStage: localResult.valid ? null : "semantic",
+      selectedLibraries: localResult.selectedLibraries ?? capabilityPlan?.selectedLibraryIds ?? []
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      canonicalXml: normalizedXml,
+      issues: [
+        buildArtifactIssue(
+          "structure",
+          "xml",
+          normalizedXml,
+          "xml-parse-error",
+          error instanceof Error ? error.message : String(error)
+        )
+      ],
+      repairMessage: error instanceof Error ? error.message : String(error),
+      failureStage: "structure",
+      selectedLibraries: capabilityPlan?.selectedLibraryIds ?? []
+    };
+  }
+}
+
+export function buildDrawioArtifactValidationDetails(
+  artifactValidation: AiDrawioArtifactValidationResult
+) {
+  const issueReasons = Array.from(
+    new Set(
+      artifactValidation.issues
+        .map((issue) => String(issue.reason ?? "").trim())
+        .filter(Boolean)
+    )
+  ).sort((left, right) => left.localeCompare(right));
+  const selectedLibraries = Array.from(
+    new Set(
+      (artifactValidation.selectedLibraries ?? [])
+        .map((entry) => String(entry ?? "").trim())
+        .filter(Boolean)
+    )
+  ).sort((left, right) => left.localeCompare(right));
+
   return {
-    valid: localResult.valid,
-    issues: localResult.issues.map((issue) => ({
-      ...issue,
-      legalCandidates: []
-    })),
-    repairMessage: localResult.repairMessage ?? localResult.message,
-    selectedLibraries: localResult.selectedLibraries ?? executionPlan?.selectedLibraryIds ?? []
+    failureStage: artifactValidation.failureStage ?? null,
+    repairTriggeredByValidator: !artifactValidation.valid && Boolean(artifactValidation.failureStage),
+    issueCount: artifactValidation.issues.length,
+    issueReasons,
+    selectedLibraries
   };
 }
 
@@ -214,7 +372,7 @@ export function extractSlashSkillQuery(prompt: string) {
   return match?.[1]?.toLowerCase() ?? "";
 }
 
-export function filterSlashSkills(skills: AiSkillDescriptor[], prompt: string) {
+export function filterSlashSkills(skills: SkillPackageDescriptor[], prompt: string) {
   const query = extractSlashSkillQuery(prompt);
   if (!query) {
     return [];
@@ -223,9 +381,9 @@ export function filterSlashSkills(skills: AiSkillDescriptor[], prompt: string) {
   return skills.filter((skill) => {
     const haystack = [
       skill.id,
-      skill.title,
-      ...skill.match.keywords,
-      ...skill.libraryRefs
+      skill.name,
+      ...skill.triggers.keywords,
+      ...skill.libraries
     ]
       .join(" ")
       .toLowerCase();
@@ -235,16 +393,16 @@ export function filterSlashSkills(skills: AiSkillDescriptor[], prompt: string) {
 
 export function applySlashSkillSelection(
   prompt: string,
-  skill: AiSkillDescriptor,
-  currentManualSkillIds: string[] = []
+  skill: SkillPackageDescriptor,
+  currentManualPackageIds: string[] = []
 ) {
   const text = String(prompt ?? "");
   const nextPrompt = text.replace(/(?:^|\s)\/([a-z0-9-]*)$/iu, " ").replace(/\s+/gu, " ").trimStart();
   return {
     prompt: nextPrompt,
-    manualSkillIds: Array.from(
+    manualPackageIds: Array.from(
       new Set([
-        ...currentManualSkillIds.map((entry) => String(entry ?? "").trim()).filter(Boolean),
+        ...currentManualPackageIds.map((entry) => String(entry ?? "").trim()).filter(Boolean),
         skill.id
       ])
     ).slice(0, 3)
@@ -264,6 +422,67 @@ function parseDrawioStyleMap(style: string) {
       accumulator[key] = rest.join("=").trim();
       return accumulator;
     }, {});
+}
+
+function hasMeaningfulDrawioDiagram(source: string) {
+  const xml = String(source ?? "").trim();
+  if (!xml) {
+    return false;
+  }
+
+  const document = new DOMParser().parseFromString(xml, "application/xml");
+  if (document.querySelector("parsererror")) {
+    return false;
+  }
+
+  const diagrams = Array.from(document.getElementsByTagName("diagram"));
+  if (!diagrams.length) {
+    return false;
+  }
+
+  return diagrams.some((diagram) => {
+    const root = diagram.getElementsByTagName("root")[0];
+    if (!root) {
+      return false;
+    }
+
+    return Array.from(root.querySelectorAll("mxCell")).some((cell) => {
+      const id = cell.getAttribute("id");
+      if (id === "0" || id === "1") {
+        return false;
+      }
+
+      if (cell.getAttribute("vertex") === "1" || cell.getAttribute("edge") === "1") {
+        return true;
+      }
+
+      const geometry = cell.querySelector("mxGeometry");
+      return (
+        Number.parseFloat(geometry?.getAttribute("width") ?? "0") > 0 ||
+        Number.parseFloat(geometry?.getAttribute("height") ?? "0") > 0
+      );
+    });
+  });
+}
+
+function buildArtifactIssue(
+  stage: AiArtifactFailureStage,
+  key: string,
+  value: string,
+  reason: string,
+  detail: string
+) {
+  return {
+    stage,
+    cellId: "",
+    key,
+    value,
+    packId: null,
+    reason,
+    allowedValues: [],
+    fallbackValues: [],
+    legalCandidates: detail ? [detail] : []
+  };
 }
 
 function resolveShapePackId(shapeValue: string) {

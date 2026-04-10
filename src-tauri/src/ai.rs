@@ -4,7 +4,14 @@ use aes_gcm_siv::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::StreamExt;
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{
+    header::{
+        HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, SERVER,
+        UPGRADE_INSECURE_REQUESTS, USER_AGENT,
+    },
+    Client, StatusCode, Url,
+};
+use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,17 +36,21 @@ mod session_store;
 mod shape_library;
 mod skills;
 
-pub(crate) use execution::AiExecutionPlanState;
+pub(crate) use execution::CapabilityPlanState;
 pub(crate) use session_store::AiConversationStoreState;
 
-use builtins::builtin_shape_library_packs;
 use capability::{
-    AiProviderRuntimeProfile, GetAiShapeLibraryDetailPayload, ImportAiSkillPackageOptions,
-    ListAiShapeLibraryPacksOptions, ListAiSkillsOptions, RemoveAiSkillOptions,
-    ResolveAiExecutionPlanOptions, ResolveAiExecutionPlanResult, SetAiSkillEnabledOptions,
-    ValidateAiDrawioSemanticsOptions,
+    AiProviderRuntimeProfile, CreateSkillPackageOptions, GetAiShapeLibraryDetailPayload,
+    InstallSkillPackageOptions, ListAiShapeLibraryPacksOptions, ListSkillPackagesOptions,
+    ResolveCapabilityPlanOptions, ResolveCapabilityPlanResult, SetSkillPackageEnabledOptions,
+    SetWorkspaceCapabilityTrustOptions, UninstallSkillPackageOptions,
+    ValidateAiDrawioArtifactOptions,
+    ValidateAiDrawioSemanticsOptions, WorkspaceCapabilityTrustOptions,
 };
-use execution::{find_execution_plan, resolve_execution_plan};
+use execution::{
+    find_capability_plan,
+    resolve_capability_plan as resolve_capability_plan_snapshot,
+};
 use prompt_builder::{compile_system_prompt, compile_user_prompt};
 use provider::{detect_provider_capabilities, select_provider_runtime};
 use session_store::{
@@ -53,24 +64,38 @@ use session_store::{
     CreateRunOptions, FinalizeRunOptions, InsertAttachmentOptions,
 };
 use shape_library::{
-    get_shape_library_detail, hydrate_shape_library_pack, validate_drawio_semantics,
+    get_shape_library_detail, hydrated_builtin_shape_library_packs, validate_drawio_artifact,
+    validate_drawio_semantics,
 };
 use skills::{
-    import_skill_package as import_local_ai_skill_package, list_skill_descriptors,
-    remove_skill as remove_local_ai_skill, set_skill_enabled as set_local_ai_skill_enabled,
+    create_skill_package as create_local_skill_package,
+    get_workspace_capability_trust,
+    install_skill_package as install_local_skill_package,
+    list_skill_packages as list_registered_skill_packages,
+    load_trusted_workspace_rules,
+    set_workspace_capability_trust,
+    set_skill_package_enabled as set_local_skill_package_enabled,
+    uninstall_skill_package as uninstall_local_skill_package,
 };
 
 const AI_SETTINGS_FILE_NAME: &str = "ai-settings.json";
 const AI_TOKEN_FILE_NAME: &str = "ai-token.bin";
+const AI_TOKEN_FILE_PREFIX: &str = "ai-token-";
 const AI_TOKEN_CONTEXT: &str = "com.xuchen.mermaidtool.ai-plus";
 const AI_TOKEN_FILE_MAGIC: &[u8; 4] = b"AIT1";
 const AI_TOKEN_NONCE_LEN: usize = 12;
+const DEFAULT_AI_SOURCE_ID: &str = "default";
+const DEFAULT_AI_SOURCE_NAME: &str = "Default Source";
 const AI_REQUEST_TIMEOUT_SECS: u64 = 90;
 const AI_STREAM_REQUEST_TIMEOUT_SECS: u64 = 300;
 const AI_URL_FETCH_TIMEOUT_SECS: u64 = 15;
 const AI_STREAM_EVENT_NAME: &str = "ai://generate-chunk";
 const AI_CONVERSATION_EVENT_NAME: &str = "ai://conversation-event";
 const AI_INPUT_SOURCE_CHAR_LIMIT: usize = 150_000;
+const URL_EXTRACTION_MIN_TEXT_CHARS: usize = 160;
+const URL_FETCH_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
+const URL_FETCH_ACCEPT: &str =
+    "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5";
 const LEGACY_DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Mermaid code for desktop diagram authoring.\nReturn Mermaid source code only.\nDo not use markdown fences.\nDo not add explanations.\nPrefer flowchart TD unless the user clearly describes actors, messages, or lifelines that fit sequenceDiagram.\nUse ASCII node ids and keep labels human-readable.\nIf existing Mermaid is provided, preserve unchanged structure where possible and return the full updated Mermaid document.";
 const DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = "You generate Mermaid code for desktop diagram authoring.\nReturn one complete Mermaid document only.\nDo not use markdown fences.\nDo not add explanations.\nChoose the diagram type that best matches the request: prefer flowchart TD for processes and architectures, sequenceDiagram for actors and messages, classDiagram for classes, erDiagram for entities, and stateDiagram-v2 for lifecycle or state flows.\nPrefer simple, broadly supported Mermaid syntax unless the user explicitly requests a specific advanced feature.\nFor flowchart nodes, do not use HTML tags like <br/> in labels. If a label contains parentheses or dense punctuation, use a quoted label such as A[\"Start (details)\"].\nUse stable ASCII node ids and keep labels human-readable.\nIf existing Mermaid is provided, treat it as the source of truth, preserve unaffected structure where possible, and return the full updated Mermaid document.";
 const DEFAULT_USER_PROMPT_TEMPLATE: &str = "User request:\n{{prompt}}\n\nTask:\n{{mode_instruction}}\n\nDiagram requirements:\n- Return one complete Mermaid document.\n- Prefer the simplest valid Mermaid syntax that satisfies the request.\n- Keep labels concise and human-readable.\n- If the request is ambiguous, choose a practical layout and stable ids.\n\n{{current_diagram_section}}{{repair_section}}";
@@ -86,6 +111,21 @@ const DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE: &str =
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+struct AiSourceSettingsFile {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    runtime_profile: AiProviderRuntimeProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct AiSettingsFile {
     #[serde(default)]
     enabled: bool,
@@ -95,6 +135,10 @@ struct AiSettingsFile {
     model: String,
     #[serde(default)]
     runtime_profile: AiProviderRuntimeProfile,
+    #[serde(default)]
+    active_source_id: String,
+    #[serde(default)]
+    sources: Vec<AiSourceSettingsFile>,
     #[serde(default = "default_system_prompt_template")]
     system_prompt_template: String,
     #[serde(default = "default_user_prompt_template")]
@@ -109,10 +153,25 @@ struct AiSettingsFile {
     mindmap_user_prompt_template: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSourceSettingsSnapshot {
+    id: String,
+    name: String,
+    base_url: String,
+    model: String,
+    runtime_profile: AiProviderRuntimeProfile,
+    token_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_diagnostics: Option<capability::AiRuntimeDiagnostics>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettingsSnapshot {
     enabled: bool,
+    active_source_id: String,
+    sources: Vec<AiSourceSettingsSnapshot>,
     base_url: String,
     model: String,
     runtime_profile: AiProviderRuntimeProfile,
@@ -124,12 +183,27 @@ pub struct AiSettingsSnapshot {
     mindmap_user_prompt_template: String,
     token_configured: bool,
     runtime_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_diagnostics: Option<capability::AiRuntimeDiagnostics>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAiSourceSettingsOptions {
+    id: String,
+    name: String,
+    base_url: String,
+    model: String,
+    runtime_profile: Option<AiProviderRuntimeProfile>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveAiSettingsOptions {
     enabled: bool,
+    active_source_id: String,
+    #[serde(default)]
+    sources: Vec<SaveAiSourceSettingsOptions>,
     base_url: String,
     model: String,
     runtime_profile: Option<AiProviderRuntimeProfile>,
@@ -139,6 +213,7 @@ pub struct SaveAiSettingsOptions {
     drawio_user_prompt_template: Option<String>,
     mindmap_system_prompt_template: Option<String>,
     mindmap_user_prompt_template: Option<String>,
+    token_source_id: Option<String>,
     token: Option<String>,
     clear_token: Option<bool>,
 }
@@ -203,6 +278,87 @@ struct CachedTextSource {
     text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlIngestionOutcomeKind {
+    Ok,
+    ProtectedPage,
+    UnsupportedBinary,
+    EmptyAfterExtraction,
+    NetworkFailure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlExtractionStrategy {
+    ReadabilityContent,
+    ReadabilityText,
+    MainContentSelector,
+    StructuredSummary,
+}
+
+#[derive(Debug, Clone, Default)]
+struct UrlIngestionDiagnostics {
+    final_url: Option<String>,
+    page_title: Option<String>,
+    content_type: Option<String>,
+    protected_page: bool,
+    extraction_strategy: Option<UrlExtractionStrategy>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedUrlTextSource {
+    title: String,
+    text: String,
+    mime_type: Option<String>,
+    source_uri: String,
+    diagnostics: UrlIngestionDiagnostics,
+}
+
+#[derive(Debug, Clone)]
+struct UrlIngestionError {
+    kind: UrlIngestionOutcomeKind,
+    message: String,
+    diagnostics: UrlIngestionDiagnostics,
+}
+
+impl UrlIngestionError {
+    fn new(
+        kind: UrlIngestionOutcomeKind,
+        message: impl Into<String>,
+        diagnostics: UrlIngestionDiagnostics,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            diagnostics,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct HttpTextBackend;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct BrowserSidecarBackend;
+
+#[derive(Debug, Clone, Copy)]
+enum UrlIngestionBackend {
+    HttpText(HttpTextBackend),
+    BrowserSidecar(BrowserSidecarBackend),
+}
+
+impl UrlIngestionBackend {
+    async fn ingest(
+        &self,
+        app: &AppHandle,
+        raw_url: &str,
+    ) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+        match self {
+            Self::HttpText(backend) => backend.ingest(app, raw_url).await,
+            Self::BrowserSidecar(backend) => backend.ingest(app, raw_url).await,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedImageSource {
     data_url: String,
@@ -230,14 +386,15 @@ pub(crate) struct AiConversationRuntimeState {
 #[serde(rename_all = "camelCase")]
 pub struct GenerateAiMermaidOptions {
     prompt: String,
+    action: Option<capability::AiAction>,
     current_code: Option<String>,
     merge_mode: Option<bool>,
     previous_code: Option<String>,
     validation_error: Option<String>,
     input_source_ids: Option<Vec<String>>,
     request_token: Option<u32>,
-    execution_plan_id: Option<String>,
-    execution_snapshot_hash: Option<String>,
+    capability_plan_id: Option<String>,
+    capability_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
 }
 
@@ -252,14 +409,15 @@ pub struct GenerateAiMermaidResult {
 #[serde(rename_all = "camelCase")]
 pub struct GenerateAiDrawioOptions {
     prompt: String,
+    action: Option<capability::AiAction>,
     current_xml: Option<String>,
     merge_mode: Option<bool>,
     previous_xml: Option<String>,
     validation_error: Option<String>,
     input_source_ids: Option<Vec<String>>,
     request_token: Option<u32>,
-    execution_plan_id: Option<String>,
-    execution_snapshot_hash: Option<String>,
+    capability_plan_id: Option<String>,
+    capability_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
 }
 
@@ -274,14 +432,15 @@ pub struct GenerateAiDrawioResult {
 #[serde(rename_all = "camelCase")]
 pub struct GenerateAiMindmapOptions {
     prompt: String,
+    action: Option<capability::AiAction>,
     current_markdown: Option<String>,
     merge_mode: Option<bool>,
     previous_markdown: Option<String>,
     validation_error: Option<String>,
     input_source_ids: Option<Vec<String>>,
     request_token: Option<u32>,
-    execution_plan_id: Option<String>,
-    execution_snapshot_hash: Option<String>,
+    capability_plan_id: Option<String>,
+    capability_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
 }
 
@@ -355,21 +514,35 @@ pub struct AttachAiMessageInputSourcesOptions {
 pub struct StartAiRunOptions {
     conversation_id: String,
     user_message_id: String,
+    action: Option<capability::AiAction>,
     merge_mode: Option<bool>,
     current_content: Option<String>,
     previous_content: Option<String>,
     validation_error: Option<String>,
     shell_mode: Option<String>,
     runtime_profile_override: Option<AiProviderRuntimeProfile>,
-    execution_plan_id: Option<String>,
-    execution_snapshot_hash: Option<String>,
+    capability_plan_id: Option<String>,
+    capability_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
+    validator_failure_stage: Option<capability::AiArtifactFailureStage>,
+    repair_triggered_by_validator: Option<bool>,
+    workspace_root: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelAiRunOptions {
     run_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeAiArtifactValidationDetails {
+    failure_stage: Option<capability::AiArtifactFailureStage>,
+    repair_triggered_by_validator: Option<bool>,
+    issue_count: Option<u32>,
+    issue_reasons: Option<Vec<String>>,
+    selected_libraries: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -381,7 +554,206 @@ pub struct FinalizeAiArtifactOptions {
     canonical_content: Option<String>,
     valid: bool,
     validation_error: Option<String>,
+    validation_details: Option<FinalizeAiArtifactValidationDetails>,
     apply: Option<bool>,
+}
+
+fn resolve_requested_action(
+    explicit_action: Option<capability::AiAction>,
+    merge_mode: bool,
+    execution_stage: Option<capability::AiExecutionStage>,
+) -> capability::AiAction {
+    if matches!(execution_stage, Some(capability::AiExecutionStage::Repair))
+        || matches!(explicit_action, Some(capability::AiAction::Repair))
+    {
+        return capability::AiAction::Repair;
+    }
+
+    if let Some(action) = explicit_action {
+        return action;
+    }
+
+    if merge_mode {
+        capability::AiAction::Update
+    } else {
+        capability::AiAction::Create
+    }
+}
+
+fn action_uses_current_document(action: &capability::AiAction) -> bool {
+    matches!(
+        action,
+        capability::AiAction::Update | capability::AiAction::Repair
+    )
+}
+
+fn resolve_requested_execution_stage(
+    requested_action: &capability::AiAction,
+    explicit_stage: Option<capability::AiExecutionStage>,
+) -> capability::AiExecutionStage {
+    if *requested_action == capability::AiAction::Repair {
+        capability::AiExecutionStage::Repair
+    } else {
+        explicit_stage.unwrap_or_default()
+    }
+}
+
+fn build_run_request_meta(
+    tool: &capability::AiTool,
+    merge_mode: bool,
+    requested_action: &capability::AiAction,
+    shell_mode: Option<&str>,
+    conversation_id: &str,
+    user_message_id: &str,
+    file_path: &str,
+    document_kind: &str,
+    validation_error: Option<&str>,
+    validator_failure_stage: Option<&capability::AiArtifactFailureStage>,
+    repair_triggered_by_validator: Option<bool>,
+    requested_runtime_profile: &AiProviderRuntimeProfile,
+    runtime_selection: &provider::AiRuntimeSelection,
+    execution_plan: Option<&capability::CapabilityPlanSnapshot>,
+    workspace_root: Option<&str>,
+) -> Value {
+    json!({
+        "mergeMode": merge_mode,
+        "action": requested_action.as_str(),
+        "shellMode": normalize_shell_mode(shell_mode),
+        "conversationId": conversation_id,
+        "userMessageId": user_message_id,
+        "filePath": file_path,
+        "documentKind": document_kind,
+        "validationError": validation_error.unwrap_or(""),
+        "validatorFailureStage": validator_failure_stage,
+        "repairTriggeredByValidator": repair_triggered_by_validator.unwrap_or(false),
+        "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+        "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+        "providerAdapter": runtime_selection.provider_adapter.as_str(),
+        "workspaceRoot": workspace_root.unwrap_or(""),
+        "toolProtocolVersion": runtime_selection.tool_protocol_version,
+        "providerCapabilities": runtime_selection.provider_capabilities,
+        "validationSummary": {
+            "semanticValidator": if *tool == capability::AiTool::Drawio {
+                "backend-ready"
+            } else {
+                "none"
+            },
+            "semanticStatus": "pending",
+            "selectedLibraries": execution_plan
+                .map(|plan| plan.selected_library_ids.clone())
+                .unwrap_or_default(),
+        },
+        "runtimeFallbackReason": runtime_selection.fallback_reason,
+    })
+}
+
+fn build_runtime_diagnostics(
+    requested_runtime_profile: &AiProviderRuntimeProfile,
+    runtime_selection: &provider::AiRuntimeSelection,
+) -> capability::AiRuntimeDiagnostics {
+    capability::AiRuntimeDiagnostics {
+        requested_runtime_profile: requested_runtime_profile.clone(),
+        effective_runtime_profile: runtime_selection.runtime_profile.clone(),
+        provider_adapter: runtime_selection.provider_adapter.clone(),
+        runtime_fallback_reason: runtime_selection.fallback_reason.clone(),
+    }
+}
+
+fn build_source_runtime_diagnostics(
+    source: &AiSourceSettingsFile,
+) -> Option<capability::AiRuntimeDiagnostics> {
+    if source.base_url.trim().is_empty() || source.model.trim().is_empty() {
+        return None;
+    }
+
+    let provider_capabilities = detect_provider_capabilities(&source.base_url, &source.model);
+    let runtime_selection = select_provider_runtime(
+        &capability::AiTool::Drawio,
+        source.runtime_profile.clone(),
+        provider_capabilities,
+        true,
+    );
+    Some(build_runtime_diagnostics(
+        &source.runtime_profile,
+        &runtime_selection,
+    ))
+}
+
+fn normalize_string_list(values: &[String]) -> Vec<String> {
+    let mut normalized = values
+        .iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
+fn extract_selected_libraries_from_run(run: &AiRunRecord) -> Vec<String> {
+    let from_request_meta = run
+        .request_meta
+        .as_ref()
+        .and_then(|meta| meta.get("validationSummary"))
+        .and_then(|summary| summary.get("selectedLibraries"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !from_request_meta.is_empty() {
+        return normalize_string_list(&from_request_meta);
+    }
+
+    let from_execution_plan = run
+        .execution_plan_snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.get("selectedLibraryIds"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    normalize_string_list(&from_execution_plan)
+}
+
+fn build_validation_outcome_summary(
+    run: &AiRunRecord,
+    valid: bool,
+    validation_details: &FinalizeAiArtifactValidationDetails,
+) -> Value {
+    let issue_reasons = normalize_string_list(
+        &validation_details
+            .issue_reasons
+            .clone()
+            .unwrap_or_default(),
+    );
+    let selected_libraries = validation_details
+        .selected_libraries
+        .as_ref()
+        .map(|values| normalize_string_list(values))
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| extract_selected_libraries_from_run(run));
+    let issue_count = validation_details
+        .issue_count
+        .unwrap_or(issue_reasons.len() as u32);
+    json!({
+        "valid": valid,
+        "failureStage": validation_details.failure_stage,
+        "issueCount": issue_count,
+        "issueReasons": issue_reasons,
+        "selectedLibraries": selected_libraries,
+        "repairTriggeredByValidator": validation_details.repair_triggered_by_validator.unwrap_or(false),
+        "repairedAfterRetry": run.repair_attempted || run.stage == "repair",
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -437,6 +809,7 @@ struct AiStreamChunkEvent {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestAiConnectionOptions {
+    source_id: Option<String>,
     base_url: String,
     model: String,
     token: Option<String>,
@@ -703,16 +1076,7 @@ pub fn list_ai_shape_library_packs(
     options: Option<ListAiShapeLibraryPacksOptions>,
 ) -> Result<Vec<capability::ShapeLibraryPack>, String> {
     let tool_filter = options.and_then(|options| options.tool);
-    builtin_shape_library_packs()?
-        .iter()
-        .filter(|pack| {
-            tool_filter
-                .as_ref()
-                .map(|tool| tool == &pack.tool)
-                .unwrap_or(true)
-        })
-        .map(hydrate_shape_library_pack)
-        .collect::<Result<Vec<_>, _>>()
+    hydrated_builtin_shape_library_packs(tool_filter.as_ref())
 }
 
 #[tauri::command]
@@ -723,75 +1087,150 @@ pub fn get_ai_shape_library_detail(
 }
 
 #[tauri::command]
-pub fn validate_ai_drawio_semantics(
-    options: ValidateAiDrawioSemanticsOptions,
-) -> Result<capability::AiSemanticValidationResult, String> {
-    validate_drawio_semantics(options.xml.as_str(), options.execution_plan.as_ref())
+pub fn validate_ai_drawio_artifact(
+    options: ValidateAiDrawioArtifactOptions,
+) -> Result<capability::AiDrawioArtifactValidationResult, String> {
+    validate_drawio_artifact(options.xml.as_str(), options.capability_plan.as_ref())
 }
 
 #[tauri::command]
-pub fn list_ai_skills(
+pub fn validate_ai_drawio_semantics(
+    options: ValidateAiDrawioSemanticsOptions,
+) -> Result<capability::AiSemanticValidationResult, String> {
+    validate_drawio_semantics(options.xml.as_str(), options.capability_plan.as_ref())
+}
+
+#[tauri::command]
+pub fn list_skill_packages(
     app: AppHandle,
-    options: Option<ListAiSkillsOptions>,
-) -> Result<Vec<capability::AiSkillDescriptor>, String> {
-    list_skill_descriptors(
+    options: Option<ListSkillPackagesOptions>,
+) -> Result<Vec<capability::SkillPackageDescriptor>, String> {
+    list_registered_skill_packages(
         &app,
         options.as_ref().and_then(|options| options.tool.as_ref()),
+        options
+            .as_ref()
+            .and_then(|options| options.workspace_root.as_deref()),
     )
 }
 
 #[tauri::command]
-pub fn import_ai_skill_package(
+pub fn get_workspace_capability_trust_status(
     app: AppHandle,
-    options: ImportAiSkillPackageOptions,
-) -> Result<capability::AiSkillDescriptor, String> {
-    import_local_ai_skill_package(&app, &options.package_path)
+    options: WorkspaceCapabilityTrustOptions,
+) -> Result<capability::WorkspaceCapabilityTrustStatus, String> {
+    get_workspace_capability_trust(&app, &options.workspace_root)
 }
 
 #[tauri::command]
-pub fn remove_ai_skill(app: AppHandle, options: RemoveAiSkillOptions) -> Result<bool, String> {
-    remove_local_ai_skill(&app, &options)
+pub fn set_workspace_capability_trust_status(
+    app: AppHandle,
+    options: SetWorkspaceCapabilityTrustOptions,
+) -> Result<capability::WorkspaceCapabilityTrustStatus, String> {
+    set_workspace_capability_trust(&app, &options.workspace_root, options.trusted)
 }
 
 #[tauri::command]
-pub fn set_ai_skill_enabled(
+pub fn create_skill_package(
     app: AppHandle,
-    options: SetAiSkillEnabledOptions,
-) -> Result<capability::AiSkillDescriptor, String> {
-    set_local_ai_skill_enabled(&app, &options)
+    options: CreateSkillPackageOptions,
+) -> Result<capability::SkillPackageDescriptor, String> {
+    create_local_skill_package(&app, &options)
 }
 
 #[tauri::command]
-pub fn resolve_ai_execution_plan(
+pub fn install_skill_package(
     app: AppHandle,
-    state: State<AiExecutionPlanState>,
-    options: ResolveAiExecutionPlanOptions,
-) -> Result<ResolveAiExecutionPlanResult, String> {
-    resolve_execution_plan(&app, &state, options)
+    options: InstallSkillPackageOptions,
+) -> Result<capability::SkillPackageDescriptor, String> {
+    install_local_skill_package(&app, &options)
+}
+
+#[tauri::command]
+pub fn uninstall_skill_package(
+    app: AppHandle,
+    options: UninstallSkillPackageOptions,
+) -> Result<bool, String> {
+    uninstall_local_skill_package(&app, &options)
+}
+
+#[tauri::command]
+pub fn set_skill_package_enabled(
+    app: AppHandle,
+    options: SetSkillPackageEnabledOptions,
+) -> Result<capability::SkillPackageDescriptor, String> {
+    set_local_skill_package_enabled(&app, &options)
+}
+
+#[tauri::command]
+pub fn resolve_capability_plan(
+    app: AppHandle,
+    state: State<CapabilityPlanState>,
+    options: ResolveCapabilityPlanOptions,
+) -> Result<ResolveCapabilityPlanResult, String> {
+    resolve_capability_plan_snapshot(&app, &state, options)
+}
+
+fn build_ai_settings_snapshot(
+    app: &AppHandle,
+    settings: &AiSettingsFile,
+) -> Result<AiSettingsSnapshot, String> {
+    let sources = settings
+        .sources
+        .iter()
+        .map(|source| {
+            let token_configured = read_ai_token_for_source(app, &source.id)?.is_some();
+            Ok(AiSourceSettingsSnapshot {
+                id: source.id.clone(),
+                name: source.name.clone(),
+                base_url: source.base_url.clone(),
+                model: source.model.clone(),
+                runtime_profile: source.runtime_profile.clone(),
+                token_configured,
+                runtime_diagnostics: build_source_runtime_diagnostics(source),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let active_source = sources
+        .iter()
+        .find(|source| source.id == settings.active_source_id)
+        .cloned()
+        .or_else(|| sources.first().cloned())
+        .unwrap_or(AiSourceSettingsSnapshot {
+            id: DEFAULT_AI_SOURCE_ID.into(),
+            name: DEFAULT_AI_SOURCE_NAME.into(),
+            base_url: String::new(),
+            model: String::new(),
+            runtime_profile: AiProviderRuntimeProfile::default(),
+            token_configured: false,
+            runtime_diagnostics: None,
+        });
+
+    Ok(AiSettingsSnapshot {
+        enabled: settings.enabled,
+        active_source_id: active_source.id.clone(),
+        sources,
+        base_url: active_source.base_url,
+        model: active_source.model,
+        runtime_profile: active_source.runtime_profile,
+        system_prompt_template: settings.system_prompt_template.clone(),
+        user_prompt_template: settings.user_prompt_template.clone(),
+        drawio_system_prompt_template: settings.drawio_system_prompt_template.clone(),
+        drawio_user_prompt_template: settings.drawio_user_prompt_template.clone(),
+        mindmap_system_prompt_template: settings.mindmap_system_prompt_template.clone(),
+        mindmap_user_prompt_template: settings.mindmap_user_prompt_template.clone(),
+        token_configured: active_source.token_configured,
+        runtime_supported: true,
+        runtime_diagnostics: active_source.runtime_diagnostics,
+    })
 }
 
 #[tauri::command]
 pub fn load_ai_settings(app: AppHandle) -> Result<AiSettingsSnapshot, String> {
     let file_settings = read_ai_settings_file(&ai_settings_path(&app)?)
         .map_err(|error| log_ai_error("load_ai_settings.read_file", error))?;
-    let token_configured = read_ai_token(&app)
-        .map_err(|error| log_ai_error("load_ai_settings.read_token", error))?
-        .is_some();
-
-    Ok(AiSettingsSnapshot {
-        enabled: file_settings.enabled,
-        base_url: file_settings.base_url,
-        model: file_settings.model,
-        runtime_profile: file_settings.runtime_profile,
-        system_prompt_template: file_settings.system_prompt_template,
-        user_prompt_template: file_settings.user_prompt_template,
-        drawio_system_prompt_template: file_settings.drawio_system_prompt_template,
-        drawio_user_prompt_template: file_settings.drawio_user_prompt_template,
-        mindmap_system_prompt_template: file_settings.mindmap_system_prompt_template,
-        mindmap_user_prompt_template: file_settings.mindmap_user_prompt_template,
-        token_configured,
-        runtime_supported: true,
-    })
+    build_ai_settings_snapshot(&app, &file_settings)
+        .map_err(|error| log_ai_error("load_ai_settings.snapshot", error))
 }
 
 #[tauri::command]
@@ -799,38 +1238,85 @@ pub fn save_ai_settings(
     app: AppHandle,
     options: SaveAiSettingsOptions,
 ) -> Result<AiSettingsSnapshot, String> {
-    let next_settings = AiSettingsFile {
-        enabled: options.enabled,
-        base_url: normalize_base_url(&options.base_url),
-        model: options.model.trim().to_string(),
-        runtime_profile: options.runtime_profile.unwrap_or_default(),
+    let SaveAiSettingsOptions {
+        enabled,
+        active_source_id,
+        sources,
+        base_url,
+        model,
+        runtime_profile,
+        system_prompt_template,
+        user_prompt_template,
+        drawio_system_prompt_template,
+        drawio_user_prompt_template,
+        mindmap_system_prompt_template,
+        mindmap_user_prompt_template,
+        token_source_id,
+        token,
+        clear_token,
+    } = options;
+    let previous_settings = read_ai_settings_file(&ai_settings_path(&app)?)
+        .map_err(|error| log_ai_error("save_ai_settings.read_file", error))?;
+    let requested_sources = if sources.is_empty() {
+        vec![SaveAiSourceSettingsOptions {
+            id: DEFAULT_AI_SOURCE_ID.into(),
+            name: DEFAULT_AI_SOURCE_NAME.into(),
+            base_url: base_url.clone(),
+            model: model.clone(),
+            runtime_profile: runtime_profile.clone(),
+        }]
+    } else {
+        sources
+    };
+    let next_settings = normalize_ai_settings_file(AiSettingsFile {
+        enabled,
+        base_url: normalize_base_url(&base_url),
+        model: model.trim().to_string(),
+        runtime_profile: runtime_profile.clone().unwrap_or_default(),
+        active_source_id,
+        sources: requested_sources
+            .into_iter()
+            .map(|source| AiSourceSettingsFile {
+                id: source.id,
+                name: source.name,
+                base_url: source.base_url,
+                model: source.model,
+                runtime_profile: source.runtime_profile.unwrap_or_default(),
+            })
+            .collect(),
         system_prompt_template: normalize_prompt_template(
-            options.system_prompt_template.as_deref(),
+            system_prompt_template.as_deref(),
             DEFAULT_SYSTEM_PROMPT_TEMPLATE,
         ),
         user_prompt_template: normalize_prompt_template(
-            options.user_prompt_template.as_deref(),
+            user_prompt_template.as_deref(),
             DEFAULT_USER_PROMPT_TEMPLATE,
         ),
         drawio_system_prompt_template: normalize_prompt_template(
-            options.drawio_system_prompt_template.as_deref(),
+            drawio_system_prompt_template.as_deref(),
             DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE,
         ),
         drawio_user_prompt_template: normalize_prompt_template(
-            options.drawio_user_prompt_template.as_deref(),
+            drawio_user_prompt_template.as_deref(),
             DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
         ),
         mindmap_system_prompt_template: normalize_prompt_template(
-            options.mindmap_system_prompt_template.as_deref(),
+            mindmap_system_prompt_template.as_deref(),
             DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
         ),
         mindmap_user_prompt_template: normalize_prompt_template(
-            options.mindmap_user_prompt_template.as_deref(),
+            mindmap_user_prompt_template.as_deref(),
             DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
         ),
-    };
-    let next_token = options.token.unwrap_or_default().trim().to_string();
-    let clear_token = options.clear_token.unwrap_or(false);
+    });
+    let next_token = token.unwrap_or_default().trim().to_string();
+    let clear_token = clear_token.unwrap_or(false);
+    let token_source_id = token_source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&next_settings.active_source_id)
+        .to_string();
 
     if next_settings.enabled && next_settings.base_url.is_empty() {
         return Err(log_ai_error(
@@ -846,22 +1332,34 @@ pub fn save_ai_settings(
         ));
     }
 
+    let removed_source_ids = previous_settings
+        .sources
+        .iter()
+        .filter(|source| !next_settings.sources.iter().any(|next| next.id == source.id))
+        .map(|source| source.id.clone())
+        .collect::<Vec<_>>();
+
     if clear_token {
-        clear_ai_token(&app)
+        clear_ai_token_for_source(&app, &token_source_id)
             .map_err(|error| log_ai_error("save_ai_settings.clear_token", error))?;
     }
 
     if !next_token.is_empty() {
-        write_ai_token(&app, &next_token)
+        write_ai_token_for_source(&app, &token_source_id, &next_token)
             .map_err(|error| log_ai_error("save_ai_settings.write_token", error))?;
     }
 
-    let token_configured = read_ai_token(&app)
+    for removed_source_id in removed_source_ids {
+        clear_ai_token_for_source(&app, &removed_source_id)
+            .map_err(|error| log_ai_error("save_ai_settings.cleanup_token", error))?;
+    }
+
+    let token_configured = read_ai_token_for_source(&app, &next_settings.active_source_id)
         .map_err(|error| log_ai_error("save_ai_settings.verify_token", error))?
         .is_some();
     if next_settings.enabled && !token_configured {
         let message = if !next_token.is_empty() {
-            "AI+ could not verify the locally encrypted API token. Remove ai-token.bin and try again."
+            "AI+ could not verify the locally encrypted API token. Remove the saved AI token file and try again."
         } else {
             "AI+ requires a saved API token when enabled."
         };
@@ -870,21 +1368,8 @@ pub fn save_ai_settings(
 
     write_ai_settings_file(&ai_settings_path(&app)?, &next_settings)
         .map_err(|error| log_ai_error("save_ai_settings.write_file", error))?;
-
-    Ok(AiSettingsSnapshot {
-        enabled: next_settings.enabled,
-        base_url: next_settings.base_url,
-        model: next_settings.model,
-        runtime_profile: next_settings.runtime_profile,
-        system_prompt_template: next_settings.system_prompt_template,
-        user_prompt_template: next_settings.user_prompt_template,
-        drawio_system_prompt_template: next_settings.drawio_system_prompt_template,
-        drawio_user_prompt_template: next_settings.drawio_user_prompt_template,
-        mindmap_system_prompt_template: next_settings.mindmap_system_prompt_template,
-        mindmap_user_prompt_template: next_settings.mindmap_user_prompt_template,
-        token_configured,
-        runtime_supported: true,
-    })
+    build_ai_settings_snapshot(&app, &next_settings)
+        .map_err(|error| log_ai_error("save_ai_settings.snapshot", error))
 }
 
 #[tauri::command]
@@ -894,24 +1379,31 @@ pub async fn generate_ai_mermaid(
 ) -> Result<GenerateAiMermaidResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mermaid")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_mermaid.input_sources",
     )?;
     log::info!(
-        "ai.generate.request host={} merge_mode={}",
+        "ai.generate.request host={} action={} merge_mode={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false)
+        action.as_str(),
+        merge_mode
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_generate_payload(
         &app,
@@ -919,6 +1411,8 @@ pub async fn generate_ai_mermaid(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         false,
     )?;
     let body = send_ai_request(
@@ -960,26 +1454,33 @@ pub async fn generate_ai_mermaid_stream(
 ) -> Result<GenerateAiMermaidResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mermaid_stream")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_mermaid_stream.input_sources",
     )?;
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
-        "ai.generate.stream.request host={} merge_mode={} request_token={}",
+        "ai.generate.stream.request host={} action={} merge_mode={} request_token={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false),
+        action.as_str(),
+        merge_mode,
         request_token
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_generate_payload(
         &app,
@@ -987,6 +1488,8 @@ pub async fn generate_ai_mermaid_stream(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         true,
     )?;
     let content = send_ai_request_streaming(
@@ -1025,24 +1528,31 @@ pub async fn generate_ai_drawio(
 ) -> Result<GenerateAiDrawioResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_drawio")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_drawio.input_sources",
     )?;
     log::info!(
-        "ai.generate.drawio.request host={} merge_mode={}",
+        "ai.generate.drawio.request host={} action={} merge_mode={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false)
+        action.as_str(),
+        merge_mode
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_drawio_generate_payload(
         &app,
@@ -1050,6 +1560,8 @@ pub async fn generate_ai_drawio(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         false,
     )?;
     let body = send_ai_request(
@@ -1103,26 +1615,33 @@ pub async fn generate_ai_drawio_stream(
 ) -> Result<GenerateAiDrawioResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_drawio_stream")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_drawio_stream.input_sources",
     )?;
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
-        "ai.generate.drawio.stream.request host={} merge_mode={} request_token={}",
+        "ai.generate.drawio.stream.request host={} action={} merge_mode={} request_token={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false),
+        action.as_str(),
+        merge_mode,
         request_token
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_drawio_generate_payload(
         &app,
@@ -1130,6 +1649,8 @@ pub async fn generate_ai_drawio_stream(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         true,
     )?;
     let content = send_ai_request_streaming(
@@ -1211,24 +1732,31 @@ pub async fn generate_ai_mindmap(
 ) -> Result<GenerateAiMindmapResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mindmap")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_mindmap.input_sources",
     )?;
     log::info!(
-        "ai.generate.mindmap.request host={} merge_mode={}",
+        "ai.generate.mindmap.request host={} action={} merge_mode={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false)
+        action.as_str(),
+        merge_mode
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_mindmap_generate_payload(
         &app,
@@ -1236,6 +1764,8 @@ pub async fn generate_ai_mindmap(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         false,
     )?;
     let body = send_ai_request(
@@ -1277,26 +1807,33 @@ pub async fn generate_ai_mindmap_stream(
 ) -> Result<GenerateAiMindmapResult, String> {
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mindmap_stream")?;
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&action);
     let input_context = resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
-        options.merge_mode.unwrap_or(false),
+        merge_mode,
         options.input_source_ids.as_deref(),
         "generate_ai_mindmap_stream.input_sources",
     )?;
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
-        "ai.generate.mindmap.stream.request host={} merge_mode={} request_token={}",
+        "ai.generate.mindmap.stream.request host={} action={} merge_mode={} request_token={}",
         endpoint_host,
-        options.merge_mode.unwrap_or(false),
+        action.as_str(),
+        merge_mode,
         request_token
     );
 
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let payload = build_mindmap_generate_payload(
         &app,
@@ -1304,6 +1841,8 @@ pub async fn generate_ai_mindmap_stream(
         &options,
         &input_context,
         execution_plan.as_ref(),
+        None,
+        None,
         true,
     )?;
     let content = send_ai_request_streaming(
@@ -1356,8 +1895,15 @@ pub async fn test_ai_connection(
         ));
     }
 
+    let token_source_id = options
+        .source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_AI_SOURCE_ID);
     let saved_token = if options.use_saved_token.unwrap_or(false) {
-        read_ai_token(&app).map_err(|error| log_ai_error("test_ai_connection.read_token", error))?
+        read_ai_token_for_source(&app, token_source_id)
+            .map_err(|error| log_ai_error("test_ai_connection.read_token", error))?
     } else {
         None
     };
@@ -1519,89 +2065,26 @@ async fn prepare_cached_url_source(
         ));
     }
 
-    let client =
-        ai_http_client().map_err(|error| log_ai_error("prepare_ai_url_source.client", error))?;
-
-    if let Ok(head_response) = client
-        .head(url.as_str())
-        .timeout(Duration::from_secs(AI_URL_FETCH_TIMEOUT_SECS))
-        .send()
-        .await
-    {
-        if let Some(content_type) = head_response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-        {
-            if content_type.to_ascii_lowercase().contains("pdf") {
-                return Err(log_ai_error(
-                    "prepare_ai_url_source.validation",
-                    "Remote PDF URLs are not imported directly. Download the PDF first, then upload it.".into(),
-                ));
-            }
-        }
-    }
-
-    let response = client
-        .get(url.as_str())
-        .timeout(Duration::from_secs(AI_URL_FETCH_TIMEOUT_SECS))
-        .send()
+    let prepared = current_url_ingestion_backend()
+        .ingest(app, normalized_url)
         .await
         .map_err(|error| {
-            log_ai_error(
-                "prepare_ai_url_source.fetch",
-                format!("Failed to fetch URL content: {error}"),
-            )
+            log_url_ingestion_error("prepare_ai_url_source", &error);
+            log_ai_error(url_ingestion_error_context(error.kind), error.message)
         })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(log_ai_error(
-            "prepare_ai_url_source.fetch",
-            format!("URL import failed with status {status}."),
-        ));
-    }
+    log_url_ingestion_success(&prepared.diagnostics);
+    let summary_url = Url::parse(&prepared.source_uri).unwrap_or_else(|_| url.clone());
 
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.contains("pdf") {
-        return Err(log_ai_error(
-            "prepare_ai_url_source.validation",
-            "Remote PDF URLs are not imported directly. Download the PDF first, then upload it."
-                .into(),
-        ));
-    }
-
-    let body = response.bytes().await.map_err(|error| {
-        log_ai_error(
-            "prepare_ai_url_source.fetch",
-            format!("Failed to read URL content: {error}"),
-        )
-    })?;
-    let mut reader = Cursor::new(body.to_vec());
-    let extracted = readability::extractor::extract(&mut reader, &url).map_err(|error| {
-        log_ai_error(
-            "prepare_ai_url_source.extract",
-            format!("Failed to extract page content: {error}"),
-        )
-    })?;
-    let extracted_text = if !extracted.content.trim().is_empty() {
-        html2md::parse_html(&extracted.content)
-    } else {
-        extracted.text
-    };
-    let normalized = normalize_text_source_content(&extracted_text)
-        .map_err(|error| log_ai_error("prepare_ai_url_source.normalize", error))?;
     let summary = AiInputSourceSummary {
         id: next_ai_input_source_id(app)?,
         kind: AiInputSourceKind::Url,
-        name: normalize_url_source_name(&url, &extracted.title),
-        mime_type: Some("text/html".into()),
-        char_count: Some(normalized.chars().count()),
-        source_uri: Some(url.to_string()),
+        name: normalize_url_source_name(&summary_url, &prepared.title),
+        mime_type: prepared
+            .mime_type
+            .clone()
+            .or_else(|| Some("text/html".into())),
+        char_count: Some(prepared.text.chars().count()),
+        source_uri: Some(prepared.source_uri.clone()),
         preview_data_url: None,
     };
     insert_cached_source(
@@ -1609,10 +2092,701 @@ async fn prepare_cached_url_source(
         summary.clone(),
         CachedAiInputSource::Text(CachedTextSource {
             summary: summary.clone(),
-            text: normalized,
+            text: prepared.text,
         }),
     )?;
     Ok(summary)
+}
+
+fn current_url_ingestion_backend() -> UrlIngestionBackend {
+    UrlIngestionBackend::HttpText(HttpTextBackend)
+}
+
+impl HttpTextBackend {
+    async fn ingest(
+        &self,
+        _app: &AppHandle,
+        raw_url: &str,
+    ) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+        let client = url_ingestion_http_client().map_err(|error| {
+            UrlIngestionError::new(
+                UrlIngestionOutcomeKind::NetworkFailure,
+                error,
+                UrlIngestionDiagnostics::default(),
+            )
+        })?;
+        let accept_language = preferred_url_fetch_accept_language();
+        self.ingest_with_client(client, raw_url, &accept_language).await
+    }
+
+    async fn ingest_with_client(
+        &self,
+        client: &Client,
+        raw_url: &str,
+        accept_language: &str,
+    ) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+        let requested_url = Url::parse(raw_url).map_err(|error| {
+            UrlIngestionError::new(
+                UrlIngestionOutcomeKind::NetworkFailure,
+                format!("Invalid URL: {error}"),
+                UrlIngestionDiagnostics::default(),
+            )
+        })?;
+        let headers = build_url_fetch_headers(accept_language).map_err(|error| {
+            UrlIngestionError::new(
+                UrlIngestionOutcomeKind::NetworkFailure,
+                error,
+                UrlIngestionDiagnostics::default(),
+            )
+        })?;
+        let response = client
+            .get(requested_url.clone())
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|error| {
+                UrlIngestionError::new(
+                    UrlIngestionOutcomeKind::NetworkFailure,
+                    format!("Failed to fetch URL content: {error}"),
+                    UrlIngestionDiagnostics {
+                        final_url: Some(requested_url.to_string()),
+                        ..UrlIngestionDiagnostics::default()
+                    },
+                )
+            })?;
+        self.parse_response(requested_url, response).await
+    }
+
+    async fn parse_response(
+        &self,
+        requested_url: Url,
+        response: reqwest::Response,
+    ) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+        let status = response.status();
+        let final_url = response.url().clone();
+        let headers = response.headers().clone();
+        let content_type = headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_ascii_lowercase());
+        let diagnostics = UrlIngestionDiagnostics {
+            final_url: Some(final_url.to_string()),
+            content_type: content_type.clone(),
+            ..UrlIngestionDiagnostics::default()
+        };
+
+        if let Some(content_type) = content_type.as_deref() {
+            if content_type.contains("pdf") {
+                return Err(UrlIngestionError::new(
+                    UrlIngestionOutcomeKind::UnsupportedBinary,
+                    "Remote PDF URLs are not imported directly. Download the PDF first, then upload it.",
+                    diagnostics,
+                ));
+            }
+
+            if is_url_binary_content_type(content_type) {
+                return Err(UrlIngestionError::new(
+                    UrlIngestionOutcomeKind::UnsupportedBinary,
+                    "This URL points to a file download instead of a webpage. Download it first, then upload it.",
+                    diagnostics,
+                ));
+            }
+        }
+
+        let body = response.bytes().await.map_err(|error| {
+            UrlIngestionError::new(
+                UrlIngestionOutcomeKind::NetworkFailure,
+                format!("Failed to read URL content: {error}"),
+                diagnostics.clone(),
+            )
+        })?;
+        let html = String::from_utf8_lossy(body.as_ref()).into_owned();
+        let document = Html::parse_document(&html);
+        let page_title = extract_document_title(&document);
+
+        if is_protected_page(&html, &headers, status, &page_title) {
+            let mut protected_diagnostics = diagnostics.clone();
+            protected_diagnostics.page_title = normalize_optional_string(Some(&page_title));
+            protected_diagnostics.protected_page = true;
+            return Err(UrlIngestionError::new(
+                UrlIngestionOutcomeKind::ProtectedPage,
+                "This page is protected by a security verification challenge. Public webpage import cannot access it directly. Upload a PDF, screenshot, or copied text instead.",
+                protected_diagnostics,
+            ));
+        }
+
+        if !status.is_success() {
+            return Err(UrlIngestionError::new(
+                UrlIngestionOutcomeKind::NetworkFailure,
+                format!("URL import failed with status {status}."),
+                diagnostics,
+            ));
+        }
+
+        extract_url_text_from_html(&html, &final_url, diagnostics, Some(document))
+            .or_else(|error| {
+                if error.kind == UrlIngestionOutcomeKind::EmptyAfterExtraction
+                    && requested_url != final_url
+                {
+                    extract_url_text_from_html(
+                        &html,
+                        &requested_url,
+                        error.diagnostics.clone(),
+                        None,
+                    )
+                } else {
+                    Err(error)
+                }
+            })
+    }
+}
+
+impl BrowserSidecarBackend {
+    async fn ingest(
+        &self,
+        _app: &AppHandle,
+        _raw_url: &str,
+    ) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+        Err(UrlIngestionError::new(
+            UrlIngestionOutcomeKind::NetworkFailure,
+            "Browser sidecar URL ingestion is not configured.",
+            UrlIngestionDiagnostics::default(),
+        ))
+    }
+}
+
+fn extract_url_text_from_html(
+    html: &str,
+    page_url: &Url,
+    diagnostics: UrlIngestionDiagnostics,
+    parsed_document: Option<Html>,
+) -> Result<PreparedUrlTextSource, UrlIngestionError> {
+    let document = parsed_document.unwrap_or_else(|| Html::parse_document(html));
+    let document_title = extract_document_title(&document);
+    let meta_description = extract_document_meta_description(&document);
+    let normalized_title = normalize_optional_string(Some(&document_title));
+    let source_uri = page_url.to_string();
+    let mime_type = diagnostics.mime_type();
+    let mut short_candidate: Option<(String, UrlExtractionStrategy)> = None;
+
+    let mut reader = Cursor::new(html.as_bytes());
+    if let Ok(extracted) = readability::extractor::extract(&mut reader, page_url) {
+        if let Some(content_text) = normalize_candidate_text(&html2md::parse_html(&extracted.content)) {
+            if content_text.chars().count() >= URL_EXTRACTION_MIN_TEXT_CHARS {
+                return Ok(build_prepared_url_text_source(
+                    &preferred_page_title(&extracted.title, normalized_title.as_deref(), page_url),
+                    content_text,
+                    mime_type.clone(),
+                    source_uri.clone(),
+                    diagnostics.with_title_and_strategy(
+                        preferred_page_title(&extracted.title, normalized_title.as_deref(), page_url),
+                        UrlExtractionStrategy::ReadabilityContent,
+                    ),
+                ));
+            }
+            record_short_candidate(
+                &mut short_candidate,
+                content_text,
+                UrlExtractionStrategy::ReadabilityContent,
+            );
+        }
+
+        if let Some(text_only) = normalize_candidate_text(&extracted.text) {
+            if text_only.chars().count() >= URL_EXTRACTION_MIN_TEXT_CHARS {
+                return Ok(build_prepared_url_text_source(
+                    &preferred_page_title(&extracted.title, normalized_title.as_deref(), page_url),
+                    text_only,
+                    mime_type.clone(),
+                    source_uri.clone(),
+                    diagnostics.with_title_and_strategy(
+                        preferred_page_title(&extracted.title, normalized_title.as_deref(), page_url),
+                        UrlExtractionStrategy::ReadabilityText,
+                    ),
+                ));
+            }
+            record_short_candidate(
+                &mut short_candidate,
+                text_only,
+                UrlExtractionStrategy::ReadabilityText,
+            );
+        }
+    }
+
+    if let Some(selector_text) = extract_selector_fallback_content(&document) {
+        return Ok(build_prepared_url_text_source(
+            &preferred_page_title("", normalized_title.as_deref(), page_url),
+            selector_text,
+            mime_type.clone(),
+            source_uri.clone(),
+            diagnostics.with_title_and_strategy(
+                preferred_page_title("", normalized_title.as_deref(), page_url),
+                UrlExtractionStrategy::MainContentSelector,
+            ),
+        ));
+    }
+
+    if let Some((text, strategy)) = short_candidate {
+        return Ok(build_prepared_url_text_source(
+            &preferred_page_title("", normalized_title.as_deref(), page_url),
+            text,
+            mime_type.clone(),
+            source_uri.clone(),
+            diagnostics.with_title_and_strategy(
+                preferred_page_title("", normalized_title.as_deref(), page_url),
+                strategy,
+            ),
+        ));
+    }
+
+    if let Some(summary_text) = extract_structured_summary_content(&document, normalized_title.as_deref(), meta_description.as_deref()) {
+        return Ok(build_prepared_url_text_source(
+            &preferred_page_title("", normalized_title.as_deref(), page_url),
+            summary_text,
+            mime_type,
+            source_uri,
+            diagnostics.with_title_and_strategy(
+                preferred_page_title("", normalized_title.as_deref(), page_url),
+                UrlExtractionStrategy::StructuredSummary,
+            ),
+        ));
+    }
+
+    Err(UrlIngestionError::new(
+        UrlIngestionOutcomeKind::EmptyAfterExtraction,
+        "Couldn't extract meaningful text from this page. Try uploading a PDF, screenshot, or pasted excerpt instead.",
+        diagnostics.with_title(normalized_title),
+    ))
+}
+
+fn build_prepared_url_text_source(
+    title: &str,
+    text: String,
+    mime_type: Option<String>,
+    source_uri: String,
+    diagnostics: UrlIngestionDiagnostics,
+) -> PreparedUrlTextSource {
+    PreparedUrlTextSource {
+        title: title.to_string(),
+        text,
+        mime_type,
+        source_uri,
+        diagnostics,
+    }
+}
+
+fn record_short_candidate(
+    slot: &mut Option<(String, UrlExtractionStrategy)>,
+    text: String,
+    strategy: UrlExtractionStrategy,
+) {
+    let next_len = text.chars().count();
+    if slot
+        .as_ref()
+        .map(|(current, _)| current.chars().count() >= next_len)
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    *slot = Some((text, strategy));
+}
+
+fn normalize_candidate_text(value: &str) -> Option<String> {
+    normalize_text_source_content(value).ok()
+}
+
+fn extract_selector_fallback_content(document: &Html) -> Option<String> {
+    let content_selector = Selector::parse("p, li, td, th, tr").ok()?;
+    let mut best: Option<(usize, String, String)> = None;
+
+    for selector_text in [
+        ".help-center-document",
+        ".help-content",
+        ".support-main",
+        "article",
+        "main",
+        "[role='main']",
+        ".article",
+        ".markdown-body",
+        ".doc-body",
+        "#content",
+        "#main",
+        ".content",
+    ] {
+        let Ok(selector) = Selector::parse(selector_text) else {
+            continue;
+        };
+
+        for element in document.select(&selector) {
+            let text = collect_element_text(&element);
+            let length = text.chars().count();
+            if length < 120 {
+                continue;
+            }
+
+            let structure_bonus = element.select(&content_selector).take(48).count() * 80;
+            let selector_bonus = match selector_text {
+                ".help-center-document" | ".help-content" | "article" | "main" | "[role='main']" => 600,
+                ".support-main" | ".article" | ".markdown-body" | ".doc-body" => 300,
+                _ => 120,
+            };
+            let score = length + structure_bonus + selector_bonus;
+            let inner_html = element.inner_html();
+
+            if best
+                .as_ref()
+                .map(|(best_score, _, _)| *best_score >= score)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+
+            best = Some((score, inner_html, text));
+        }
+    }
+
+    let (_, inner_html, plain_text) = best?;
+    normalize_candidate_text(&html2md::parse_html(&inner_html))
+        .or_else(|| normalize_candidate_text(&plain_text))
+}
+
+fn extract_structured_summary_content(
+    document: &Html,
+    title: Option<&str>,
+    meta_description: Option<&str>,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut seen = HashSet::new();
+
+    push_unique_line(
+        &mut lines,
+        &mut seen,
+        title.map(|value| format!("# {value}")).as_deref(),
+    );
+    push_unique_line(&mut lines, &mut seen, meta_description);
+
+    collect_selector_lines(document, "h1, h2", 8, &mut lines, &mut seen, |text| {
+        format!("## {text}")
+    });
+    collect_selector_lines(document, "p", 10, &mut lines, &mut seen, |text| {
+        text.to_string()
+    });
+    collect_selector_lines(document, "li", 24, &mut lines, &mut seen, |text| {
+        format!("- {text}")
+    });
+    collect_table_row_lines(document, 12, &mut lines, &mut seen);
+
+    normalize_candidate_text(&lines.join("\n\n"))
+}
+
+fn collect_selector_lines<F>(
+    document: &Html,
+    selector_text: &str,
+    limit: usize,
+    lines: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    formatter: F,
+) where
+    F: Fn(&str) -> String,
+{
+    let Ok(selector) = Selector::parse(selector_text) else {
+        return;
+    };
+    let mut added = 0usize;
+
+    for element in document.select(&selector) {
+        if added >= limit {
+            break;
+        }
+
+        let text = collect_element_text(&element);
+        if text.chars().count() < 8 {
+            continue;
+        }
+
+        if push_unique_line(lines, seen, Some(&formatter(&text))) {
+            added += 1;
+        }
+    }
+}
+
+fn collect_table_row_lines(
+    document: &Html,
+    limit: usize,
+    lines: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    let Ok(row_selector) = Selector::parse("tr") else {
+        return;
+    };
+    let Ok(cell_selector) = Selector::parse("th, td") else {
+        return;
+    };
+    let mut added = 0usize;
+
+    for row in document.select(&row_selector) {
+        if added >= limit {
+            break;
+        }
+
+        let cells = row
+            .select(&cell_selector)
+            .map(|cell| collect_element_text(&cell))
+            .filter(|value| value.chars().count() >= 2)
+            .collect::<Vec<_>>();
+        if cells.len() < 2 {
+            continue;
+        }
+
+        let line = format!("- {}", cells.join(" | "));
+        if push_unique_line(lines, seen, Some(&line)) {
+            added += 1;
+        }
+    }
+}
+
+fn push_unique_line(
+    lines: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    value: Option<&str>,
+) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let normalized = collapse_whitespace(value);
+    if normalized.is_empty() || !seen.insert(normalized.clone()) {
+        return false;
+    }
+
+    lines.push(normalized);
+    true
+}
+
+fn collect_element_text(element: &scraper::ElementRef<'_>) -> String {
+    collapse_whitespace(&element.text().collect::<Vec<_>>().join(" "))
+}
+
+fn extract_document_title(document: &Html) -> String {
+    for selector_text in ["title", "h1", "meta[property='og:title']"] {
+        let Ok(selector) = Selector::parse(selector_text) else {
+            continue;
+        };
+
+        if selector_text.starts_with("meta[") {
+            if let Some(value) = document
+                .select(&selector)
+                .find_map(|element| element.value().attr("content"))
+            {
+                let normalized = collapse_whitespace(value);
+                if !normalized.is_empty() {
+                    return normalized;
+                }
+            }
+            continue;
+        }
+
+        if let Some(element) = document.select(&selector).next() {
+            let normalized = collect_element_text(&element);
+            if !normalized.is_empty() {
+                return normalized;
+            }
+        }
+    }
+
+    String::new()
+}
+
+fn extract_document_meta_description(document: &Html) -> Option<String> {
+    let selector = Selector::parse("meta[name='description'], meta[property='og:description']").ok()?;
+    document
+        .select(&selector)
+        .find_map(|element| element.value().attr("content"))
+        .map(collapse_whitespace)
+        .filter(|value| !value.is_empty())
+}
+
+fn preferred_page_title(extracted_title: &str, document_title: Option<&str>, url: &Url) -> String {
+    let candidate = normalize_optional_string(Some(extracted_title))
+        .or_else(|| normalize_optional_string(document_title))
+        .unwrap_or_default();
+    if !candidate.is_empty() {
+        return candidate;
+    }
+
+    normalize_url_source_name(url, "")
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_protected_page(
+    html: &str,
+    headers: &HeaderMap,
+    status: StatusCode,
+    page_title: &str,
+) -> bool {
+    let lower_html = html.to_ascii_lowercase();
+    let lower_title = page_title.to_ascii_lowercase();
+    let server = headers
+        .get(SERVER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let strong_vendor_signal = server.contains("tencentedgeone")
+        || lower_html.contains("protected by tencent cloud edgeone")
+        || lower_html.contains("teocaptchawidget")
+        || lower_html.contains("managed challenge")
+        || lower_html.contains("cf-chl")
+        || lower_html.contains("hcaptcha")
+        || lower_html.contains("g-recaptcha");
+    let title_signal = lower_title.contains("security verification")
+        || lower_title.contains("just a moment")
+        || lower_title.contains("attention required");
+    let body_signal = lower_html.contains("security verification")
+        || lower_html.contains("verify you are human")
+        || lower_html.contains("please check the box below")
+        || lower_html.contains("captcha")
+        || lower_html.contains("you will be redirected once the verification is complete");
+    let suspicious_status = matches!(status.as_u16(), 403 | 429 | 503 | 567);
+
+    strong_vendor_signal || (title_signal && body_signal) || (suspicious_status && (title_signal || body_signal))
+}
+
+fn build_url_fetch_headers(accept_language: &str) -> Result<HeaderMap, String> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        USER_AGENT,
+        HeaderValue::from_static(URL_FETCH_BROWSER_USER_AGENT),
+    );
+    headers.insert(ACCEPT, HeaderValue::from_static(URL_FETCH_ACCEPT));
+    headers.insert(
+        ACCEPT_LANGUAGE,
+        HeaderValue::from_str(accept_language)
+            .map_err(|error| format!("Invalid Accept-Language header: {error}"))?,
+    );
+    headers.insert(UPGRADE_INSECURE_REQUESTS, HeaderValue::from_static("1"));
+    Ok(headers)
+}
+
+fn preferred_url_fetch_accept_language() -> String {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(value) = env::var(key) else {
+            continue;
+        };
+        let lowered = value
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        if lowered.starts_with("zh") {
+            return "zh-CN,zh;q=0.9,en;q=0.8".into();
+        }
+        if lowered.starts_with("en") {
+            return "en-US,en;q=0.9".into();
+        }
+    }
+
+    "en-US,en;q=0.9".into()
+}
+
+fn is_url_binary_content_type(content_type: &str) -> bool {
+    let normalized = content_type.to_ascii_lowercase();
+    normalized.starts_with("image/")
+        || normalized.starts_with("audio/")
+        || normalized.starts_with("video/")
+        || normalized.contains("application/octet-stream")
+        || normalized.contains("application/zip")
+}
+
+fn url_ingestion_error_context(kind: UrlIngestionOutcomeKind) -> &'static str {
+    match kind {
+        UrlIngestionOutcomeKind::UnsupportedBinary | UrlIngestionOutcomeKind::ProtectedPage => {
+            "prepare_ai_url_source.validation"
+        }
+        UrlIngestionOutcomeKind::EmptyAfterExtraction => "prepare_ai_url_source.extract",
+        UrlIngestionOutcomeKind::NetworkFailure => "prepare_ai_url_source.fetch",
+        UrlIngestionOutcomeKind::Ok => "prepare_ai_url_source",
+    }
+}
+
+fn log_url_ingestion_success(diagnostics: &UrlIngestionDiagnostics) {
+    log::info!(
+        "ai.url_ingestion outcome={} final_url={} content_type={} protected_page={} strategy={} title={}",
+        UrlIngestionOutcomeKind::Ok.as_str(),
+        diagnostics.final_url.as_deref().unwrap_or(""),
+        diagnostics.content_type.as_deref().unwrap_or(""),
+        diagnostics.protected_page,
+        diagnostics
+            .extraction_strategy
+            .map(UrlExtractionStrategy::as_str)
+            .unwrap_or(""),
+        diagnostics.page_title.as_deref().unwrap_or(""),
+    );
+}
+
+fn log_url_ingestion_error(context: &str, error: &UrlIngestionError) {
+    log::warn!(
+        "ai.url_ingestion outcome={} context={} final_url={} content_type={} protected_page={} strategy={} title={} message={}",
+        error.kind.as_str(),
+        context,
+        error.diagnostics.final_url.as_deref().unwrap_or(""),
+        error.diagnostics.content_type.as_deref().unwrap_or(""),
+        error.diagnostics.protected_page,
+        error
+            .diagnostics
+            .extraction_strategy
+            .map(UrlExtractionStrategy::as_str)
+            .unwrap_or(""),
+        error.diagnostics.page_title.as_deref().unwrap_or(""),
+        error.message,
+    );
+}
+
+impl UrlIngestionOutcomeKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::ProtectedPage => "protected_page",
+            Self::UnsupportedBinary => "unsupported_binary",
+            Self::EmptyAfterExtraction => "empty_after_extraction",
+            Self::NetworkFailure => "network_failure",
+        }
+    }
+}
+
+impl UrlExtractionStrategy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadabilityContent => "readability_content",
+            Self::ReadabilityText => "readability_text",
+            Self::MainContentSelector => "main_content_selector",
+            Self::StructuredSummary => "structured_summary",
+        }
+    }
+}
+
+impl UrlIngestionDiagnostics {
+    fn with_title(&self, title: Option<String>) -> Self {
+        let mut next = self.clone();
+        next.page_title = title;
+        next
+    }
+
+    fn with_title_and_strategy(&self, title: String, strategy: UrlExtractionStrategy) -> Self {
+        let mut next = self.clone();
+        next.page_title = Some(title);
+        next.extraction_strategy = Some(strategy);
+        next
+    }
+
+    fn mime_type(&self) -> Option<String> {
+        self.content_type
+            .as_deref()
+            .map(|value| value.split(';').next().unwrap_or(value).trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
 }
 
 fn next_ai_input_source_id(app: &AppHandle) -> Result<String, String> {
@@ -1782,6 +2956,173 @@ fn ai_token_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(ai_config_dir(app)?.join(AI_TOKEN_FILE_NAME))
 }
 
+fn ai_token_path_for_source(app: &AppHandle, source_id: &str) -> Result<PathBuf, String> {
+    let normalized_source_id = normalize_optional_string(Some(source_id))
+        .unwrap_or_else(|| DEFAULT_AI_SOURCE_ID.to_string());
+    if normalized_source_id == DEFAULT_AI_SOURCE_ID {
+        return ai_token_path(app);
+    }
+
+    let digest = Sha256::digest(normalized_source_id.as_bytes());
+    let file_name = format!(
+        "{}{:02x}{:02x}{:02x}{:02x}.bin",
+        AI_TOKEN_FILE_PREFIX, digest[0], digest[1], digest[2], digest[3]
+    );
+    Ok(ai_config_dir(app)?.join(file_name))
+}
+
+fn normalize_source_id(value: &str, fallback: &str) -> String {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        fallback.to_string()
+    } else {
+        normalized.to_string()
+    }
+}
+
+fn normalize_source_name(value: &str, index: usize) -> String {
+    let normalized = value.trim();
+    if !normalized.is_empty() {
+        return normalized.to_string();
+    }
+
+    if index == 0 {
+        DEFAULT_AI_SOURCE_NAME.to_string()
+    } else {
+        format!("Source {}", index + 1)
+    }
+}
+
+fn normalize_source_settings(source: &AiSourceSettingsFile, index: usize) -> AiSourceSettingsFile {
+    let fallback_id = if index == 0 {
+        DEFAULT_AI_SOURCE_ID.to_string()
+    } else {
+        format!("source-{}", index + 1)
+    };
+
+    AiSourceSettingsFile {
+        id: normalize_source_id(&source.id, &fallback_id),
+        name: normalize_source_name(&source.name, index),
+        base_url: normalize_base_url(&source.base_url),
+        model: source.model.trim().to_string(),
+        runtime_profile: source.runtime_profile.clone(),
+    }
+}
+
+fn normalize_source_settings_collection(
+    sources: &[AiSourceSettingsFile],
+    legacy_base_url: &str,
+    legacy_model: &str,
+    legacy_runtime_profile: &AiProviderRuntimeProfile,
+) -> Vec<AiSourceSettingsFile> {
+    let mut normalized = if sources.is_empty() {
+        vec![AiSourceSettingsFile {
+            id: DEFAULT_AI_SOURCE_ID.into(),
+            name: DEFAULT_AI_SOURCE_NAME.into(),
+            base_url: normalize_base_url(legacy_base_url),
+            model: legacy_model.trim().to_string(),
+            runtime_profile: legacy_runtime_profile.clone(),
+        }]
+    } else {
+        sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| normalize_source_settings(source, index))
+            .collect::<Vec<_>>()
+    };
+
+    let mut seen_ids = HashSet::new();
+    for (index, source) in normalized.iter_mut().enumerate() {
+        let base_id = if source.id.trim().is_empty() {
+            if index == 0 {
+                DEFAULT_AI_SOURCE_ID.to_string()
+            } else {
+                format!("source-{}", index + 1)
+            }
+        } else {
+            source.id.trim().to_string()
+        };
+        let mut next_id = base_id.clone();
+        let mut suffix = 2;
+        while seen_ids.contains(&next_id) {
+            next_id = format!("{base_id}-{suffix}");
+            suffix += 1;
+        }
+        source.id = next_id.clone();
+        if source.name.trim().is_empty() {
+            source.name = normalize_source_name("", index);
+        }
+        seen_ids.insert(next_id);
+    }
+
+    normalized
+}
+
+fn normalize_ai_settings_file(settings: AiSettingsFile) -> AiSettingsFile {
+    let normalized_sources = normalize_source_settings_collection(
+        &settings.sources,
+        &settings.base_url,
+        &settings.model,
+        &settings.runtime_profile,
+    );
+    let requested_active_source_id = normalize_source_id(
+        &settings.active_source_id,
+        normalized_sources
+            .first()
+            .map(|source| source.id.as_str())
+            .unwrap_or(DEFAULT_AI_SOURCE_ID),
+    );
+    let active_source = normalized_sources
+        .iter()
+        .find(|source| source.id == requested_active_source_id)
+        .cloned()
+        .unwrap_or_else(|| {
+            normalized_sources
+                .first()
+                .cloned()
+                .unwrap_or(AiSourceSettingsFile {
+                    id: DEFAULT_AI_SOURCE_ID.into(),
+                    name: DEFAULT_AI_SOURCE_NAME.into(),
+                    base_url: String::new(),
+                    model: String::new(),
+                    runtime_profile: AiProviderRuntimeProfile::default(),
+                })
+        });
+
+    AiSettingsFile {
+        enabled: settings.enabled,
+        active_source_id: active_source.id.clone(),
+        sources: normalized_sources,
+        base_url: active_source.base_url,
+        model: active_source.model,
+        runtime_profile: active_source.runtime_profile,
+        system_prompt_template: normalize_prompt_template(
+            Some(&settings.system_prompt_template),
+            DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+        ),
+        user_prompt_template: normalize_prompt_template(
+            Some(&settings.user_prompt_template),
+            DEFAULT_USER_PROMPT_TEMPLATE,
+        ),
+        drawio_system_prompt_template: normalize_prompt_template(
+            Some(&settings.drawio_system_prompt_template),
+            DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE,
+        ),
+        drawio_user_prompt_template: normalize_prompt_template(
+            Some(&settings.drawio_user_prompt_template),
+            DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
+        ),
+        mindmap_system_prompt_template: normalize_prompt_template(
+            Some(&settings.mindmap_system_prompt_template),
+            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
+        ),
+        mindmap_user_prompt_template: normalize_prompt_template(
+            Some(&settings.mindmap_user_prompt_template),
+            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
+        ),
+    }
+}
+
 fn read_ai_settings_file(path: &Path) -> Result<AiSettingsFile, String> {
     if !path.exists() {
         return Ok(default_ai_settings_file());
@@ -1792,58 +3133,38 @@ fn read_ai_settings_file(path: &Path) -> Result<AiSettingsFile, String> {
     let parsed: AiSettingsFile = serde_json::from_str(&text)
         .map_err(|error| format!("Failed to parse AI settings file: {error}"))?;
 
-    Ok(AiSettingsFile {
-        enabled: parsed.enabled,
-        base_url: normalize_base_url(&parsed.base_url),
-        model: parsed.model.trim().to_string(),
-        runtime_profile: parsed.runtime_profile,
-        system_prompt_template: normalize_prompt_template(
-            Some(&parsed.system_prompt_template),
-            DEFAULT_SYSTEM_PROMPT_TEMPLATE,
-        ),
-        user_prompt_template: normalize_prompt_template(
-            Some(&parsed.user_prompt_template),
-            DEFAULT_USER_PROMPT_TEMPLATE,
-        ),
-        drawio_system_prompt_template: normalize_prompt_template(
-            Some(&parsed.drawio_system_prompt_template),
-            DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE,
-        ),
-        drawio_user_prompt_template: normalize_prompt_template(
-            Some(&parsed.drawio_user_prompt_template),
-            DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
-        ),
-        mindmap_system_prompt_template: normalize_prompt_template(
-            Some(&parsed.mindmap_system_prompt_template),
-            DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE,
-        ),
-        mindmap_user_prompt_template: normalize_prompt_template(
-            Some(&parsed.mindmap_user_prompt_template),
-            DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
-        ),
-    })
+    Ok(normalize_ai_settings_file(parsed))
 }
 
 fn write_ai_settings_file(path: &Path, settings: &AiSettingsFile) -> Result<(), String> {
-    let serialized = serde_json::to_string_pretty(settings)
+    let normalized = normalize_ai_settings_file(settings.clone());
+    let serialized = serde_json::to_string_pretty(&normalized)
         .map_err(|error| format!("Failed to serialize AI settings: {error}"))?;
     fs::write(path, serialized)
         .map_err(|error| format!("Failed to write AI settings file: {error}"))
 }
 
 fn default_ai_settings_file() -> AiSettingsFile {
-    AiSettingsFile {
+    normalize_ai_settings_file(AiSettingsFile {
         enabled: false,
         base_url: String::new(),
         model: String::new(),
         runtime_profile: AiProviderRuntimeProfile::default(),
+        active_source_id: DEFAULT_AI_SOURCE_ID.into(),
+        sources: vec![AiSourceSettingsFile {
+            id: DEFAULT_AI_SOURCE_ID.into(),
+            name: DEFAULT_AI_SOURCE_NAME.into(),
+            base_url: String::new(),
+            model: String::new(),
+            runtime_profile: AiProviderRuntimeProfile::default(),
+        }],
         system_prompt_template: default_system_prompt_template(),
         user_prompt_template: default_user_prompt_template(),
         drawio_system_prompt_template: default_drawio_system_prompt_template(),
         drawio_user_prompt_template: default_drawio_user_prompt_template(),
         mindmap_system_prompt_template: default_mindmap_system_prompt_template(),
         mindmap_user_prompt_template: default_mindmap_user_prompt_template(),
-    }
+    })
 }
 
 fn default_system_prompt_template() -> String {
@@ -1897,8 +3218,8 @@ fn normalize_prompt_template(value: Option<&str>, fallback: &str) -> String {
     template.replace("\r\n", "\n")
 }
 
-fn read_ai_token(app: &AppHandle) -> Result<Option<String>, String> {
-    let path = ai_token_path(app)?;
+fn read_ai_token_for_source(app: &AppHandle, source_id: &str) -> Result<Option<String>, String> {
+    let path = ai_token_path_for_source(app, source_id)?;
     let key = derive_token_key(&machine_token_context()?);
     read_ai_token_from_path(&path, &key)
 }
@@ -1918,8 +3239,12 @@ fn read_ai_token_from_path(path: &Path, key: &[u8; 32]) -> Result<Option<String>
     Ok(Some(token))
 }
 
-fn write_ai_token(app: &AppHandle, token: &str) -> Result<(), String> {
-    let path = ai_token_path(app)?;
+fn write_ai_token_for_source(
+    app: &AppHandle,
+    source_id: &str,
+    token: &str,
+) -> Result<(), String> {
+    let path = ai_token_path_for_source(app, source_id)?;
     let key = derive_token_key(&machine_token_context()?);
     let encrypted = encrypt_ai_token_bytes(token, &key)?;
     fs::write(&path, encrypted)
@@ -1928,8 +3253,8 @@ fn write_ai_token(app: &AppHandle, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn clear_ai_token(app: &AppHandle) -> Result<(), String> {
-    let path = ai_token_path(app)?;
+fn clear_ai_token_for_source(app: &AppHandle, source_id: &str) -> Result<(), String> {
+    let path = ai_token_path_for_source(app, source_id)?;
     if !path.exists() {
         return Ok(());
     }
@@ -2042,6 +3367,22 @@ fn ai_http_client() -> Result<&'static Client, String> {
             .timeout(Duration::from_secs(AI_REQUEST_TIMEOUT_SECS))
             .build()
             .map_err(|error| format!("Failed to initialize AI client: {error}"))
+    }) {
+        Ok(client) => Ok(client),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn url_ingestion_http_client() -> Result<&'static Client, String> {
+    static URL_INGESTION_HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    match URL_INGESTION_HTTP_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(AI_URL_FETCH_TIMEOUT_SECS))
+            .cookie_store(true)
+            .referer(true)
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .build()
+            .map_err(|error| format!("Failed to initialize URL ingestion client: {error}"))
     }) {
         Ok(client) => Ok(client),
         Err(error) => Err(error.clone()),
@@ -2695,6 +4036,16 @@ fn finalize_ai_artifact_record(
         .unwrap_or("")
         .trim()
         .to_string();
+    let validation_details = options.validation_details.clone().unwrap_or_default();
+    let validation_summary = if run.tool == capability::AiTool::Drawio.as_str() {
+        Some(build_validation_outcome_summary(
+            &run,
+            options.valid,
+            &validation_details,
+        ))
+    } else {
+        None
+    };
 
     let assistant_message = insert_message(
         connection,
@@ -2725,6 +4076,7 @@ fn finalize_ai_artifact_record(
             canonical_content: canonical_content.as_str(),
             valid: options.valid,
             validation_error: validation_error.as_str(),
+            validation_summary: validation_summary.clone(),
             applied: apply,
         },
     )?;
@@ -2750,11 +4102,27 @@ fn finalize_ai_artifact_record(
             } else {
                 validation_error.clone()
             },
-            validation_errors: if validation_error.is_empty() {
-                None
-            } else {
-                Some(json!({ "validationError": validation_error }))
-            },
+            validation_errors: validation_summary.map(|summary| {
+                json!({
+                    "validationError": validation_error,
+                    "validatorFailureStage": validation_details.failure_stage,
+                    "repairTriggeredByValidator": validation_details.repair_triggered_by_validator.unwrap_or(false),
+                    "validationSummary": summary,
+                })
+            }).or_else(|| {
+                if validation_error.is_empty()
+                    && validation_details.failure_stage.is_none()
+                    && !validation_details.repair_triggered_by_validator.unwrap_or(false)
+                {
+                    None
+                } else {
+                    Some(json!({
+                        "validationError": validation_error,
+                        "validatorFailureStage": validation_details.failure_stage,
+                        "repairTriggeredByValidator": validation_details.repair_triggered_by_validator.unwrap_or(false),
+                    }))
+                }
+            }),
             artifact_applied: apply,
             assistant_message_id: Some(assistant_message.id),
         },
@@ -2780,7 +4148,14 @@ async fn start_ai_conversation_run(
 
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "start_ai_run")?;
-    let merge_mode = options.merge_mode.unwrap_or(false);
+    let requested_action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
+    let merge_mode = action_uses_current_document(&requested_action);
+    let execution_stage =
+        resolve_requested_execution_stage(&requested_action, options.execution_stage.clone());
     let input_context = resolve_message_input_context(
         &app,
         &connection,
@@ -2790,8 +4165,8 @@ async fn start_ai_conversation_run(
     )?;
     let execution_plan = resolve_optional_execution_plan(
         &app,
-        options.execution_plan_id.as_deref(),
-        options.execution_snapshot_hash.as_deref(),
+        options.capability_plan_id.as_deref(),
+        options.capability_snapshot_hash.as_deref(),
     )?;
     let requested_runtime_profile = options
         .runtime_profile_override
@@ -2804,34 +4179,25 @@ async fn start_ai_conversation_run(
         provider_capabilities.clone(),
         true,
     );
+    let workspace_rules = load_trusted_workspace_rules(&app, options.workspace_root.as_deref())?;
     let prompt_snapshot = build_prompt_snapshot_value(&tool, &settings);
-    let request_meta = json!({
-        "mergeMode": merge_mode,
-        "shellMode": normalize_shell_mode(options.shell_mode.as_deref()),
-        "conversationId": conversation.id,
-        "userMessageId": user_message.id,
-        "filePath": conversation.file_path,
-        "documentKind": conversation.document_kind,
-        "validationError": options.validation_error.as_deref().unwrap_or(""),
-        "requestedRuntimeProfile": requested_runtime_profile.as_str(),
-        "runtimeProfile": runtime_selection.runtime_profile.as_str(),
-        "providerAdapter": runtime_selection.provider_adapter.as_str(),
-        "toolProtocolVersion": runtime_selection.tool_protocol_version,
-        "providerCapabilities": runtime_selection.provider_capabilities,
-        "validationSummary": {
-            "semanticValidator": if tool == capability::AiTool::Drawio {
-                "backend-ready"
-            } else {
-                "none"
-            },
-            "semanticStatus": "pending",
-            "selectedLibraries": execution_plan
-                .as_ref()
-                .map(|plan| plan.selected_library_ids.clone())
-                .unwrap_or_default(),
-        },
-        "runtimeFallbackReason": runtime_selection.fallback_reason,
-    });
+    let request_meta = build_run_request_meta(
+        &tool,
+        merge_mode,
+        &requested_action,
+        options.shell_mode.as_deref(),
+        &conversation.id,
+        &user_message.id,
+        &conversation.file_path,
+        &conversation.document_kind,
+        options.validation_error.as_deref(),
+        options.validator_failure_stage.as_ref(),
+        options.repair_triggered_by_validator,
+        &requested_runtime_profile,
+        &runtime_selection,
+        execution_plan.as_ref(),
+        options.workspace_root.as_deref(),
+    );
 
     let run = create_run(
         &connection,
@@ -2842,7 +4208,7 @@ async fn start_ai_conversation_run(
             tool: tool.clone(),
             provider_host: endpoint_host.clone(),
             model: settings.model.clone(),
-            stage: match options.execution_stage.clone().unwrap_or_default() {
+            stage: match execution_stage.clone() {
                 capability::AiExecutionStage::Repair => "repair".to_string(),
                 capability::AiExecutionStage::Generate => "generate".to_string(),
             },
@@ -2858,8 +4224,8 @@ async fn start_ai_conversation_run(
                     format!("Failed to serialize AI execution plan snapshot: {error}")
                 })?,
             repair_attempted: matches!(
-                options.execution_stage,
-                Some(capability::AiExecutionStage::Repair)
+                execution_stage,
+                capability::AiExecutionStage::Repair
             ),
         },
     )?;
@@ -2884,18 +4250,21 @@ async fn start_ai_conversation_run(
                 &settings,
                 &GenerateAiMermaidOptions {
                     prompt: user_message.text.clone(),
+                    action: Some(requested_action.clone()),
                     current_code: options.current_content.clone(),
                     merge_mode: Some(merge_mode),
                     previous_code: options.previous_content.clone(),
                     validation_error: options.validation_error.clone(),
                     input_source_ids: None,
                     request_token: None,
-                    execution_plan_id: options.execution_plan_id.clone(),
-                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
-                    execution_stage: options.execution_stage.clone(),
+                    capability_plan_id: options.capability_plan_id.clone(),
+                    capability_snapshot_hash: options.capability_snapshot_hash.clone(),
+                    execution_stage: Some(execution_stage.clone()),
                 },
                 &input_context,
                 execution_plan.as_ref(),
+                workspace_rules.as_deref(),
+                options.workspace_root.as_deref(),
                 true,
             )?;
             send_ai_request_conversation_streaming(
@@ -2917,18 +4286,21 @@ async fn start_ai_conversation_run(
                 &settings,
                 &GenerateAiDrawioOptions {
                     prompt: user_message.text.clone(),
+                    action: Some(requested_action.clone()),
                     current_xml: options.current_content.clone(),
                     merge_mode: Some(merge_mode),
                     previous_xml: options.previous_content.clone(),
                     validation_error: options.validation_error.clone(),
                     input_source_ids: None,
                     request_token: None,
-                    execution_plan_id: options.execution_plan_id.clone(),
-                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
-                    execution_stage: options.execution_stage.clone(),
+                    capability_plan_id: options.capability_plan_id.clone(),
+                    capability_snapshot_hash: options.capability_snapshot_hash.clone(),
+                    execution_stage: Some(execution_stage.clone()),
                 },
                 &input_context,
                 execution_plan.as_ref(),
+                workspace_rules.as_deref(),
+                options.workspace_root.as_deref(),
                 true,
             )?;
             send_ai_request_conversation_streaming(
@@ -2950,18 +4322,21 @@ async fn start_ai_conversation_run(
                 &settings,
                 &GenerateAiMindmapOptions {
                     prompt: user_message.text.clone(),
+                    action: Some(requested_action.clone()),
                     current_markdown: options.current_content.clone(),
                     merge_mode: Some(merge_mode),
                     previous_markdown: options.previous_content.clone(),
                     validation_error: options.validation_error.clone(),
                     input_source_ids: None,
                     request_token: None,
-                    execution_plan_id: options.execution_plan_id.clone(),
-                    execution_snapshot_hash: options.execution_snapshot_hash.clone(),
-                    execution_stage: options.execution_stage.clone(),
+                    capability_plan_id: options.capability_plan_id.clone(),
+                    capability_snapshot_hash: options.capability_snapshot_hash.clone(),
+                    execution_stage: Some(execution_stage.clone()),
                 },
                 &input_context,
                 execution_plan.as_ref(),
+                workspace_rules.as_deref(),
+                options.workspace_root.as_deref(),
                 true,
             )?;
             send_ai_request_conversation_streaming(
@@ -3168,12 +4543,10 @@ fn finalize_conversation_sse_event(
     let value: Value = serde_json::from_str(trimmed)
         .map_err(|error| format!("Failed to parse AI stream event JSON: {error}"))?;
     for (kind, chunk) in extract_stream_delta_parts(&value) {
-        if chunk.is_empty() {
-            continue;
-        }
-
         if kind == "content" {
-            content_output.push_str(&chunk);
+            let Some(chunk) = normalize_stream_chunk_for_append(content_output, &chunk) else {
+                continue;
+            };
             emit_ai_conversation_event(
                 app,
                 state,
@@ -3186,7 +4559,9 @@ fn finalize_conversation_sse_event(
                 None,
             )?;
         } else {
-            reasoning_output.push_str(&chunk);
+            let Some(chunk) = normalize_stream_chunk_for_append(reasoning_output, &chunk) else {
+                continue;
+            };
             emit_ai_conversation_event(
                 app,
                 state,
@@ -3613,7 +4988,7 @@ fn prepare_generate_ai_request(
         ));
     }
 
-    let token = read_ai_token(app)
+    let token = read_ai_token_for_source(app, &settings.active_source_id)
         .map_err(|error| log_ai_error(&format!("{context}.read_token"), error))?
         .ok_or_else(|| {
             log_ai_error(
@@ -3683,7 +5058,7 @@ fn resolve_optional_execution_plan(
     app: &AppHandle,
     execution_plan_id: Option<&str>,
     execution_snapshot_hash: Option<&str>,
-) -> Result<Option<capability::AiExecutionPlanSnapshot>, String> {
+) -> Result<Option<capability::CapabilityPlanSnapshot>, String> {
     let Some(execution_plan_id) = execution_plan_id
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -3694,11 +5069,11 @@ fn resolve_optional_execution_plan(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return Err("AI execution plan snapshot hash is missing.".into());
+        return Err("Capability plan snapshot hash is missing.".into());
     };
 
-    let state = app.state::<AiExecutionPlanState>();
-    find_execution_plan(&state, execution_plan_id, snapshot_hash)
+    let state = app.state::<CapabilityPlanState>();
+    find_capability_plan(&state, execution_plan_id, snapshot_hash)
 }
 
 fn build_generate_payload(
@@ -3706,7 +5081,9 @@ fn build_generate_payload(
     settings: &AiSettingsFile,
     options: &GenerateAiMermaidOptions,
     input_context: &ResolvedAiInputContext,
-    execution_plan: Option<&capability::AiExecutionPlanSnapshot>,
+    execution_plan: Option<&capability::CapabilityPlanSnapshot>,
+    workspace_rules: Option<&str>,
+    workspace_root: Option<&str>,
     stream: bool,
 ) -> Result<Value, String> {
     build_chat_payload(
@@ -3714,6 +5091,7 @@ fn build_generate_payload(
         compile_system_prompt(
             &capability::AiTool::Mermaid,
             build_system_prompt(settings),
+            workspace_rules,
             execution_plan,
         ),
         compile_user_prompt(
@@ -3721,6 +5099,7 @@ fn build_generate_payload(
             build_user_prompt(settings, options, input_context),
             input_context.prompt.as_str(),
             execution_plan,
+            workspace_root,
         )?,
         &input_context.image_data_urls,
         stream,
@@ -3732,7 +5111,9 @@ fn build_drawio_generate_payload(
     settings: &AiSettingsFile,
     options: &GenerateAiDrawioOptions,
     input_context: &ResolvedAiInputContext,
-    execution_plan: Option<&capability::AiExecutionPlanSnapshot>,
+    execution_plan: Option<&capability::CapabilityPlanSnapshot>,
+    workspace_rules: Option<&str>,
+    workspace_root: Option<&str>,
     stream: bool,
 ) -> Result<Value, String> {
     build_chat_payload_with_options(
@@ -3740,6 +5121,7 @@ fn build_drawio_generate_payload(
         compile_system_prompt(
             &capability::AiTool::Drawio,
             build_drawio_system_prompt(settings),
+            workspace_rules,
             execution_plan,
         ),
         compile_user_prompt(
@@ -3747,6 +5129,7 @@ fn build_drawio_generate_payload(
             build_drawio_user_prompt(settings, options, input_context),
             input_context.prompt.as_str(),
             execution_plan,
+            workspace_root,
         )?,
         &input_context.image_data_urls,
         stream,
@@ -3759,7 +5142,9 @@ fn build_mindmap_generate_payload(
     settings: &AiSettingsFile,
     options: &GenerateAiMindmapOptions,
     input_context: &ResolvedAiInputContext,
-    execution_plan: Option<&capability::AiExecutionPlanSnapshot>,
+    execution_plan: Option<&capability::CapabilityPlanSnapshot>,
+    workspace_rules: Option<&str>,
+    workspace_root: Option<&str>,
     stream: bool,
 ) -> Result<Value, String> {
     build_chat_payload_with_options(
@@ -3767,6 +5152,7 @@ fn build_mindmap_generate_payload(
         compile_system_prompt(
             &capability::AiTool::Mindmap,
             build_mindmap_system_prompt(settings),
+            workspace_rules,
             execution_plan,
         ),
         compile_user_prompt(
@@ -3774,6 +5160,7 @@ fn build_mindmap_generate_payload(
             build_mindmap_user_prompt(settings, options, input_context),
             input_context.prompt.as_str(),
             execution_plan,
+            workspace_root,
         )?,
         &input_context.image_data_urls,
         stream,
@@ -3859,17 +5246,27 @@ fn build_user_prompt(
         DEFAULT_USER_PROMPT_TEMPLATE,
     );
     let prompt = input_context.prompt.trim();
-    let merge_mode = options.merge_mode.unwrap_or(false);
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
     let current_code = options.current_code.as_deref().unwrap_or("").trim();
     let previous_code = options.previous_code.as_deref().unwrap_or("").trim();
     let validation_error = options.validation_error.as_deref().unwrap_or("").trim();
 
-    let mode_instruction = if merge_mode && !current_code.is_empty() {
-        "Update the existing Mermaid diagram to satisfy the user request. Treat the current Mermaid as the source of truth, preserve unaffected structure, ids, and relationships when possible, and return the full updated document."
-    } else {
-        "Create a new Mermaid diagram from scratch and return the complete Mermaid document."
+    let mode_instruction = match action {
+        capability::AiAction::Repair => {
+            "Repair the invalid Mermaid diagram so it satisfies the user request. Preserve valid unaffected structure when possible and return the full corrected document."
+        }
+        capability::AiAction::Update | capability::AiAction::Assist if !current_code.is_empty() => {
+            "Update the existing Mermaid diagram to satisfy the user request. Treat the current Mermaid as the source of truth, preserve unaffected structure, ids, and relationships when possible, and return the full updated document."
+        }
+        _ => {
+            "Create a new Mermaid diagram from scratch and return the complete Mermaid document."
+        }
     };
-    let current_diagram_section = if merge_mode && !current_code.is_empty() {
+    let current_diagram_section = if action_uses_current_document(&action) && !current_code.is_empty() {
         format!("Current Mermaid (authoritative source of truth):\n{current_code}\n\n")
     } else {
         String::new()
@@ -3913,17 +5310,27 @@ fn build_drawio_user_prompt(
         DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE,
     );
     let prompt = input_context.prompt.trim();
-    let merge_mode = options.merge_mode.unwrap_or(false);
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
     let current_xml = options.current_xml.as_deref().unwrap_or("").trim();
     let previous_xml = options.previous_xml.as_deref().unwrap_or("").trim();
     let validation_error = options.validation_error.as_deref().unwrap_or("").trim();
 
-    let mode_instruction = if merge_mode && !current_xml.is_empty() {
-        "Update the existing draw.io XML to satisfy the user request. Treat the current XML as the source of truth, return the complete mxfile document, keep unaffected pages, cells, ids, geometry, and relationships unchanged whenever possible, prefer editing existing cells instead of recreating them, and ensure the final diagram still contains visible content."
-    } else {
-        "Create a new draw.io diagram from scratch. Return the complete mxfile document. The result must contain visible diagram content, not only the empty root cells. If domain-specific icon syntax is uncertain, prefer safe built-in shapes with clear labels."
+    let mode_instruction = match action {
+        capability::AiAction::Repair => {
+            "Repair the invalid draw.io XML so it still satisfies the user request. Treat the current XML as the source of truth when present, return the complete mxfile document, preserve unaffected pages, cells, ids, geometry, and relationships whenever possible, and ensure the final diagram still contains visible content."
+        }
+        capability::AiAction::Update | capability::AiAction::Assist if !current_xml.is_empty() => {
+            "Update the existing draw.io XML to satisfy the user request. Treat the current XML as the source of truth, return the complete mxfile document, keep unaffected pages, cells, ids, geometry, and relationships unchanged whenever possible, prefer editing existing cells instead of recreating them, and ensure the final diagram still contains visible content."
+        }
+        _ => {
+            "Create a new draw.io diagram from scratch. Return the complete mxfile document. The result must contain visible diagram content, not only the empty root cells. If domain-specific icon syntax is uncertain, prefer safe built-in shapes with clear labels."
+        }
     };
-    let current_diagram_section = if merge_mode && !current_xml.is_empty() {
+    let current_diagram_section = if action_uses_current_document(&action) && !current_xml.is_empty() {
         format!("Current draw.io XML (authoritative source of truth):\n{current_xml}\n\n")
     } else {
         String::new()
@@ -3967,17 +5374,27 @@ fn build_mindmap_user_prompt(
         DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
     );
     let prompt = input_context.prompt.trim();
-    let merge_mode = options.merge_mode.unwrap_or(false);
+    let action = resolve_requested_action(
+        options.action.clone(),
+        options.merge_mode.unwrap_or(false),
+        options.execution_stage.clone(),
+    );
     let current_markdown = options.current_markdown.as_deref().unwrap_or("").trim();
     let previous_markdown = options.previous_markdown.as_deref().unwrap_or("").trim();
     let validation_error = options.validation_error.as_deref().unwrap_or("").trim();
 
-    let mode_instruction = if merge_mode && !current_markdown.is_empty() {
-        "Update the existing Markdown outline to satisfy the user request. Treat the current outline as the source of truth, preserve unaffected branches whenever possible, and return the full updated outline."
-    } else {
-        "Create a complete Markdown outline for a new mindmap from scratch."
+    let mode_instruction = match action {
+        capability::AiAction::Repair => {
+            "Repair the invalid Markdown outline so it satisfies the user request. Treat the current outline as the source of truth when present, preserve unaffected branches whenever possible, and return the full corrected outline."
+        }
+        capability::AiAction::Update | capability::AiAction::Assist if !current_markdown.is_empty() => {
+            "Update the existing Markdown outline to satisfy the user request. Treat the current outline as the source of truth, preserve unaffected branches whenever possible, and return the full updated outline."
+        }
+        _ => {
+            "Create a complete Markdown outline for a new mindmap from scratch."
+        }
     };
-    let current_diagram_section = if merge_mode && !current_markdown.is_empty() {
+    let current_diagram_section = if action_uses_current_document(&action) && !current_markdown.is_empty() {
         format!("Current Markdown outline (authoritative source of truth):\n{current_markdown}\n\n")
     } else {
         String::new()
@@ -4234,19 +5651,17 @@ fn extract_stream_delta_parts(value: &Value) -> Vec<(String, String)> {
 
     match delta.get("content") {
         Some(Value::String(text)) if !text.is_empty() => {
-            parts.push(("content".into(), text.to_string()));
+            push_stream_delta_part(&mut parts, "content", text);
         }
         Some(Value::Array(items)) => {
             for item in items {
                 if let Some(text) = item.as_str() {
-                    if !text.is_empty() {
-                        parts.push(("content".into(), text.to_string()));
-                    }
+                    push_stream_delta_part(&mut parts, "content", text);
                     continue;
                 }
 
                 if let Some((kind, text)) = extract_stream_item_part(item) {
-                    parts.push((kind, text));
+                    push_stream_delta_part(&mut parts, &kind, &text);
                 }
             }
         }
@@ -4267,24 +5682,66 @@ fn collect_stream_text_parts(
 ) {
     match value {
         Some(Value::String(text)) if !text.is_empty() => {
-            output.push((kind.to_string(), text.to_string()));
+            push_stream_delta_part(output, kind, text);
         }
         Some(Value::Array(items)) => {
             for item in items {
                 if let Some(text) = item.as_str() {
-                    if !text.is_empty() {
-                        output.push((kind.to_string(), text.to_string()));
-                    }
+                    push_stream_delta_part(output, kind, text);
                     continue;
                 }
 
                 if let Some((_, text)) = extract_stream_item_part(item) {
-                    output.push((kind.to_string(), text));
+                    push_stream_delta_part(output, kind, &text);
                 }
             }
         }
         _ => {}
     }
+}
+
+fn push_stream_delta_part(output: &mut Vec<(String, String)>, kind: &str, text: &str) {
+    if text.is_empty()
+        || output
+            .iter()
+            .any(|(existing_kind, existing_text)| existing_kind == kind && existing_text == text)
+    {
+        return;
+    }
+
+    output.push((kind.to_string(), text.to_string()));
+}
+
+fn normalize_stream_chunk_for_append(collected: &mut String, chunk: &str) -> Option<String> {
+    if chunk.is_empty() {
+        return None;
+    }
+
+    let normalized = trim_stream_chunk_overlap(collected, chunk);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    collected.push_str(&normalized);
+    Some(normalized)
+}
+
+fn trim_stream_chunk_overlap(collected: &str, chunk: &str) -> String {
+    if collected.is_empty() || chunk.is_empty() {
+        return chunk.to_string();
+    }
+
+    let max_overlap = collected.len().min(chunk.len());
+    let overlap = chunk
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(chunk.len()))
+        .filter(|index| *index > 0 && *index < chunk.len() && *index <= max_overlap)
+        .rev()
+        .find(|index| collected.ends_with(&chunk[..*index]))
+        .unwrap_or(0);
+
+    chunk[overlap..].to_string()
 }
 
 fn extract_stream_item_part(item: &Value) -> Option<(String, String)> {
@@ -4441,8 +5898,13 @@ fn finalize_sse_event(
         .map_err(|error| format!("Failed to parse AI stream event JSON: {error}"))?;
     for (kind, chunk) in extract_stream_delta_parts(&value) {
         if kind == "content" {
-            collected.push_str(&chunk);
+            let Some(chunk) = normalize_stream_chunk_for_append(collected, &chunk) else {
+                continue;
+            };
+            emit_ai_stream_chunk(app, request_token, &kind, &chunk)?;
+            continue;
         }
+
         emit_ai_stream_chunk(app, request_token, &kind, &chunk)?;
     }
 
@@ -4613,7 +6075,208 @@ fn looks_like_mermaid_declaration(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::session_store::{
+        create_conversation, create_run, get_conversation_detail, get_run, insert_message,
+        open_test_connection_for_tests, CreateConversationOptions, CreateMessageOptions,
+        CreateRunOptions,
+    };
+    use std::collections::HashMap;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn drawio_fixture_path(relative: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ai/drawio")
+            .join(relative)
+    }
+
+    fn load_drawio_fixture(relative: &str) -> String {
+        fs::read_to_string(drawio_fixture_path(relative)).unwrap_or_else(|error| {
+            panic!(
+                "Failed to read draw.io replay fixture {}: {error}",
+                drawio_fixture_path(relative).display()
+            )
+        })
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedHttpRequest {
+        method: String,
+        path: String,
+        headers: HashMap<String, String>,
+    }
+
+    struct MockHttpServer {
+        base_url: String,
+        requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockHttpServer {
+        fn url(&self, path: &str) -> String {
+            format!("{}{}", self.base_url, path)
+        }
+
+        fn finish(mut self) -> Vec<RecordedHttpRequest> {
+            if let Some(handle) = self.handle.take() {
+                handle.join().unwrap();
+            }
+
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    fn spawn_mock_http_server<F>(handler: F) -> MockHttpServer
+    where
+        F: Fn(&RecordedHttpRequest) -> (u16, Vec<(&'static str, String)>, String) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_for_thread = Arc::clone(&requests);
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+
+            let request = read_mock_request(&mut stream);
+            requests_for_thread.lock().unwrap().push(request.clone());
+            let (status, headers, body) = handler(&request);
+            write_mock_response(&mut stream, status, headers, &body);
+        });
+
+        MockHttpServer {
+            base_url: format!("http://{}", address),
+            requests,
+            handle: Some(handle),
+        }
+    }
+
+    fn read_mock_request(stream: &mut std::net::TcpStream) -> RecordedHttpRequest {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+
+        parse_mock_request(String::from_utf8_lossy(&buffer).as_ref())
+    }
+
+    fn parse_mock_request(raw: &str) -> RecordedHttpRequest {
+        let mut lines = raw.split("\r\n");
+        let request_line = lines.next().unwrap_or_default();
+        let mut request_parts = request_line.split_whitespace();
+        let method = request_parts.next().unwrap_or_default().to_string();
+        let path = request_parts.next().unwrap_or_default().to_string();
+        let mut headers = HashMap::new();
+
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+
+        RecordedHttpRequest {
+            method,
+            path,
+            headers,
+        }
+    }
+
+    fn write_mock_response(
+        stream: &mut std::net::TcpStream,
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: &str,
+    ) {
+        let mut response = format!(
+            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            status,
+            mock_status_text(status),
+            body.as_bytes().len()
+        );
+        for (name, value) in headers {
+            response.push_str(&format!("{name}: {value}\r\n"));
+        }
+        response.push_str("\r\n");
+        response.push_str(body);
+
+        stream.write_all(response.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn mock_status_text(status: u16) -> &'static str {
+        match status {
+            200 => "OK",
+            403 => "Forbidden",
+            429 => "Too Many Requests",
+            503 => "Service Unavailable",
+            567 => "Security Verification",
+            _ => "OK",
+        }
+    }
+
+    fn drawio_validation_details(
+        result: &capability::AiDrawioArtifactValidationResult,
+        repair_triggered_by_validator: bool,
+    ) -> FinalizeAiArtifactValidationDetails {
+        FinalizeAiArtifactValidationDetails {
+            failure_stage: result.failure_stage.clone(),
+            repair_triggered_by_validator: Some(repair_triggered_by_validator),
+            issue_count: Some(result.issues.len() as u32),
+            issue_reasons: Some(
+                result
+                    .issues
+                    .iter()
+                    .map(|issue| issue.reason.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            selected_libraries: Some(result.selected_libraries.clone()),
+        }
+    }
+
+    fn build_drawio_execution_plan(
+        action: capability::AiAction,
+        stage: capability::AiExecutionStage,
+        selected_library_ids: &[&str],
+    ) -> capability::CapabilityPlanSnapshot {
+        capability::CapabilityPlanSnapshot {
+            capability_plan_id: "fixture-plan".into(),
+            snapshot_hash: "fixture-hash".into(),
+            tool: capability::AiTool::Drawio,
+            action,
+            stage,
+            selection_mode: capability::AiExecutionSelectionMode::Auto,
+            selected_package_ids: Vec::new(),
+            selected_primary_package_ids: Vec::new(),
+            selected_auxiliary_package_ids: Vec::new(),
+            selected_library_ids: selected_library_ids
+                .iter()
+                .map(|value| value.to_string())
+                .collect(),
+            reason: Vec::new(),
+            compiled_protocol_profile: "drawio-v1-guardrails".into(),
+            compiled_prompt_profile_version: "skill-package-registry-v1".into(),
+            created_at: 0,
+        }
+    }
 
     #[test]
     fn normalize_base_url_trims_and_strips_trailing_slashes() {
@@ -4621,6 +6284,47 @@ mod tests {
             normalize_base_url(" https://api.openai.com/v1/ "),
             "https://api.openai.com/v1"
         );
+    }
+
+    #[test]
+    fn extract_stream_delta_parts_deduplicates_reasoning_aliases() {
+        let value = json!({
+            "choices": [{
+                "delta": {
+                    "reasoning_content": "make sure ",
+                    "reasoning": "make sure ",
+                    "thinking": "make sure ",
+                    "content": [
+                        {
+                            "type": "thinking",
+                            "text": "make sure "
+                        },
+                        {
+                            "type": "text",
+                            "text": "<mxfile>"
+                        }
+                    ]
+                }
+            }]
+        });
+
+        assert_eq!(
+            extract_stream_delta_parts(&value),
+            vec![
+                ("thinking".to_string(), "make sure ".to_string()),
+                ("content".to_string(), "<mxfile>".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn trim_stream_chunk_overlap_keeps_only_new_suffix_for_cumulative_chunks() {
+        assert_eq!(trim_stream_chunk_overlap("make sure ", "make sure the "), "the ");
+        assert_eq!(
+            trim_stream_chunk_overlap("<mxfile>", "<mxfile><diagram"),
+            "<diagram"
+        );
+        assert_eq!(trim_stream_chunk_overlap("now ", "now "), "now ");
     }
 
     #[test]
@@ -4706,6 +6410,331 @@ mod tests {
     }
 
     #[test]
+    fn resolve_requested_execution_stage_forces_repair_when_action_is_repair() {
+        let stage = resolve_requested_execution_stage(
+            &capability::AiAction::Repair,
+            Some(capability::AiExecutionStage::Generate),
+        );
+
+        assert_eq!(stage, capability::AiExecutionStage::Repair);
+    }
+
+    #[test]
+    fn build_run_request_meta_records_action_for_repair_runs() {
+        let requested_profile = capability::AiProviderRuntimeProfile::Auto;
+        let validator_failure_stage = capability::AiArtifactFailureStage::Style;
+        let runtime_selection = select_provider_runtime(
+            &capability::AiTool::Drawio,
+            requested_profile.clone(),
+            detect_provider_capabilities("https://api.openai.com/v1", "gpt-4.1-mini"),
+            true,
+        );
+        let execution_plan = capability::CapabilityPlanSnapshot {
+            capability_plan_id: "ai-plan-1".into(),
+            snapshot_hash: "hash-1".into(),
+            tool: capability::AiTool::Drawio,
+            action: capability::AiAction::Repair,
+            stage: capability::AiExecutionStage::Repair,
+            selection_mode: capability::AiExecutionSelectionMode::Auto,
+            selected_package_ids: vec!["drawio.core".into()],
+            selected_primary_package_ids: vec!["drawio.core".into()],
+            selected_auxiliary_package_ids: vec![],
+            selected_library_ids: vec!["drawio.aws".into()],
+            reason: Vec::new(),
+            compiled_protocol_profile: "drawio-v1-guardrails".into(),
+            compiled_prompt_profile_version: "skill-package-registry-v1".into(),
+            created_at: 0,
+        };
+
+        let request_meta = build_run_request_meta(
+            &capability::AiTool::Drawio,
+            true,
+            &capability::AiAction::Repair,
+            Some("floating"),
+            "conversation-1",
+            "message-1",
+            "/tmp/demo.drawio",
+            "drawio-file",
+            Some("Unknown shape style prefix."),
+            Some(&validator_failure_stage),
+            Some(true),
+            &requested_profile,
+            &runtime_selection,
+            Some(&execution_plan),
+            None,
+        );
+
+        assert_eq!(request_meta["action"], "repair");
+        assert_eq!(request_meta["mergeMode"], true);
+        assert_eq!(request_meta["shellMode"], "floating");
+        assert_eq!(request_meta["validatorFailureStage"], "style");
+        assert_eq!(request_meta["repairTriggeredByValidator"], true);
+        assert_eq!(
+            request_meta["validationSummary"]["semanticValidator"],
+            "backend-ready"
+        );
+        assert_eq!(
+            request_meta["validationSummary"]["selectedLibraries"],
+            json!(["drawio.aws"])
+        );
+    }
+
+    #[test]
+    fn build_validation_outcome_summary_normalizes_issue_reasons_and_retry_state() {
+        let run = AiRunRecord {
+            id: "run-1".into(),
+            conversation_id: "conversation-1".into(),
+            user_message_id: Some("message-1".into()),
+            assistant_message_id: None,
+            tool: capability::AiTool::Drawio.as_str().into(),
+            provider_host: "example.test".into(),
+            model: "mock-model".into(),
+            stage: "repair".into(),
+            shell_mode: "floating".into(),
+            status: "completed-error".into(),
+            request_meta: Some(json!({
+                "validationSummary": {
+                    "selectedLibraries": ["aws4", "aws4", "gcp2"]
+                }
+            })),
+            prompt_template_snapshot: None,
+            execution_plan_snapshot: None,
+            validation_errors: None,
+            partial_output: String::new(),
+            reasoning_output: String::new(),
+            artifact_candidate: String::new(),
+            repair_attempted: true,
+            artifact_applied: false,
+            error: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            completed_at: Some(0),
+        };
+        let summary = build_validation_outcome_summary(
+            &run,
+            false,
+            &FinalizeAiArtifactValidationDetails {
+                failure_stage: Some(capability::AiArtifactFailureStage::Semantic),
+                repair_triggered_by_validator: Some(true),
+                issue_count: Some(2),
+                issue_reasons: Some(vec![
+                    "library-not-selected".into(),
+                    "library-not-selected".into(),
+                    "shape-not-registered".into(),
+                ]),
+                selected_libraries: None,
+            },
+        );
+
+        assert_eq!(summary["valid"], false);
+        assert_eq!(summary["failureStage"], "semantic");
+        assert_eq!(summary["issueCount"], 2);
+        assert_eq!(
+            summary["issueReasons"],
+            json!(["library-not-selected", "shape-not-registered"])
+        );
+        assert_eq!(summary["selectedLibraries"], json!(["aws4", "gcp2"]));
+        assert_eq!(summary["repairTriggeredByValidator"], true);
+        assert_eq!(summary["repairedAfterRetry"], true);
+    }
+
+    #[test]
+    fn drawio_replay_regression_persists_invalid_then_repaired_versions() {
+        let connection = open_test_connection_for_tests().unwrap();
+        let state = AiConversationStoreState::default();
+        let conversation = create_conversation(
+            &connection,
+            &state,
+            CreateConversationOptions {
+                title: "Drawio Replay",
+                tool: &capability::AiTool::Drawio,
+                document_kind: "drawio-file",
+                file_path: "/tmp/replay.drawio",
+            },
+        )
+        .unwrap();
+        let user_message = insert_message(
+            &connection,
+            &state,
+            CreateMessageOptions {
+                conversation_id: &conversation.id,
+                run_id: None,
+                role: "user",
+                text: "Repair the invalid draw.io draft",
+                reasoning: "",
+                error: "",
+            },
+        )
+        .unwrap();
+        let generate_plan = build_drawio_execution_plan(
+            capability::AiAction::Create,
+            capability::AiExecutionStage::Generate,
+            &[],
+        );
+        let generate_run = create_run(
+            &connection,
+            &state,
+            CreateRunOptions {
+                conversation_id: conversation.id.clone(),
+                user_message_id: Some(user_message.id.clone()),
+                tool: capability::AiTool::Drawio,
+                provider_host: "example.test".into(),
+                model: "mock-model".into(),
+                stage: "generate".into(),
+                shell_mode: "floating".into(),
+                status: "running".into(),
+                request_meta: Some(json!({
+                    "action": "create",
+                    "validationSummary": {
+                        "selectedLibraries": []
+                    }
+                })),
+                prompt_template_snapshot: None,
+                execution_plan_snapshot: Some(
+                    serde_json::to_value(&generate_plan).expect("serialize generate plan"),
+                ),
+                repair_attempted: false,
+            },
+        )
+        .unwrap();
+
+        let invalid_xml =
+            load_drawio_fixture("repair/success-cases/semantic-library-fallback/input.xml");
+        let invalid_validation =
+            validate_drawio_artifact(&invalid_xml, Some(&generate_plan)).unwrap();
+        assert!(!invalid_validation.valid);
+        assert_eq!(
+            invalid_validation.failure_stage,
+            Some(capability::AiArtifactFailureStage::Semantic)
+        );
+
+        let invalid_version = finalize_ai_artifact_record(
+            &connection,
+            &state,
+            &FinalizeAiArtifactOptions {
+                conversation_id: conversation.id.clone(),
+                run_id: generate_run.id.clone(),
+                content: invalid_xml.clone(),
+                canonical_content: Some(invalid_validation.canonical_xml.clone()),
+                valid: false,
+                validation_error: Some(invalid_validation.repair_message.clone()),
+                validation_details: Some(drawio_validation_details(&invalid_validation, true)),
+                apply: Some(false),
+            },
+        )
+        .unwrap();
+
+        let repair_plan = build_drawio_execution_plan(
+            capability::AiAction::Repair,
+            capability::AiExecutionStage::Repair,
+            &[],
+        );
+        let repair_run = create_run(
+            &connection,
+            &state,
+            CreateRunOptions {
+                conversation_id: conversation.id.clone(),
+                user_message_id: Some(user_message.id),
+                tool: capability::AiTool::Drawio,
+                provider_host: "example.test".into(),
+                model: "mock-model".into(),
+                stage: "repair".into(),
+                shell_mode: "floating".into(),
+                status: "running".into(),
+                request_meta: Some(json!({
+                    "action": "repair",
+                    "validatorFailureStage": invalid_validation.failure_stage,
+                    "repairTriggeredByValidator": true,
+                    "validationSummary": {
+                        "selectedLibraries": []
+                    }
+                })),
+                prompt_template_snapshot: None,
+                execution_plan_snapshot: Some(
+                    serde_json::to_value(&repair_plan).expect("serialize repair plan"),
+                ),
+                repair_attempted: true,
+            },
+        )
+        .unwrap();
+
+        let repaired_xml =
+            load_drawio_fixture("repair/success-cases/semantic-library-fallback/repaired.xml");
+        let repaired_validation =
+            validate_drawio_artifact(&repaired_xml, Some(&repair_plan)).unwrap();
+        assert!(repaired_validation.valid);
+
+        let repaired_version = finalize_ai_artifact_record(
+            &connection,
+            &state,
+            &FinalizeAiArtifactOptions {
+                conversation_id: conversation.id.clone(),
+                run_id: repair_run.id.clone(),
+                content: repaired_xml.clone(),
+                canonical_content: Some(repaired_validation.canonical_xml.clone()),
+                valid: true,
+                validation_error: Some(repaired_validation.repair_message.clone()),
+                validation_details: Some(drawio_validation_details(&repaired_validation, true)),
+                apply: Some(false),
+            },
+        )
+        .unwrap();
+
+        let detail = get_conversation_detail(&connection, &conversation.id).unwrap();
+        assert_eq!(detail.versions.len(), 2);
+        assert_eq!(detail.runs.len(), 2);
+        assert_eq!(detail.messages.len(), 3);
+
+        let latest_version = detail
+            .versions
+            .iter()
+            .find(|version| version.id == repaired_version.id)
+            .expect("latest repaired version should be present");
+        assert!(latest_version.valid);
+        assert_eq!(
+            latest_version.validation_summary.as_ref().unwrap()["repairedAfterRetry"],
+            true
+        );
+        assert_eq!(
+            latest_version.validation_summary.as_ref().unwrap()["repairTriggeredByValidator"],
+            true
+        );
+
+        let failed_version = detail
+            .versions
+            .iter()
+            .find(|version| version.id == invalid_version.id)
+            .expect("invalid generate version should be present");
+        assert!(!failed_version.valid);
+        assert_eq!(
+            failed_version.validation_summary.as_ref().unwrap()["failureStage"],
+            "semantic"
+        );
+        assert_eq!(
+            failed_version.validation_summary.as_ref().unwrap()["issueReasons"],
+            json!(["library-not-selected"])
+        );
+
+        let persisted_repair_run = get_run(&connection, &repair_run.id).unwrap();
+        assert_eq!(persisted_repair_run.status, "completed-success");
+        assert_eq!(
+            persisted_repair_run.validation_errors.as_ref().unwrap()["validationSummary"]["repairedAfterRetry"],
+            true
+        );
+        assert_eq!(
+            persisted_repair_run.validation_errors.as_ref().unwrap()["validationSummary"]["selectedLibraries"],
+            json!([])
+        );
+
+        let persisted_generate_run = get_run(&connection, &generate_run.id).unwrap();
+        assert_eq!(persisted_generate_run.status, "completed-error");
+        assert_eq!(
+            persisted_generate_run.validation_errors.as_ref().unwrap()["validatorFailureStage"],
+            "semantic"
+        );
+    }
+
+    #[test]
     fn build_mindmap_user_prompt_includes_current_outline_and_repair_context() {
         let settings = default_ai_settings_file();
         let input_context = ResolvedAiInputContext {
@@ -4717,14 +6746,15 @@ mod tests {
             &settings,
             &GenerateAiMindmapOptions {
                 prompt: "Expand the delivery branch".into(),
+                action: None,
                 current_markdown: Some("# Product\n- Delivery".into()),
                 merge_mode: Some(true),
                 previous_markdown: Some("# Product\n- Delivery\n-".into()),
                 validation_error: Some("Mindmap Markdown is empty.".into()),
                 input_source_ids: None,
                 request_token: None,
-                execution_plan_id: None,
-                execution_snapshot_hash: None,
+                capability_plan_id: None,
+                capability_snapshot_hash: None,
                 execution_stage: None,
             },
             &input_context,
@@ -4749,6 +6779,7 @@ mod tests {
             &settings,
             &GenerateAiDrawioOptions {
                 prompt: "Create an AWS deployment diagram for a web app".into(),
+                action: None,
                 current_xml: Some(
                     "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>".into(),
                 ),
@@ -4757,8 +6788,8 @@ mod tests {
                 validation_error: Some("Unknown shape style prefix.".into()),
                 input_source_ids: None,
                 request_token: None,
-                execution_plan_id: None,
-                execution_snapshot_hash: None,
+                capability_plan_id: None,
+                capability_snapshot_hash: None,
                 execution_stage: None,
             },
             &input_context,
@@ -4770,6 +6801,39 @@ mod tests {
         assert!(rendered.contains("Previous invalid draw.io XML:"));
         assert!(rendered.contains("Unknown shape style prefix."));
         assert!(rendered.contains("Replace uncertain icon syntax with safe built-in shapes"));
+    }
+
+    #[test]
+    fn build_drawio_user_prompt_uses_repair_action_instruction() {
+        let settings = default_ai_settings_file();
+        let input_context = ResolvedAiInputContext {
+            prompt: "Fix the invalid deployment diagram".into(),
+            text_context: String::new(),
+            image_data_urls: Vec::new(),
+        };
+        let rendered = build_drawio_user_prompt(
+            &settings,
+            &GenerateAiDrawioOptions {
+                prompt: "Fix the invalid deployment diagram".into(),
+                action: Some(capability::AiAction::Repair),
+                current_xml: Some(
+                    "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>".into(),
+                ),
+                merge_mode: Some(false),
+                previous_xml: Some("<mxfile><diagram id=\"broken\"></diagram></mxfile>".into()),
+                validation_error: Some("Unknown shape style prefix.".into()),
+                input_source_ids: None,
+                request_token: None,
+                capability_plan_id: None,
+                capability_snapshot_hash: None,
+                execution_stage: None,
+            },
+            &input_context,
+        );
+
+        assert!(rendered.contains("Repair the invalid draw.io XML"));
+        assert!(rendered.contains("Current draw.io XML (authoritative source of truth):"));
+        assert!(rendered.contains("Previous invalid draw.io XML:"));
     }
 
     #[test]
@@ -4839,6 +6903,149 @@ mod tests {
         assert!(text_context.contains("URL: Example"));
         assert!(text_context.contains("Source URI: https://example.test"));
         assert!(!text_context.contains("data:image/png"));
+    }
+
+    #[test]
+    fn http_url_backend_uses_browser_headers_and_extracts_page_text() {
+        let server = spawn_mock_http_server(|request| {
+            assert_eq!(request.method, "GET");
+            assert_eq!(request.path, "/docs");
+            assert!(
+                request
+                    .headers
+                    .get("user-agent")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .contains("Chrome/123")
+            );
+            assert_eq!(
+                request.headers.get("accept-language").map(String::as_str),
+                Some("en-US,en;q=0.9")
+            );
+
+            (
+                200,
+                vec![("Content-Type", "text/html; charset=utf-8".into())],
+                r#"<!doctype html>
+<html>
+  <head>
+    <title>Example Guide</title>
+    <meta name="description" content="A help article for testing URL import.">
+  </head>
+  <body>
+    <article>
+      <h1>Example Guide</h1>
+      <p>This article explains how URL import should behave for public documentation pages.</p>
+      <p>It should keep meaningful body text instead of challenge content.</p>
+    </article>
+  </body>
+</html>"#
+                    .into(),
+            )
+        });
+        let url = server.url("/docs");
+        let client = Client::builder().build().unwrap();
+        let prepared = tauri::async_runtime::block_on(async {
+            HttpTextBackend
+                .ingest_with_client(&client, &url, "en-US,en;q=0.9")
+                .await
+        })
+        .unwrap();
+        let requests = server.finish();
+
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(prepared.title, "Example Guide");
+        assert!(prepared.text.contains("This article explains how URL import should behave"));
+        assert_eq!(
+            prepared.diagnostics.extraction_strategy,
+            Some(UrlExtractionStrategy::ReadabilityContent)
+        );
+        assert_eq!(prepared.source_uri, url);
+    }
+
+    #[test]
+    fn http_url_backend_classifies_security_challenge_pages() {
+        let server = spawn_mock_http_server(|request| {
+            assert_eq!(request.method, "GET");
+            (
+                567,
+                vec![
+                    ("Content-Type", "text/html; charset=utf-8".into()),
+                    ("Server", "TencentEdgeOne".into()),
+                ],
+                r#"<!doctype html>
+<html lang="en">
+  <head><title>Security Verification</title></head>
+  <body>
+    <main>
+      <h1>Security Verification</h1>
+      <p>Please check the box below.</p>
+      <p>Protected by Tencent Cloud EdgeOne</p>
+    </main>
+  </body>
+</html>"#
+                    .into(),
+            )
+        });
+        let client = Client::builder().build().unwrap();
+        let result = tauri::async_runtime::block_on(async {
+            HttpTextBackend
+                .ingest_with_client(&client, &server.url("/guarded"), "en-US,en;q=0.9")
+                .await
+        });
+        let requests = server.finish();
+
+        assert_eq!(requests.len(), 1);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, UrlIngestionOutcomeKind::ProtectedPage);
+        assert!(error.diagnostics.protected_page);
+        assert_eq!(
+            error.diagnostics.page_title.as_deref(),
+            Some("Security Verification")
+        );
+    }
+
+    #[test]
+    fn extract_url_text_falls_back_to_structured_help_content_when_needed() {
+        let page_url = Url::parse("https://example.test/help/settlement").unwrap();
+        let html = r#"<!doctype html>
+<html>
+  <head>
+    <title>Settlement Process</title>
+    <meta name="description" content="Settlement timeline for sellers.">
+  </head>
+  <body>
+    <div class="help-center-document">
+      <table>
+        <tr><th>No.</th><th>Step</th><th>Duration</th></tr>
+        <tr><td>001</td><td>Running bills</td><td>-</td></tr>
+        <tr><td>002</td><td>Reviewing bills</td><td>Four business days</td></tr>
+      </table>
+      <ul>
+        <li>On the sixth day of each month, the platform generates bills.</li>
+        <li>The platform reviews the bills and notifies sellers.</li>
+      </ul>
+    </div>
+  </body>
+</html>"#;
+        let diagnostics = UrlIngestionDiagnostics {
+            final_url: Some(page_url.to_string()),
+            content_type: Some("text/html; charset=utf-8".into()),
+            ..UrlIngestionDiagnostics::default()
+        };
+
+        let prepared =
+            extract_url_text_from_html(html, &page_url, diagnostics, None).unwrap();
+
+        assert!(prepared.text.contains("Running bills"));
+        assert!(prepared.text.contains("Reviewing bills"));
+        assert!(
+            prepared.diagnostics.extraction_strategy
+                == Some(UrlExtractionStrategy::MainContentSelector)
+                || prepared.diagnostics.extraction_strategy
+                    == Some(UrlExtractionStrategy::StructuredSummary)
+        );
     }
 
     #[test]
@@ -4930,6 +7137,14 @@ mod tests {
             base_url: "https://example.com/v1".into(),
             model: "gpt-test".into(),
             runtime_profile: AiProviderRuntimeProfile::default(),
+            active_source_id: DEFAULT_AI_SOURCE_ID.into(),
+            sources: vec![AiSourceSettingsFile {
+                id: DEFAULT_AI_SOURCE_ID.into(),
+                name: DEFAULT_AI_SOURCE_NAME.into(),
+                base_url: "https://example.com/v1".into(),
+                model: "gpt-test".into(),
+                runtime_profile: AiProviderRuntimeProfile::default(),
+            }],
             system_prompt_template: DEFAULT_SYSTEM_PROMPT_TEMPLATE.into(),
             user_prompt_template: DEFAULT_USER_PROMPT_TEMPLATE.into(),
             drawio_system_prompt_template: DEFAULT_DRAWIO_SYSTEM_PROMPT_TEMPLATE.into(),
@@ -4942,6 +7157,9 @@ mod tests {
         let read_back = read_ai_settings_file(&settings_path).unwrap();
 
         assert!(read_back.enabled);
+        assert_eq!(read_back.active_source_id, DEFAULT_AI_SOURCE_ID);
+        assert_eq!(read_back.sources.len(), 1);
+        assert_eq!(read_back.sources[0].id, DEFAULT_AI_SOURCE_ID);
         assert_eq!(read_back.base_url, "https://example.com/v1");
         assert_eq!(read_back.model, "gpt-test");
         assert_eq!(

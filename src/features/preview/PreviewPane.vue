@@ -292,7 +292,7 @@ async function copyPreview() {
         :min-scale="previewStore.viewport.minScale"
         :max-scale="previewStore.viewport.maxScale"
         :source-map="previewStore.sourceMap"
-        :selection-enabled="!aiStore.mermaidSession.open"
+        :selection-enabled="!aiStore.isMermaidSourceControlledByAi"
         @set-scale="previewStore.setScale($event)"
         @set-fit-scale="previewStore.setFitScale($event)"
         @apply-selection="applyPreviewSelection"
@@ -300,7 +300,7 @@ async function copyPreview() {
       />
 
       <CanvasAiFloatingPanel
-        v-if="aiStore.isConfigured && uiStore.aiPanelOpen && aiStore.mermaidSession.open"
+        v-if="aiStore.isConfigured && aiStore.activeFloatingPanelVisible && aiStore.activeAiKind === 'mermaid'"
       />
     </div>
   </section>
