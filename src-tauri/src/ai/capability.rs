@@ -262,6 +262,7 @@ pub struct ResolveAiExecutionPlanOptions {
     pub input_source_ids: Option<Vec<String>>,
     pub manual_skill_ids: Option<Vec<String>>,
     pub execution_stage: Option<AiExecutionStage>,
+    pub debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -360,6 +361,7 @@ pub struct AiSemanticValidationResult {
 pub struct ValidateAiDrawioSemanticsOptions {
     pub xml: String,
     pub execution_plan: Option<AiExecutionPlanSnapshot>,
+    pub debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

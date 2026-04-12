@@ -1,4 +1,5 @@
 import type {
+  AppendAiDebugEventPayload,
   AiSkillDescriptor,
   AiSemanticValidationResult,
   AiInputSourceSummary,
@@ -110,6 +111,11 @@ export async function validateAiDrawioSemantics(
 ): Promise<AiSemanticValidationResult> {
   const api = getDesktopApi(["validateAiDrawioSemantics"]);
   return api.validateAiDrawioSemantics(payload);
+}
+
+export async function appendAiDebugEvent(payload: AppendAiDebugEventPayload) {
+  const api = getDesktopApi(["appendAiDebugEvent"]);
+  return api.appendAiDebugEvent(payload);
 }
 
 export async function generateAiMermaid(payload: GenerateAiMermaidPayload) {

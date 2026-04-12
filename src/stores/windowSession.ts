@@ -220,7 +220,13 @@ export const useWindowSessionStore = defineStore("windowSession", () => {
       ? workspaceStore.state.rootNode?.name || documentStore.snapshot.name || "FlowDesk"
       : documentStore.snapshot.name || "FlowDesk";
 
-    await getCurrentWindow().setTitle(`${titleBase} - FlowDesk`);
+    try {
+      // Title sync is best-effort metadata and should never surface as a
+      // user-facing runtime error if a window is mid-teardown or lacks access.
+      await getCurrentWindow().setTitle(`${titleBase} - FlowDesk`);
+    } catch {
+      // Ignore non-critical title sync failures.
+    }
   }
 
   return {

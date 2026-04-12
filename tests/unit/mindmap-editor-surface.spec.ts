@@ -109,6 +109,7 @@ vi.mock("@/mindmap/simple-mind-map-host.js", () => ({
 }));
 
 import MindmapEditorSurface from "@/features/editor/MindmapEditorSurface.vue";
+import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 
@@ -369,6 +370,37 @@ describe("MindmapEditorSurface", () => {
     expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("data-expanded")).toBe("false");
     expect(wrapper.get('[data-testid="mindmap-inspector-shell"]').attributes("style")).toContain("width: 40px");
     expect(wrapper.text()).not.toContain("Second-level topic style");
+
+    wrapper.unmount();
+  });
+
+  it("handles mindmap mount-time initialization failures without throwing through the mounted hook", async () => {
+    const documentStore = useDocumentStore();
+    const appStore = useAppStore();
+    mindmapHostMock.host.openDocument.mockRejectedValueOnce(
+      new Error("Mindmap host failed to open document.")
+    );
+
+    Object.assign(documentStore.snapshot, {
+      name: "map.mindmap",
+      path: "/ws/map.mindmap",
+      kind: "mindmap-file",
+      source: '{\n  "root": {\n    "data": {\n      "text": "Root"\n    },\n    "children": []\n  }\n}\n',
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mount(MindmapEditorSurface, {
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    expect(appStore.status.tone).toBe("error");
+    expect(appStore.status.label).toBe("Mindmap Error");
+    expect(appStore.status.message).toContain("Mindmap host failed to open document.");
 
     wrapper.unmount();
   });

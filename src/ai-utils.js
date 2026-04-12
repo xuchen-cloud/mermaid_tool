@@ -726,6 +726,8 @@ export function validateAiSettingsDraft(draft) {
     drawioUserPromptTemplate: String(draft?.drawioUserPromptTemplate ?? "").trim(),
     mindmapSystemPromptTemplate: String(draft?.mindmapSystemPromptTemplate ?? "").trim(),
     mindmapUserPromptTemplate: String(draft?.mindmapUserPromptTemplate ?? "").trim(),
+    debugLoggingEnabled: Boolean(draft?.debugLoggingEnabled),
+    debugLogDir: String(draft?.debugLogDir ?? ""),
     token: String(draft?.token ?? "").trim(),
     tokenConfigured: Boolean(draft?.tokenConfigured),
     clearToken: Boolean(draft?.clearToken)
@@ -766,6 +768,7 @@ export function validateAiSettingsDraft(draft) {
  *   executionPlanId?: string | null;
  *   executionSnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
+ *   debugTraceId?: string | null;
  * }} options
  * @returns {GenerateAiMermaidPayload}
  */
@@ -779,7 +782,8 @@ export function buildAiRequestPayload({
   requestToken,
   executionPlanId,
   executionSnapshotHash,
-  executionStage
+  executionStage,
+  debugTraceId
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -797,7 +801,8 @@ export function buildAiRequestPayload({
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
     executionPlanId: normalizeOptionalId(executionPlanId),
     executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
-    executionStage: normalizeExecutionStage(executionStage)
+    executionStage: normalizeExecutionStage(executionStage),
+    debugTraceId: normalizeOptionalId(debugTraceId)
   };
 }
 
@@ -813,6 +818,7 @@ export function buildAiRequestPayload({
  *   executionPlanId?: string | null;
  *   executionSnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
+ *   debugTraceId?: string | null;
  * }} options
  * @returns {GenerateAiDrawioPayload}
  */
@@ -826,7 +832,8 @@ export function buildAiDrawioRequestPayload({
   requestToken,
   executionPlanId,
   executionSnapshotHash,
-  executionStage
+  executionStage,
+  debugTraceId
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -844,7 +851,8 @@ export function buildAiDrawioRequestPayload({
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
     executionPlanId: normalizeOptionalId(executionPlanId),
     executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
-    executionStage: normalizeExecutionStage(executionStage)
+    executionStage: normalizeExecutionStage(executionStage),
+    debugTraceId: normalizeOptionalId(debugTraceId)
   };
 }
 
@@ -860,6 +868,7 @@ export function buildAiDrawioRequestPayload({
  *   executionPlanId?: string | null;
  *   executionSnapshotHash?: string | null;
  *   executionStage?: AiExecutionStage | null;
+ *   debugTraceId?: string | null;
  * }} options
  * @returns {GenerateAiMindmapPayload}
  */
@@ -873,7 +882,8 @@ export function buildAiMindmapRequestPayload({
   requestToken,
   executionPlanId,
   executionSnapshotHash,
-  executionStage
+  executionStage,
+  debugTraceId
 }) {
   const normalizedPrompt = String(prompt ?? "").trim();
   const mergeMode = mode === "merge";
@@ -891,7 +901,8 @@ export function buildAiMindmapRequestPayload({
     requestToken: Number.isInteger(requestToken) ? requestToken : null,
     executionPlanId: normalizeOptionalId(executionPlanId),
     executionSnapshotHash: normalizeOptionalId(executionSnapshotHash),
-    executionStage: normalizeExecutionStage(executionStage)
+    executionStage: normalizeExecutionStage(executionStage),
+    debugTraceId: normalizeOptionalId(debugTraceId)
   };
 }
 

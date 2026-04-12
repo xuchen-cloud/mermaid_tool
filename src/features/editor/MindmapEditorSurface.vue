@@ -42,6 +42,7 @@ let lastSyncedSource = "";
 let lastOpenedPath = "";
 let hasPendingMindmapChanges = false;
 let flushOnFocusExitPromise: Promise<void> | null = null;
+let destroyed = false;
 
 function isAiOverlayTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(
@@ -95,6 +96,32 @@ async function syncDocumentToMindmap(forceOpen = false) {
     hasPendingMindmapChanges = false;
     mindmapHost.replaceDocument(appStore.resolveMindmapDocumentTheme(parseMindmapDocumentText(source)));
     syncInspectorSnapshot();
+  }
+}
+
+function isExpectedMindmapLifecycleError(error: unknown) {
+  if (destroyed) {
+    return true;
+  }
+
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message === "Mindmap session was destroyed."
+    || message === "Mindmap load was interrupted.";
+}
+
+async function syncDocumentToMindmapSafely(forceOpen = false) {
+  try {
+    await syncDocumentToMindmap(forceOpen);
+  } catch (error) {
+    if (isExpectedMindmapLifecycleError(error)) {
+      return;
+    }
+
+    appStore.setStatus({
+      tone: "error",
+      label: "Mindmap Error",
+      message: error instanceof Error ? error.message : String(error)
+    });
   }
 }
 
@@ -284,16 +311,17 @@ function handleInspectorExpand() {
   editorStore.setMindmapInspectorOpen(true);
 }
 
-onMounted(async () => {
+onMounted(() => {
   mountMindmapHost();
   document.addEventListener("pointerdown", handleDocumentPointerDown, true);
   window.addEventListener("pointermove", handleInspectorResizeMove);
   window.addEventListener("pointerup", stopInspectorResize);
   window.addEventListener("pointercancel", stopInspectorResize);
-  await syncDocumentToMindmap(true);
+  void syncDocumentToMindmapSafely(true);
 });
 
 onBeforeUnmount(() => {
+  destroyed = true;
   document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
   window.removeEventListener("pointermove", handleInspectorResizeMove);
   window.removeEventListener("pointerup", stopInspectorResize);
@@ -312,17 +340,17 @@ onBeforeUnmount(() => {
 
 watch(
   () => [documentStore.snapshot.kind, documentStore.snapshot.path],
-  async ([kind]) => {
+  ([kind]) => {
     if (kind === "mindmap-file") {
-      await syncDocumentToMindmap(true);
+      void syncDocumentToMindmapSafely(true);
     }
   }
 );
 
 watch(
   () => documentStore.snapshot.source,
-  async () => {
-    await syncDocumentToMindmap(false);
+  () => {
+    void syncDocumentToMindmapSafely(false);
   }
 );
 </script>

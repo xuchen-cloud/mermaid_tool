@@ -22,6 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod builtins;
 mod capability;
+mod debug;
 mod drawio_tool_runtime;
 mod execution;
 mod prompt_builder;
@@ -31,6 +32,7 @@ mod shape_library;
 mod skills;
 
 pub(crate) use execution::AiExecutionPlanState;
+pub(crate) use debug::AiDebugTraceState;
 pub(crate) use session_store::AiConversationStoreState;
 
 use builtins::builtin_shape_library_packs;
@@ -40,6 +42,9 @@ use capability::{
     RemoveAiSkillOptions,
     ResolveAiExecutionPlanOptions, ResolveAiExecutionPlanResult, SetAiSkillEnabledOptions,
     ValidateAiDrawioSemanticsOptions,
+};
+use debug::{
+    ai_debug_dir_string, append_debug_event, ensure_trace_path, AppendAiDebugEventOptions,
 };
 use drawio_tool_runtime::{
     build_preflight_lookup_invocations, resolve_drawio_tool_runtime, DrawioToolRuntimeOptions,
@@ -113,6 +118,8 @@ struct AiSettingsFile {
     mindmap_system_prompt_template: String,
     #[serde(default = "default_mindmap_user_prompt_template")]
     mindmap_user_prompt_template: String,
+    #[serde(default)]
+    debug_logging_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,6 +135,8 @@ pub struct AiSettingsSnapshot {
     drawio_user_prompt_template: String,
     mindmap_system_prompt_template: String,
     mindmap_user_prompt_template: String,
+    debug_logging_enabled: bool,
+    debug_log_dir: String,
     token_configured: bool,
     runtime_supported: bool,
 }
@@ -145,6 +154,7 @@ pub struct SaveAiSettingsOptions {
     drawio_user_prompt_template: Option<String>,
     mindmap_system_prompt_template: Option<String>,
     mindmap_user_prompt_template: Option<String>,
+    debug_logging_enabled: Option<bool>,
     token: Option<String>,
     clear_token: Option<bool>,
 }
@@ -245,6 +255,7 @@ pub struct GenerateAiMermaidOptions {
     execution_plan_id: Option<String>,
     execution_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
+    debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -267,6 +278,7 @@ pub struct GenerateAiDrawioOptions {
     execution_plan_id: Option<String>,
     execution_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
+    debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -289,6 +301,7 @@ pub struct GenerateAiMindmapOptions {
     execution_plan_id: Option<String>,
     execution_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
+    debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -370,6 +383,7 @@ pub struct StartAiRunOptions {
     execution_plan_id: Option<String>,
     execution_snapshot_hash: Option<String>,
     execution_stage: Option<capability::AiExecutionStage>,
+    debug_trace_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -657,7 +671,43 @@ pub fn finalize_ai_artifact(
 ) -> Result<AiArtifactVersion, String> {
     let state = app.state::<AiConversationStoreState>();
     let connection = open_connection(&app, &state)?;
-    finalize_ai_artifact_record(&connection, &state, &options)
+    let version = finalize_ai_artifact_record(&connection, &state, &options)?;
+    if let Ok(run) = get_run(&connection, options.run_id.trim()) {
+        let debug_state = app.state::<AiDebugTraceState>();
+        maybe_append_trace_event_from_run(
+            &app,
+            &debug_state,
+            &run,
+            "artifact_finalized",
+            Some(json!({
+                "versionId": version.id,
+                "valid": version.valid,
+                "applied": version.applied,
+                "contentChars": version.content.chars().count(),
+                "canonicalContentChars": version.canonical_content.chars().count(),
+                "validationError": version.validation_error,
+            })),
+        );
+        maybe_append_trace_event_from_run(
+            &app,
+            &debug_state,
+            &run,
+            if version.valid {
+                "trace_completed"
+            } else {
+                "trace_failed"
+            },
+            Some(json!({
+                "versionId": version.id,
+                "valid": version.valid,
+                "applied": version.applied,
+                "contentChars": version.content.chars().count(),
+                "canonicalContentChars": version.canonical_content.chars().count(),
+                "validationError": version.validation_error,
+            })),
+        );
+    }
+    Ok(version)
 }
 
 #[tauri::command]
@@ -732,9 +782,37 @@ pub fn get_ai_shape_library_detail(
 
 #[tauri::command]
 pub fn validate_ai_drawio_semantics(
+    app: AppHandle,
+    debug_state: State<AiDebugTraceState>,
     options: ValidateAiDrawioSemanticsOptions,
 ) -> Result<capability::AiSemanticValidationResult, String> {
-    validate_drawio_semantics(options.xml.as_str(), options.execution_plan.as_ref())
+    let validation =
+        validate_drawio_semantics(options.xml.as_str(), options.execution_plan.as_ref())?;
+    let debug_enabled = read_ai_settings_file(&ai_settings_path(&app)?)
+        .map(|settings| settings.debug_logging_enabled)
+        .unwrap_or(false);
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        debug_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: options.debug_trace_id.unwrap_or_default(),
+            tool: capability::AiTool::Drawio,
+            stage: options.execution_plan.as_ref().map(|plan| plan.stage.clone()),
+            source: Some("backend".into()),
+            event: "semantic_validation_completed".into(),
+            payload: Some(json!({
+                "valid": validation.valid,
+                "issues": validation.issues,
+                "repairMessage": validation.repair_message,
+                "selectedLibraries": validation.selected_libraries,
+                "xmlChars": options.xml.chars().count(),
+            })),
+            conversation_id: None,
+            run_id: None,
+        },
+    );
+    Ok(validation)
 }
 
 #[tauri::command]
@@ -773,9 +851,56 @@ pub fn set_ai_skill_enabled(
 pub fn resolve_ai_execution_plan(
     app: AppHandle,
     state: State<AiExecutionPlanState>,
+    debug_state: State<AiDebugTraceState>,
     options: ResolveAiExecutionPlanOptions,
 ) -> Result<ResolveAiExecutionPlanResult, String> {
-    resolve_execution_plan(&app, &state, options)
+    let debug_enabled = read_ai_settings_file(&ai_settings_path(&app)?)
+        .map(|settings| settings.debug_logging_enabled)
+        .unwrap_or(false);
+    let debug_trace_id = options.debug_trace_id.clone().unwrap_or_default();
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        debug_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug_trace_id.clone(),
+            tool: options.tool.clone(),
+            stage: options.execution_stage.clone(),
+            source: Some("backend".into()),
+            event: "execution_plan_requested".into(),
+            payload: Some(json!({
+                "prompt": options.prompt,
+                "mode": options.mode,
+                "inputSourceIds": options.input_source_ids,
+                "manualSkillIds": options.manual_skill_ids,
+            })),
+            conversation_id: None,
+            run_id: None,
+        },
+    );
+    let result = resolve_execution_plan(&app, &state, options)?;
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        debug_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug_trace_id,
+            tool: result.snapshot.tool.clone(),
+            stage: Some(result.snapshot.stage.clone()),
+            source: Some("backend".into()),
+            event: "execution_plan_resolved".into(),
+            payload: Some(json!({
+                "snapshot": &result.snapshot,
+                "selectedPrimarySkills": &result.selected_primary_skills,
+                "selectedAuxiliarySkills": &result.selected_auxiliary_skills,
+                "selectedSkills": &result.selected_skills,
+                "selectedLibraries": &result.selected_libraries,
+            })),
+            conversation_id: None,
+            run_id: None,
+        },
+    );
+    Ok(result)
 }
 
 #[tauri::command]
@@ -797,6 +922,9 @@ pub fn load_ai_settings(app: AppHandle) -> Result<AiSettingsSnapshot, String> {
         drawio_user_prompt_template: file_settings.drawio_user_prompt_template,
         mindmap_system_prompt_template: file_settings.mindmap_system_prompt_template,
         mindmap_user_prompt_template: file_settings.mindmap_user_prompt_template,
+        debug_logging_enabled: file_settings.debug_logging_enabled,
+        debug_log_dir: ai_debug_dir_string(&app)
+            .map_err(|error| log_ai_error("load_ai_settings.debug_log_dir", error))?,
         token_configured,
         runtime_supported: true,
     })
@@ -836,6 +964,7 @@ pub fn save_ai_settings(
             options.mindmap_user_prompt_template.as_deref(),
             DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
         ),
+        debug_logging_enabled: options.debug_logging_enabled.unwrap_or(false),
     };
     let next_token = options.token.unwrap_or_default().trim().to_string();
     let clear_token = options.clear_token.unwrap_or(false);
@@ -890,9 +1019,24 @@ pub fn save_ai_settings(
         drawio_user_prompt_template: next_settings.drawio_user_prompt_template,
         mindmap_system_prompt_template: next_settings.mindmap_system_prompt_template,
         mindmap_user_prompt_template: next_settings.mindmap_user_prompt_template,
+        debug_logging_enabled: next_settings.debug_logging_enabled,
+        debug_log_dir: ai_debug_dir_string(&app)
+            .map_err(|error| log_ai_error("save_ai_settings.debug_log_dir", error))?,
         token_configured,
         runtime_supported: true,
     })
+}
+
+#[tauri::command]
+pub fn append_ai_debug_event(
+    app: AppHandle,
+    debug_state: State<AiDebugTraceState>,
+    options: AppendAiDebugEventOptions,
+) -> Result<bool, String> {
+    let settings = read_ai_settings_file(&ai_settings_path(&app)?)
+        .map_err(|error| log_ai_error("append_ai_debug_event.read_settings", error))?;
+    append_debug_event(&app, &debug_state, settings.debug_logging_enabled, &options)
+        .map_err(|error| log_ai_error("append_ai_debug_event.write", error))
 }
 
 #[tauri::command]
@@ -900,61 +1044,191 @@ pub async fn generate_ai_mermaid(
     app: AppHandle,
     options: GenerateAiMermaidOptions,
 ) -> Result<GenerateAiMermaidResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Mermaid;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mermaid")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_mermaid.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     log::info!(
         "ai.generate.request host={} merge_mode={}",
         endpoint_host,
         options.merge_mode.unwrap_or(false)
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        false,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_code,
+            "previousContent": &options.previous_code,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         false,
-    )?;
-    let body = send_ai_request(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_mermaid",
+            "endpointHost": &endpoint_host,
+            "stream": false,
+        })),
+    );
+    let body = match send_ai_request(
         &endpoint,
         &token,
         payload,
         "generate_ai_mermaid",
         &endpoint_host,
     )
-    .await?;
+    .await
+    {
+        Ok(body) => body,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
 
-    let response_json: Value = serde_json::from_str(&body).map_err(|error| {
-        log_ai_error(
-            "generate_ai_mermaid.parse_json",
-            format!("Failed to parse AI response JSON: {error}"),
-        )
-    })?;
-    let content = extract_response_content(&response_json)
-        .map_err(|error| log_ai_error("generate_ai_mermaid.extract_content", error))?;
+    let response_json: Value = match serde_json::from_str(&body) {
+        Ok(response_json) => response_json,
+        Err(error) => {
+            let error = log_ai_error(
+                "generate_ai_mermaid.parse_json",
+                format!("Failed to parse AI response JSON: {error}"),
+            );
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let content = match extract_response_content(&response_json) {
+        Ok(content) => content,
+        Err(error) => {
+            let error = log_ai_error("generate_ai_mermaid.extract_content", error);
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let mermaid_text = sanitize_ai_response_text(&content);
     if mermaid_text.is_empty() {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_mermaid.empty_response",
             "AI response did not include Mermaid code.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error);
     }
 
     log::info!("ai.generate.success host={}", endpoint_host);
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &mermaid_text,
+        })),
+    );
     Ok(GenerateAiMermaidResult {
         mermaid_text,
         model: settings.model,
@@ -966,16 +1240,30 @@ pub async fn generate_ai_mermaid_stream(
     app: AppHandle,
     options: GenerateAiMermaidOptions,
 ) -> Result<GenerateAiMermaidResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Mermaid;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mermaid_stream")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_mermaid_stream.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
         "ai.generate.stream.request host={} merge_mode={} request_token={}",
@@ -984,20 +1272,100 @@ pub async fn generate_ai_mermaid_stream(
         request_token
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        true,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_code,
+            "previousContent": &options.previous_code,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "requestToken": request_token,
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         true,
-    )?;
-    let content = send_ai_request_streaming(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_mermaid_stream",
+            "endpointHost": &endpoint_host,
+            "stream": true,
+            "requestToken": request_token,
+        })),
+    );
+    let content = match send_ai_request_streaming(
         &app,
         &endpoint,
         &token,
@@ -1005,20 +1373,49 @@ pub async fn generate_ai_mermaid_stream(
         "generate_ai_mermaid_stream",
         &endpoint_host,
         request_token,
+        Some(&debug_context),
     )
-    .await?;
+    .await
+    {
+        Ok(content) => content,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let mermaid_text = sanitize_ai_response_text(&content);
     if mermaid_text.is_empty() {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_mermaid_stream.empty_response",
             "AI response did not include Mermaid code.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error);
     }
 
     log::info!(
         "ai.generate.stream.success host={} request_token={}",
         endpoint_host,
         request_token
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &mermaid_text,
+            "requestToken": request_token,
+        })),
     );
     Ok(GenerateAiMermaidResult {
         mermaid_text,
@@ -1031,58 +1428,218 @@ pub async fn generate_ai_drawio(
     app: AppHandle,
     options: GenerateAiDrawioOptions,
 ) -> Result<GenerateAiDrawioResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Drawio;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_drawio")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_drawio.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     log::info!(
         "ai.generate.drawio.request host={} merge_mode={}",
         endpoint_host,
         options.merge_mode.unwrap_or(false)
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        false,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_xml,
+            "previousContent": &options.previous_xml,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_drawio_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_drawio_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         false,
-    )?;
-    let body = send_ai_request(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_drawio",
+            "endpointHost": &endpoint_host,
+            "stream": false,
+        })),
+    );
+    let body = match send_ai_request(
         &endpoint,
         &token,
         payload,
         "generate_ai_drawio",
         &endpoint_host,
     )
-    .await?;
+    .await
+    {
+        Ok(body) => body,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
 
-    let response_json: Value = serde_json::from_str(&body).map_err(|error| {
-        log_ai_error(
-            "generate_ai_drawio.parse_json",
-            format!("Failed to parse AI response JSON: {error}"),
-        )
-    })?;
-    let content = extract_response_content(&response_json)
-        .map_err(|error| log_ai_error("generate_ai_drawio.extract_content", error))?;
+    let response_json: Value = match serde_json::from_str(&body) {
+        Ok(response_json) => response_json,
+        Err(error) => {
+            let error = log_ai_error(
+                "generate_ai_drawio.parse_json",
+                format!("Failed to parse AI response JSON: {error}"),
+            );
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let content = match extract_response_content(&response_json) {
+        Ok(content) => content,
+        Err(error) => {
+            let error = log_ai_error("generate_ai_drawio.extract_content", error);
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "drawio_tool_runtime_started",
+        Some(json!({
+            "rawModelOutput": &content,
+            "currentXmlChars": options.current_xml.as_deref().unwrap_or("").chars().count(),
+            "executionPlan": build_execution_plan_debug_summary(execution_plan.as_ref()),
+        })),
+    );
     let runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
         raw_response: &content,
         current_xml: options.current_xml.as_deref(),
         execution_plan: execution_plan.as_ref(),
         query: input_context.prompt.as_str(),
-    })?;
+    });
+    let runtime_result = match runtime_result {
+        Ok(runtime_result) => {
+            maybe_append_ai_direct_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "drawio_tool_runtime_completed",
+                Some(json!({
+                    "usedToolProtocol": runtime_result.used_tool_protocol,
+                    "toolInvocations": &runtime_result.tool_invocations,
+                    "drawioXml": &runtime_result.drawio_xml,
+                })),
+            );
+            runtime_result
+        }
+        Err(error) => {
+            maybe_append_ai_direct_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "drawio_tool_runtime_completed",
+                Some(json!({
+                    "usedToolProtocol": false,
+                    "toolInvocations": [],
+                    "error": &error,
+                })),
+            );
+            maybe_append_ai_direct_trace_failed(
+                &app,
+                &debug_state,
+                &debug_context,
+                &error,
+                Some(json!({
+                    "rawModelOutput": &content,
+                })),
+            );
+            return Err(error);
+        }
+    };
     let drawio_xml = runtime_result.drawio_xml;
     log::info!(
         "ai.generate.drawio.received host={} chars={} complete_doc={} tool_protocol={}",
@@ -1092,19 +1649,51 @@ pub async fn generate_ai_drawio(
         runtime_result.used_tool_protocol
     );
     if drawio_xml.is_empty() {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_drawio.empty_response",
             "AI response did not include draw.io XML.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error);
     }
     if !looks_like_complete_drawio_document(&drawio_xml) {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_drawio.incomplete_response",
             "AI response did not include a complete draw.io XML document.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+                "artifactCandidate": &drawio_xml,
+            })),
+        );
+        return Err(error);
     }
 
     log::info!("ai.generate.drawio.success host={}", endpoint_host);
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &drawio_xml,
+            "toolInvocations": &runtime_result.tool_invocations,
+        })),
+    );
     Ok(GenerateAiDrawioResult {
         drawio_xml,
         model: settings.model,
@@ -1116,16 +1705,30 @@ pub async fn generate_ai_drawio_stream(
     app: AppHandle,
     options: GenerateAiDrawioOptions,
 ) -> Result<GenerateAiDrawioResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Drawio;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_drawio_stream")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_drawio_stream.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
         "ai.generate.drawio.stream.request host={} merge_mode={} request_token={}",
@@ -1134,20 +1737,100 @@ pub async fn generate_ai_drawio_stream(
         request_token
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        true,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_xml,
+            "previousContent": &options.previous_xml,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "requestToken": request_token,
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_drawio_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_drawio_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         true,
-    )?;
-    let content = send_ai_request_streaming(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_drawio_stream",
+            "endpointHost": &endpoint_host,
+            "stream": true,
+            "requestToken": request_token,
+        })),
+    );
+    let content = match send_ai_request_streaming(
         &app,
         &endpoint,
         &token,
@@ -1155,8 +1838,27 @@ pub async fn generate_ai_drawio_stream(
         "generate_ai_drawio_stream",
         &endpoint_host,
         request_token,
+        Some(&debug_context),
     )
-    .await?;
+    .await
+    {
+        Ok(content) => content,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "drawio_tool_runtime_started",
+        Some(json!({
+            "rawModelOutput": &content,
+            "currentXmlChars": options.current_xml.as_deref().unwrap_or("").chars().count(),
+            "executionPlan": build_execution_plan_debug_summary(execution_plan.as_ref()),
+        })),
+    );
     let mut runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
         raw_response: &content,
         current_xml: options.current_xml.as_deref(),
@@ -1167,6 +1869,31 @@ pub async fn generate_ai_drawio_stream(
         .as_ref()
         .map(|result| result.drawio_xml.clone())
         .unwrap_or_default();
+    if let Ok(runtime_result) = runtime_result.as_ref() {
+        maybe_append_ai_direct_debug_event(
+            &app,
+            &debug_state,
+            &debug_context,
+            "drawio_tool_runtime_completed",
+            Some(json!({
+                "usedToolProtocol": runtime_result.used_tool_protocol,
+                "toolInvocations": &runtime_result.tool_invocations,
+                "drawioXml": &runtime_result.drawio_xml,
+            })),
+        );
+    } else if let Err(error) = runtime_result.as_ref() {
+        maybe_append_ai_direct_debug_event(
+            &app,
+            &debug_state,
+            &debug_context,
+            "drawio_tool_runtime_completed",
+            Some(json!({
+                "usedToolProtocol": false,
+                "toolInvocations": [],
+                "error": error,
+            })),
+        );
+    }
     log::info!(
         "ai.generate.drawio.stream.received host={} request_token={} chars={} complete_doc={} tool_protocol={}",
         endpoint_host,
@@ -1192,7 +1919,22 @@ pub async fn generate_ai_drawio_stream(
             "generate_ai_drawio_stream.incomplete_response",
             &endpoint_host,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            error
+        })?;
+        maybe_append_ai_direct_debug_event(
+            &app,
+            &debug_state,
+            &debug_context,
+            "drawio_tool_runtime_started",
+            Some(json!({
+                "rawModelOutput": &fallback_content,
+                "currentXmlChars": options.current_xml.as_deref().unwrap_or("").chars().count(),
+                "executionPlan": build_execution_plan_debug_summary(execution_plan.as_ref()),
+            })),
+        );
         runtime_result = resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
             raw_response: &fallback_content,
             current_xml: options.current_xml.as_deref(),
@@ -1203,6 +1945,31 @@ pub async fn generate_ai_drawio_stream(
             .as_ref()
             .map(|result| result.drawio_xml.clone())
             .unwrap_or_else(|_| sanitize_ai_drawio_response_text(&fallback_content));
+        if let Ok(runtime_result) = runtime_result.as_ref() {
+            maybe_append_ai_direct_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "drawio_tool_runtime_completed",
+                Some(json!({
+                    "usedToolProtocol": runtime_result.used_tool_protocol,
+                    "toolInvocations": &runtime_result.tool_invocations,
+                    "drawioXml": &runtime_result.drawio_xml,
+                })),
+            );
+        } else if let Err(error) = runtime_result.as_ref() {
+            maybe_append_ai_direct_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "drawio_tool_runtime_completed",
+                Some(json!({
+                    "usedToolProtocol": false,
+                    "toolInvocations": [],
+                    "error": error,
+                })),
+            );
+        }
         log::info!(
             "ai.generate.drawio.stream.fallback.received host={} request_token={} chars={} complete_doc={} tool_protocol={}",
             endpoint_host,
@@ -1215,16 +1982,37 @@ pub async fn generate_ai_drawio_stream(
                 .unwrap_or(false)
         );
         if drawio_xml.is_empty() {
-            return Err(log_ai_error(
+            let error = log_ai_error(
                 "generate_ai_drawio_stream.empty_response",
                 "AI fallback response did not include draw.io XML.".into(),
-            ));
+            );
+            maybe_append_ai_direct_trace_failed(
+                &app,
+                &debug_state,
+                &debug_context,
+                &error,
+                Some(json!({
+                    "rawModelOutput": &fallback_content,
+                })),
+            );
+            return Err(error);
         }
         if !looks_like_complete_drawio_document(&drawio_xml) {
-            return Err(log_ai_error(
+            let error = log_ai_error(
                 "generate_ai_drawio_stream.incomplete_response",
                 "AI response did not include a complete draw.io XML document.".into(),
-            ));
+            );
+            maybe_append_ai_direct_trace_failed(
+                &app,
+                &debug_state,
+                &debug_context,
+                &error,
+                Some(json!({
+                    "rawModelOutput": &fallback_content,
+                    "artifactCandidate": &drawio_xml,
+                })),
+            );
+            return Err(error);
         }
     }
 
@@ -1232,6 +2020,33 @@ pub async fn generate_ai_drawio_stream(
         "ai.generate.drawio.stream.success host={} request_token={}",
         endpoint_host,
         request_token
+    );
+    if let Err(error) = runtime_result.as_ref() {
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error.clone());
+    }
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &drawio_xml,
+            "toolInvocations": runtime_result
+                .as_ref()
+                .map(|result| result.tool_invocations.clone())
+                .unwrap_or_default(),
+            "requestToken": request_token,
+        })),
     );
     Ok(GenerateAiDrawioResult {
         drawio_xml,
@@ -1244,61 +2059,191 @@ pub async fn generate_ai_mindmap(
     app: AppHandle,
     options: GenerateAiMindmapOptions,
 ) -> Result<GenerateAiMindmapResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Mindmap;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mindmap")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_mindmap.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     log::info!(
         "ai.generate.mindmap.request host={} merge_mode={}",
         endpoint_host,
         options.merge_mode.unwrap_or(false)
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        false,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_markdown,
+            "previousContent": &options.previous_markdown,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_mindmap_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_mindmap_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         false,
-    )?;
-    let body = send_ai_request(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_mindmap",
+            "endpointHost": &endpoint_host,
+            "stream": false,
+        })),
+    );
+    let body = match send_ai_request(
         &endpoint,
         &token,
         payload,
         "generate_ai_mindmap",
         &endpoint_host,
     )
-    .await?;
+    .await
+    {
+        Ok(body) => body,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
 
-    let response_json: Value = serde_json::from_str(&body).map_err(|error| {
-        log_ai_error(
-            "generate_ai_mindmap.parse_json",
-            format!("Failed to parse AI response JSON: {error}"),
-        )
-    })?;
-    let content = extract_response_content(&response_json)
-        .map_err(|error| log_ai_error("generate_ai_mindmap.extract_content", error))?;
+    let response_json: Value = match serde_json::from_str(&body) {
+        Ok(response_json) => response_json,
+        Err(error) => {
+            let error = log_ai_error(
+                "generate_ai_mindmap.parse_json",
+                format!("Failed to parse AI response JSON: {error}"),
+            );
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let content = match extract_response_content(&response_json) {
+        Ok(content) => content,
+        Err(error) => {
+            let error = log_ai_error("generate_ai_mindmap.extract_content", error);
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let mindmap_markdown = sanitize_ai_mindmap_response_text(&content);
     if mindmap_markdown.is_empty() {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_mindmap.empty_response",
             "AI response did not include Mindmap Markdown.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error);
     }
 
     log::info!("ai.generate.mindmap.success host={}", endpoint_host);
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &mindmap_markdown,
+        })),
+    );
     Ok(GenerateAiMindmapResult {
         mindmap_markdown,
         model: settings.model,
@@ -1310,16 +2255,30 @@ pub async fn generate_ai_mindmap_stream(
     app: AppHandle,
     options: GenerateAiMindmapOptions,
 ) -> Result<GenerateAiMindmapResult, String> {
+    let debug_state = app.state::<AiDebugTraceState>();
+    let tool = capability::AiTool::Mindmap;
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "generate_ai_mindmap_stream")?;
-    let input_context = resolve_ai_input_context(
+    let debug_context = AiDirectDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: normalize_optional_string(options.debug_trace_id.as_deref()),
+        tool: tool.clone(),
+        stage: options.execution_stage.clone().unwrap_or_default(),
+    };
+    let input_context = match resolve_ai_input_context(
         &app,
         &settings.model,
         options.prompt.as_str(),
         options.merge_mode.unwrap_or(false),
         options.input_source_ids.as_deref(),
         "generate_ai_mindmap_stream.input_sources",
-    )?;
+    ) {
+        Ok(input_context) => input_context,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let request_token = options.request_token.unwrap_or_default();
     log::info!(
         "ai.generate.mindmap.stream.request host={} merge_mode={} request_token={}",
@@ -1328,20 +2287,100 @@ pub async fn generate_ai_mindmap_stream(
         request_token
     );
 
-    let execution_plan = resolve_optional_execution_plan(
+    let requested_runtime_profile = settings.runtime_profile.clone();
+    let provider_capabilities = detect_provider_capabilities(&settings.base_url, &settings.model);
+    let runtime_selection = select_provider_runtime(
+        &tool,
+        requested_runtime_profile.clone(),
+        provider_capabilities.clone(),
+        true,
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_requested",
+        Some(json!({
+            "prompt": &options.prompt,
+            "mergeMode": options.merge_mode.unwrap_or(false),
+            "currentContent": &options.current_markdown,
+            "previousContent": &options.previous_markdown,
+            "validationError": &options.validation_error,
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "requestToken": request_token,
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "input_sources_resolved",
+        Some(json!({
+            "inputSourceIds": &options.input_source_ids,
+            "textContextChars": input_context.text_context.chars().count(),
+            "imageCount": input_context.image_data_urls.len(),
+        })),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "runtime_selected",
+        Some(json!({
+            "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+            "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+            "providerAdapter": runtime_selection.provider_adapter.as_str(),
+            "toolProtocolVersion": runtime_selection.tool_protocol_version,
+            "providerCapabilities": &runtime_selection.provider_capabilities,
+            "runtimeFallbackReason": &runtime_selection.fallback_reason,
+        })),
+    );
+
+    let execution_plan = match resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
         options.execution_snapshot_hash.as_deref(),
-    )?;
-    let payload = build_mindmap_generate_payload(
+    ) {
+        Ok(execution_plan) => execution_plan,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    let payload = match build_mindmap_generate_payload(
         &app,
         &settings,
         &options,
         &input_context,
         execution_plan.as_ref(),
         true,
-    )?;
-    let content = send_ai_request_streaming(
+    ) {
+        Ok(payload) => payload,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "prompt_compiled",
+        Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "http_request_started",
+        Some(json!({
+            "context": "generate_ai_mindmap_stream",
+            "endpointHost": &endpoint_host,
+            "stream": true,
+            "requestToken": request_token,
+        })),
+    );
+    let content = match send_ai_request_streaming(
         &app,
         &endpoint,
         &token,
@@ -1349,20 +2388,49 @@ pub async fn generate_ai_mindmap_stream(
         "generate_ai_mindmap_stream",
         &endpoint_host,
         request_token,
+        Some(&debug_context),
     )
-    .await?;
+    .await
+    {
+        Ok(content) => content,
+        Err(error) => {
+            maybe_append_ai_direct_trace_failed(&app, &debug_state, &debug_context, &error, None);
+            return Err(error);
+        }
+    };
     let mindmap_markdown = sanitize_ai_mindmap_response_text(&content);
     if mindmap_markdown.is_empty() {
-        return Err(log_ai_error(
+        let error = log_ai_error(
             "generate_ai_mindmap_stream.empty_response",
             "AI response did not include Mindmap Markdown.".into(),
-        ));
+        );
+        maybe_append_ai_direct_trace_failed(
+            &app,
+            &debug_state,
+            &debug_context,
+            &error,
+            Some(json!({
+                "rawModelOutput": &content,
+            })),
+        );
+        return Err(error);
     }
 
     log::info!(
         "ai.generate.mindmap.stream.success host={} request_token={}",
         endpoint_host,
         request_token
+    );
+    maybe_append_ai_direct_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "trace_completed",
+        Some(json!({
+            "rawModelOutput": &content,
+            "artifactCandidate": &mindmap_markdown,
+            "requestToken": request_token,
+        })),
     );
     Ok(GenerateAiMindmapResult {
         mindmap_markdown,
@@ -1856,6 +2924,7 @@ fn read_ai_settings_file(path: &Path) -> Result<AiSettingsFile, String> {
             Some(&parsed.mindmap_user_prompt_template),
             DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE,
         ),
+        debug_logging_enabled: parsed.debug_logging_enabled,
     })
 }
 
@@ -1878,6 +2947,7 @@ fn default_ai_settings_file() -> AiSettingsFile {
         drawio_user_prompt_template: default_drawio_user_prompt_template(),
         mindmap_system_prompt_template: default_mindmap_system_prompt_template(),
         mindmap_user_prompt_template: default_mindmap_user_prompt_template(),
+        debug_logging_enabled: false,
     }
 }
 
@@ -2153,9 +3223,11 @@ async fn send_ai_request_streaming(
     context: &str,
     endpoint_host: &str,
     request_token: u32,
+    debug_context: Option<&AiDirectDebugContext>,
 ) -> Result<String, String> {
     let client = ai_stream_http_client()
         .map_err(|error| log_ai_error(&format!("{context}.client"), error))?;
+    let debug_state = app.state::<AiDebugTraceState>();
 
     let response = client
         .post(endpoint)
@@ -2211,6 +3283,22 @@ async fn send_ai_request_streaming(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
+    if let Some(debug_context) = debug_context {
+        maybe_append_ai_direct_debug_event(
+            app,
+            &debug_state,
+            debug_context,
+            "stream_opened",
+            Some(json!({
+                "context": context,
+                "status": status.as_u16(),
+                "contentType": &content_type,
+                "contentEncoding": &content_encoding,
+                "transferEncoding": &transfer_encoding,
+                "sse": content_type.contains("text/event-stream"),
+            })),
+        );
+    }
     if !content_type.contains("text/event-stream") {
         let body = response.text().await.map_err(|error| {
             log_ai_error(
@@ -2228,6 +3316,32 @@ async fn send_ai_request_streaming(
             .map_err(|error| log_ai_error(&format!("{context}.extract_content"), error))?;
         emit_ai_stream_chunk(app, request_token, "content", &content)
             .map_err(|error| log_ai_error(&format!("{context}.emit_chunk"), error))?;
+        if let Some(debug_context) = debug_context {
+            maybe_append_ai_direct_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_delta",
+                Some(json!({
+                    "kind": "content",
+                    "sequence": 0,
+                    "chunkChars": content.chars().count(),
+                    "totalChars": content.chars().count(),
+                })),
+            );
+            maybe_append_ai_direct_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_completed",
+                Some(json!({
+                    "context": context,
+                    "mode": "non_sse",
+                    "reasoningChars": 0,
+                    "contentChars": content.chars().count(),
+                })),
+            );
+        }
         return Ok(content);
     }
 
@@ -2238,6 +3352,7 @@ async fn send_ai_request_streaming(
     let mut collected = String::new();
     let mut done = false;
     let mut stream_failure: Option<String> = None;
+    let mut stream_debug = DirectStreamDebugState::default();
 
     while let Some(next_chunk) = stream.next().await {
         let chunk = match next_chunk {
@@ -2260,6 +3375,8 @@ async fn send_ai_request_streaming(
             &mut line_buffer,
             &mut event_lines,
             &mut collected,
+            debug_context,
+            &mut stream_debug,
             context,
         ) {
             Ok(true) => {
@@ -2282,6 +3399,8 @@ async fn send_ai_request_streaming(
             &mut line_buffer,
             &mut event_lines,
             &mut collected,
+            debug_context,
+            &mut stream_debug,
         ) {
             Ok(_) => {}
             Err(error) => {
@@ -2299,6 +3418,20 @@ async fn send_ai_request_streaming(
     }
 
     if let Some(error) = stream_failure {
+        if let Some(debug_context) = debug_context {
+            maybe_append_ai_direct_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_fallback_started",
+                Some(json!({
+                    "context": context,
+                    "reason": &error,
+                    "collectedChars": collected.chars().count(),
+                    "done": done,
+                })),
+            );
+        }
         log::warn!(
             "ai.stream.fallback context={} host={} request_token={} collected_chars={} done={} reason={}",
             context,
@@ -2310,6 +3443,33 @@ async fn send_ai_request_streaming(
         );
         return send_ai_request_stream_fallback(endpoint, token, &payload, context, endpoint_host)
             .await
+            .map(|content| {
+                if let Some(debug_context) = debug_context {
+                    maybe_append_ai_direct_debug_event(
+                        app,
+                        &debug_state,
+                        debug_context,
+                        "stream_fallback_succeeded",
+                        Some(json!({
+                            "context": context,
+                            "contentChars": content.chars().count(),
+                        })),
+                    );
+                    maybe_append_ai_direct_debug_event(
+                        app,
+                        &debug_state,
+                        debug_context,
+                        "stream_completed",
+                        Some(json!({
+                            "context": context,
+                            "mode": "fallback",
+                            "reasoningChars": stream_debug.reasoning_chars,
+                            "contentChars": content.chars().count(),
+                        })),
+                    );
+                }
+                content
+            })
             .map_err(|fallback_error| {
                 log_ai_error(
                     &format!("{context}.stream_fallback"),
@@ -2328,6 +3488,21 @@ async fn send_ai_request_streaming(
         collected.chars().count(),
         done
     );
+    if let Some(debug_context) = debug_context {
+        maybe_append_ai_direct_debug_event(
+            app,
+            &debug_state,
+            debug_context,
+            "stream_completed",
+            Some(json!({
+                "context": context,
+                "mode": "sse",
+                "done": done,
+                "reasoningChars": stream_debug.reasoning_chars,
+                "contentChars": stream_debug.content_chars,
+            })),
+        );
+    }
 
     Ok(collected)
 }
@@ -2363,6 +3538,20 @@ struct ConversationStreamFailure {
     reasoning_output: String,
     partial_output: String,
     cancelled: bool,
+}
+
+#[derive(Debug, Default)]
+struct ConversationStreamDebugState {
+    next_sequence: u64,
+    reasoning_chars: usize,
+    content_chars: usize,
+}
+
+#[derive(Debug, Default)]
+struct DirectStreamDebugState {
+    next_sequence: u64,
+    reasoning_chars: usize,
+    content_chars: usize,
 }
 
 fn request_run_cancellation(
@@ -2543,6 +3732,238 @@ fn build_prompt_snapshot_value(tool: &capability::AiTool, settings: &AiSettingsF
             "userPromptTemplate": settings.mindmap_user_prompt_template,
         }),
     }
+}
+
+#[derive(Debug, Clone)]
+struct AiRunDebugContext {
+    enabled: bool,
+    trace_id: Option<String>,
+    tool: capability::AiTool,
+    stage: capability::AiExecutionStage,
+    conversation_id: String,
+    run_id: String,
+}
+
+#[derive(Debug, Clone)]
+struct AiDirectDebugContext {
+    enabled: bool,
+    trace_id: Option<String>,
+    tool: capability::AiTool,
+    stage: capability::AiExecutionStage,
+}
+
+fn maybe_ensure_ai_debug_trace_path(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    enabled: bool,
+    trace_id: Option<&str>,
+) -> Option<String> {
+    match ensure_trace_path(app, debug_state, enabled, trace_id) {
+        Ok(Some(path)) => Some(path.to_string_lossy().into_owned()),
+        Ok(None) => None,
+        Err(error) => {
+            log::warn!("ai.debug.trace_path_failed error={error}");
+            None
+        }
+    }
+}
+
+fn maybe_append_ai_debug_event(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    enabled: bool,
+    options: AppendAiDebugEventOptions,
+) -> bool {
+    if !enabled || options.trace_id.trim().is_empty() || options.event.trim().is_empty() {
+        return false;
+    }
+
+    match append_debug_event(app, debug_state, enabled, &options) {
+        Ok(written) => written,
+        Err(error) => {
+            log::warn!(
+                "ai.debug.append_failed trace_id={} event={} error={error}",
+                options.trace_id,
+                options.event
+            );
+            false
+        }
+    }
+}
+
+fn maybe_append_ai_run_debug_event(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    debug: &AiRunDebugContext,
+    event: &str,
+    payload: Option<Value>,
+) -> bool {
+    maybe_append_ai_debug_event(
+        app,
+        debug_state,
+        debug.enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug.trace_id.clone().unwrap_or_default(),
+            tool: debug.tool.clone(),
+            stage: Some(debug.stage.clone()),
+            source: Some("backend".into()),
+            event: event.to_string(),
+            payload,
+            conversation_id: Some(debug.conversation_id.clone()),
+            run_id: Some(debug.run_id.clone()),
+        },
+    )
+}
+
+fn maybe_append_ai_direct_debug_event(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    debug: &AiDirectDebugContext,
+    event: &str,
+    payload: Option<Value>,
+) -> bool {
+    maybe_append_ai_debug_event(
+        app,
+        debug_state,
+        debug.enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug.trace_id.clone().unwrap_or_default(),
+            tool: debug.tool.clone(),
+            stage: Some(debug.stage.clone()),
+            source: Some("backend".into()),
+            event: event.to_string(),
+            payload,
+            conversation_id: None,
+            run_id: None,
+        },
+    )
+}
+
+fn maybe_append_ai_direct_trace_failed(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    debug: &AiDirectDebugContext,
+    error: &str,
+    payload: Option<Value>,
+) -> bool {
+    let payload = match payload {
+        Some(Value::Object(mut object)) => {
+            object.insert("error".into(), Value::String(error.to_string()));
+            Value::Object(object)
+        }
+        Some(other) => json!({
+            "error": error,
+            "details": other,
+        }),
+        None => json!({
+            "error": error,
+        }),
+    };
+
+    maybe_append_ai_direct_debug_event(app, debug_state, debug, "trace_failed", Some(payload))
+}
+
+fn request_meta_string_field(request_meta: Option<&Value>, key: &str) -> Option<String> {
+    request_meta
+        .and_then(Value::as_object)
+        .and_then(|object| object.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn maybe_append_trace_event_from_run(
+    app: &AppHandle,
+    debug_state: &AiDebugTraceState,
+    run: &AiRunRecord,
+    event: &str,
+    payload: Option<Value>,
+) -> bool {
+    let trace_id = request_meta_string_field(run.request_meta.as_ref(), "debugTraceId");
+    if trace_id.is_none() {
+        return false;
+    }
+
+    let debug_enabled = ai_settings_path(app)
+        .ok()
+        .and_then(|path| read_ai_settings_file(&path).ok())
+        .map(|settings| settings.debug_logging_enabled)
+        .unwrap_or(false);
+    let tool = parse_ai_tool(&run.tool).unwrap_or(capability::AiTool::Mermaid);
+    let stage = if run.stage.trim().eq_ignore_ascii_case("repair") {
+        capability::AiExecutionStage::Repair
+    } else {
+        capability::AiExecutionStage::Generate
+    };
+
+    maybe_append_ai_debug_event(
+        app,
+        debug_state,
+        debug_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: trace_id.unwrap_or_default(),
+            tool,
+            stage: Some(stage),
+            source: Some("backend".into()),
+            event: event.to_string(),
+            payload,
+            conversation_id: Some(run.conversation_id.clone()),
+            run_id: Some(run.id.clone()),
+        },
+    )
+}
+
+fn build_execution_plan_debug_summary(
+    execution_plan: Option<&capability::AiExecutionPlanSnapshot>,
+) -> Value {
+    execution_plan.map_or_else(
+        || Value::Null,
+        |plan| {
+            json!({
+                "executionPlanId": plan.execution_plan_id,
+                "snapshotHash": plan.snapshot_hash,
+                "stage": plan.stage,
+                "selectionMode": plan.selection_mode,
+                "selectedSkillIds": plan.selected_skill_ids,
+                "selectedPrimarySkillIds": plan.selected_primary_skill_ids,
+                "selectedAuxiliarySkillIds": plan.selected_auxiliary_skill_ids,
+                "selectedLibraryIds": plan.selected_library_ids,
+                "reason": plan.reason,
+                "compiledProtocolProfile": plan.compiled_protocol_profile,
+                "compiledPromptProfileVersion": plan.compiled_prompt_profile_version,
+            })
+        },
+    )
+}
+
+fn extract_prompt_debug_payload(
+    payload: &Value,
+    execution_plan: Option<&capability::AiExecutionPlanSnapshot>,
+) -> Value {
+    let system_prompt = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.first())
+        .and_then(|message| message.get("content"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let user_prompt = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.get(1))
+        .and_then(|message| message.get("content"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    json!({
+        "model": payload.get("model").cloned().unwrap_or(Value::Null),
+        "temperature": payload.get("temperature").cloned().unwrap_or(Value::Null),
+        "stream": payload.get("stream").cloned().unwrap_or(Value::Null),
+        "systemPrompt": system_prompt,
+        "userPrompt": user_prompt,
+        "executionPlan": build_execution_plan_debug_summary(execution_plan),
+    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -2873,6 +4294,7 @@ async fn start_ai_conversation_run(
 ) -> Result<AiRunRecord, String> {
     let conversation_state = app.state::<AiConversationStoreState>();
     let runtime_state = app.state::<AiConversationRuntimeState>();
+    let debug_state = app.state::<AiDebugTraceState>();
     let connection = open_connection(&app, &conversation_state)?;
     let conversation = get_conversation_summary(&connection, options.conversation_id.trim())?;
     let tool = parse_ai_tool(&conversation.tool)?;
@@ -2885,6 +4307,14 @@ async fn start_ai_conversation_run(
     let (settings, token, endpoint, endpoint_host) =
         prepare_generate_ai_request(&app, "start_ai_run")?;
     let merge_mode = options.merge_mode.unwrap_or(false);
+    let execution_stage = options.execution_stage.clone().unwrap_or_default();
+    let debug_trace_id = normalize_optional_string(options.debug_trace_id.as_deref());
+    let debug_log_path = maybe_ensure_ai_debug_trace_path(
+        &app,
+        &debug_state,
+        settings.debug_logging_enabled,
+        debug_trace_id.as_deref(),
+    );
     let input_context = resolve_message_input_context(
         &app,
         &connection,
@@ -2892,6 +4322,20 @@ async fn start_ai_conversation_run(
         &user_message,
         merge_mode,
     )?;
+    let attachment_summaries = list_attachments_for_message(&connection, &user_message.id)?
+        .into_iter()
+        .map(|attachment| {
+            json!({
+                "id": attachment.id,
+                "kind": attachment.kind,
+                "name": attachment.name,
+                "mimeType": attachment.mime_type,
+                "charCount": attachment.char_count,
+                "sourceUri": attachment.source_uri,
+                "sha256": attachment.sha256,
+            })
+        })
+        .collect::<Vec<_>>();
     let execution_plan = resolve_optional_execution_plan(
         &app,
         options.execution_plan_id.as_deref(),
@@ -2909,6 +4353,71 @@ async fn start_ai_conversation_run(
         true,
     );
     let prompt_snapshot = build_prompt_snapshot_value(&tool, &settings);
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        settings.debug_logging_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug_trace_id.clone().unwrap_or_default(),
+            tool: tool.clone(),
+            stage: Some(execution_stage.clone()),
+            source: Some("backend".into()),
+            event: "run_requested".into(),
+            payload: Some(json!({
+                "prompt": &user_message.text,
+                "mergeMode": merge_mode,
+                "currentContent": &options.current_content,
+                "previousContent": &options.previous_content,
+                "validationError": &options.validation_error,
+                "shellMode": normalize_shell_mode(options.shell_mode.as_deref()),
+                "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+                "executionPlan": build_execution_plan_debug_summary(execution_plan.as_ref()),
+            })),
+            conversation_id: Some(conversation.id.clone()),
+            run_id: None,
+        },
+    );
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        settings.debug_logging_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug_trace_id.clone().unwrap_or_default(),
+            tool: tool.clone(),
+            stage: Some(execution_stage.clone()),
+            source: Some("backend".into()),
+            event: "input_sources_resolved".into(),
+            payload: Some(json!({
+                "attachments": attachment_summaries,
+                "textContextChars": input_context.text_context.chars().count(),
+                "imageCount": input_context.image_data_urls.len(),
+            })),
+            conversation_id: Some(conversation.id.clone()),
+            run_id: None,
+        },
+    );
+    maybe_append_ai_debug_event(
+        &app,
+        &debug_state,
+        settings.debug_logging_enabled,
+        AppendAiDebugEventOptions {
+            trace_id: debug_trace_id.clone().unwrap_or_default(),
+            tool: tool.clone(),
+            stage: Some(execution_stage.clone()),
+            source: Some("backend".into()),
+            event: "runtime_selected".into(),
+            payload: Some(json!({
+                "requestedRuntimeProfile": requested_runtime_profile.as_str(),
+                "runtimeProfile": runtime_selection.runtime_profile.as_str(),
+                "providerAdapter": runtime_selection.provider_adapter.as_str(),
+                "toolProtocolVersion": runtime_selection.tool_protocol_version,
+                "providerCapabilities": &runtime_selection.provider_capabilities,
+                "runtimeFallbackReason": &runtime_selection.fallback_reason,
+            })),
+            conversation_id: Some(conversation.id.clone()),
+            run_id: None,
+        },
+    );
     let mut request_meta = json!({
         "mergeMode": merge_mode,
         "shellMode": normalize_shell_mode(options.shell_mode.as_deref()),
@@ -2935,6 +4444,12 @@ async fn start_ai_conversation_run(
                 .unwrap_or_default(),
         },
         "runtimeFallbackReason": runtime_selection.fallback_reason,
+        "debugTraceId": debug_trace_id,
+        "debugLogPath": debug_log_path,
+        "attemptKind": match &execution_stage {
+            capability::AiExecutionStage::Repair => "repair",
+            capability::AiExecutionStage::Generate => "generate",
+        },
     });
 
     let run = create_run(
@@ -2946,7 +4461,7 @@ async fn start_ai_conversation_run(
             tool: tool.clone(),
             provider_host: endpoint_host.clone(),
             model: settings.model.clone(),
-            stage: match options.execution_stage.clone().unwrap_or_default() {
+            stage: match execution_stage.clone() {
                 capability::AiExecutionStage::Repair => "repair".to_string(),
                 capability::AiExecutionStage::Generate => "generate".to_string(),
             },
@@ -2961,12 +4476,29 @@ async fn start_ai_conversation_run(
                 .map_err(|error| {
                     format!("Failed to serialize AI execution plan snapshot: {error}")
                 })?,
-            repair_attempted: matches!(
-                options.execution_stage,
-                Some(capability::AiExecutionStage::Repair)
-            ),
+            repair_attempted: matches!(&execution_stage, capability::AiExecutionStage::Repair),
         },
     )?;
+    let debug_context = AiRunDebugContext {
+        enabled: settings.debug_logging_enabled,
+        trace_id: request_meta_string_field(Some(&request_meta), "debugTraceId"),
+        tool: tool.clone(),
+        stage: execution_stage.clone(),
+        conversation_id: conversation.id.clone(),
+        run_id: run.id.clone(),
+    };
+    maybe_append_ai_run_debug_event(
+        &app,
+        &debug_state,
+        &debug_context,
+        "run_record_created",
+        Some(json!({
+            "requestMeta": &request_meta,
+            "providerHost": &endpoint_host,
+            "model": &settings.model,
+            "status": "running",
+        })),
+    );
 
     clear_run_cancellation(&runtime_state, &run.id)?;
     emit_ai_conversation_event(
@@ -3004,6 +4536,15 @@ async fn start_ai_conversation_run(
             Some("pending"),
         );
         update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+        maybe_append_ai_run_debug_event(
+            &app,
+            &debug_state,
+            &debug_context,
+            "drawio_preflight_tools_built",
+            Some(json!({
+                "toolInvocations": &recorded_tool_invocations,
+            })),
+        );
     }
 
     let stream_result = match tool {
@@ -3022,11 +4563,30 @@ async fn start_ai_conversation_run(
                     execution_plan_id: options.execution_plan_id.clone(),
                     execution_snapshot_hash: options.execution_snapshot_hash.clone(),
                     execution_stage: options.execution_stage.clone(),
+                    debug_trace_id: debug_trace_id.clone(),
                 },
                 &input_context,
                 execution_plan.as_ref(),
                 true,
             )?;
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "prompt_compiled",
+                Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+            );
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "http_request_started",
+                Some(json!({
+                    "context": "start_ai_run.mermaid",
+                    "endpointHost": &endpoint_host,
+                    "stream": true,
+                })),
+            );
             send_ai_request_conversation_streaming(
                 &app,
                 &runtime_state,
@@ -3037,6 +4597,7 @@ async fn start_ai_conversation_run(
                 &endpoint_host,
                 &conversation.id,
                 &run.id,
+                Some(&debug_context),
             )
             .await
         }
@@ -3055,11 +4616,30 @@ async fn start_ai_conversation_run(
                     execution_plan_id: options.execution_plan_id.clone(),
                     execution_snapshot_hash: options.execution_snapshot_hash.clone(),
                     execution_stage: options.execution_stage.clone(),
+                    debug_trace_id: debug_trace_id.clone(),
                 },
                 &input_context,
                 execution_plan.as_ref(),
                 true,
             )?;
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "prompt_compiled",
+                Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+            );
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "http_request_started",
+                Some(json!({
+                    "context": "start_ai_run.drawio",
+                    "endpointHost": &endpoint_host,
+                    "stream": true,
+                })),
+            );
             send_ai_request_conversation_streaming(
                 &app,
                 &runtime_state,
@@ -3070,6 +4650,7 @@ async fn start_ai_conversation_run(
                 &endpoint_host,
                 &conversation.id,
                 &run.id,
+                Some(&debug_context),
             )
             .await
         }
@@ -3088,11 +4669,30 @@ async fn start_ai_conversation_run(
                     execution_plan_id: options.execution_plan_id.clone(),
                     execution_snapshot_hash: options.execution_snapshot_hash.clone(),
                     execution_stage: options.execution_stage.clone(),
+                    debug_trace_id: debug_trace_id.clone(),
                 },
                 &input_context,
                 execution_plan.as_ref(),
                 true,
             )?;
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "prompt_compiled",
+                Some(extract_prompt_debug_payload(&payload, execution_plan.as_ref())),
+            );
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                "http_request_started",
+                Some(json!({
+                    "context": "start_ai_run.mindmap",
+                    "endpointHost": &endpoint_host,
+                    "stream": true,
+                })),
+            );
             send_ai_request_conversation_streaming(
                 &app,
                 &runtime_state,
@@ -3103,6 +4703,7 @@ async fn start_ai_conversation_run(
                 &endpoint_host,
                 &conversation.id,
                 &run.id,
+                Some(&debug_context),
             )
             .await
         }
@@ -3111,6 +4712,22 @@ async fn start_ai_conversation_run(
     let result = match stream_result {
         Ok((reasoning_output, raw_content)) => {
             let artifact_candidate_result = if tool == capability::AiTool::Drawio {
+                maybe_append_ai_run_debug_event(
+                    &app,
+                    &debug_state,
+                    &debug_context,
+                    "drawio_tool_runtime_started",
+                    Some(json!({
+                        "rawModelOutput": &raw_content,
+                        "currentXmlChars": options
+                            .current_content
+                            .as_deref()
+                            .unwrap_or("")
+                            .chars()
+                            .count(),
+                        "executionPlan": build_execution_plan_debug_summary(execution_plan.as_ref()),
+                    })),
+                );
                 match resolve_drawio_tool_runtime(DrawioToolRuntimeOptions {
                     raw_response: &raw_content,
                     current_xml: options.current_content.as_deref(),
@@ -3134,6 +4751,17 @@ async fn start_ai_conversation_run(
                             Some("generated"),
                         );
                         update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+                        maybe_append_ai_run_debug_event(
+                            &app,
+                            &debug_state,
+                            &debug_context,
+                            "drawio_tool_runtime_completed",
+                            Some(json!({
+                                "usedToolProtocol": runtime_result.used_tool_protocol,
+                                "toolInvocations": &recorded_tool_invocations,
+                                "drawioXml": &runtime_result.drawio_xml,
+                            })),
+                        );
                         Ok(runtime_result.drawio_xml)
                     }
                     Err(error) => {
@@ -3143,6 +4771,17 @@ async fn start_ai_conversation_run(
                             Some("failed"),
                         );
                         update_run_request_meta(&connection, &run.id, Some(&request_meta))?;
+                        maybe_append_ai_run_debug_event(
+                            &app,
+                            &debug_state,
+                            &debug_context,
+                            "drawio_tool_runtime_completed",
+                            Some(json!({
+                                "usedToolProtocol": false,
+                                "toolInvocations": &recorded_tool_invocations,
+                                "error": &error,
+                            })),
+                        );
                         Err(error)
                     }
                 }
@@ -3177,6 +4816,18 @@ async fn start_ai_conversation_run(
                         None,
                         Some("failed"),
                     )?;
+                    maybe_append_ai_run_debug_event(
+                        &app,
+                        &debug_state,
+                        &debug_context,
+                        "trace_failed",
+                        Some(json!({
+                            "reasoningOutput": &reasoning_output,
+                            "rawModelOutput": &raw_content,
+                            "toolRuntimeError": &error,
+                            "requestMeta": &request_meta,
+                        })),
+                    );
                     Err(error)
                 }
                 Ok(artifact_candidate) => {
@@ -3225,7 +4876,7 @@ async fn start_ai_conversation_run(
                                 reasoning_output: reasoning_output.clone(),
                                 artifact_candidate: String::new(),
                                 error: message.to_string(),
-                                validation_errors,
+                                validation_errors: validation_errors.clone(),
                                 artifact_applied: false,
                                 assistant_message_id: None,
                             },
@@ -3242,6 +4893,19 @@ async fn start_ai_conversation_run(
                             None,
                             Some("failed"),
                         )?;
+                        maybe_append_ai_run_debug_event(
+                            &app,
+                            &debug_state,
+                            &debug_context,
+                            "trace_failed",
+                            Some(json!({
+                                "reasoningOutput": &reasoning_output,
+                                "rawModelOutput": &raw_content,
+                                "artifactCandidate": &artifact_candidate,
+                                "error": message,
+                                "validationErrors": validation_errors,
+                            })),
+                        );
                         Err(message.to_string())
                     } else {
                         log::info!(
@@ -3289,6 +4953,18 @@ async fn start_ai_conversation_run(
                             None,
                             Some("completed"),
                         )?;
+                        maybe_append_ai_run_debug_event(
+                            &app,
+                            &debug_state,
+                            &debug_context,
+                            "run_completed",
+                            Some(json!({
+                                "reasoningOutput": &reasoning_output,
+                                "rawModelOutput": &raw_content,
+                                "artifactCandidate": &artifact_candidate,
+                                "requestMeta": &request_meta,
+                            })),
+                        );
                         Ok(completed_run)
                     }
                 }
@@ -3334,6 +5010,22 @@ async fn start_ai_conversation_run(
                 None,
                 Some(status),
             )?;
+            maybe_append_ai_run_debug_event(
+                &app,
+                &debug_state,
+                &debug_context,
+                if failure.cancelled {
+                    "trace_cancelled"
+                } else {
+                    "trace_failed"
+                },
+                Some(json!({
+                    "reasoningOutput": &failure.reasoning_output,
+                    "partialOutput": &failure.partial_output,
+                    "error": &failure.message,
+                    "status": status,
+                })),
+            );
             if failure.cancelled {
                 Ok(finalized_run)
             } else {
@@ -3351,6 +5043,8 @@ fn finalize_conversation_sse_event(
     state: &AiConversationRuntimeState,
     conversation_id: &str,
     run_id: &str,
+    debug_context: Option<&AiRunDebugContext>,
+    stream_debug: &mut ConversationStreamDebugState,
     event_lines: &mut Vec<String>,
     reasoning_output: &mut String,
     content_output: &mut String,
@@ -3376,8 +5070,10 @@ fn finalize_conversation_sse_event(
             continue;
         }
 
+        let debug_state = app.state::<AiDebugTraceState>();
         if kind == "content" {
             content_output.push_str(&chunk);
+            stream_debug.content_chars += chunk.chars().count();
             emit_ai_conversation_event(
                 app,
                 state,
@@ -3390,8 +5086,24 @@ fn finalize_conversation_sse_event(
                 None,
                 None,
             )?;
+            if let Some(debug_context) = debug_context {
+                maybe_append_ai_run_debug_event(
+                    app,
+                    &debug_state,
+                    debug_context,
+                    "stream_delta",
+                    Some(json!({
+                        "kind": "content",
+                        "sequence": stream_debug.next_sequence,
+                        "chunkChars": chunk.chars().count(),
+                        "totalChars": stream_debug.content_chars,
+                    })),
+                );
+                stream_debug.next_sequence += 1;
+            }
         } else {
             reasoning_output.push_str(&chunk);
+            stream_debug.reasoning_chars += chunk.chars().count();
             emit_ai_conversation_event(
                 app,
                 state,
@@ -3404,6 +5116,21 @@ fn finalize_conversation_sse_event(
                 None,
                 None,
             )?;
+            if let Some(debug_context) = debug_context {
+                maybe_append_ai_run_debug_event(
+                    app,
+                    &debug_state,
+                    debug_context,
+                    "stream_delta",
+                    Some(json!({
+                        "kind": "reasoning",
+                        "sequence": stream_debug.next_sequence,
+                        "chunkChars": chunk.chars().count(),
+                        "totalChars": stream_debug.reasoning_chars,
+                    })),
+                );
+                stream_debug.next_sequence += 1;
+            }
         }
     }
 
@@ -3415,6 +5142,8 @@ fn process_conversation_sse_lines(
     state: &AiConversationRuntimeState,
     conversation_id: &str,
     run_id: &str,
+    debug_context: Option<&AiRunDebugContext>,
+    stream_debug: &mut ConversationStreamDebugState,
     line_buffer: &mut String,
     event_lines: &mut Vec<String>,
     reasoning_output: &mut String,
@@ -3433,6 +5162,8 @@ fn process_conversation_sse_lines(
                 state,
                 conversation_id,
                 run_id,
+                debug_context,
+                stream_debug,
                 event_lines,
                 reasoning_output,
                 content_output,
@@ -3459,6 +5190,8 @@ fn finalize_conversation_sse_buffers(
     state: &AiConversationRuntimeState,
     conversation_id: &str,
     run_id: &str,
+    debug_context: Option<&AiRunDebugContext>,
+    stream_debug: &mut ConversationStreamDebugState,
     pending_utf8: &mut Vec<u8>,
     line_buffer: &mut String,
     event_lines: &mut Vec<String>,
@@ -3481,6 +5214,8 @@ fn finalize_conversation_sse_buffers(
         state,
         conversation_id,
         run_id,
+        debug_context,
+        stream_debug,
         event_lines,
         reasoning_output,
         content_output,
@@ -3497,7 +5232,9 @@ async fn send_ai_request_conversation_streaming(
     endpoint_host: &str,
     conversation_id: &str,
     run_id: &str,
+    debug_context: Option<&AiRunDebugContext>,
 ) -> Result<(String, String), ConversationStreamFailure> {
+    let debug_state = app.state::<AiDebugTraceState>();
     log::info!(
         "ai.conversation.stream.request context={} host={} conversation_id={} run_id={}",
         context,
@@ -3549,6 +5286,22 @@ async fn send_ai_request_conversation_streaming(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
+    if let Some(debug_context) = debug_context {
+        maybe_append_ai_run_debug_event(
+            app,
+            &debug_state,
+            debug_context,
+            "stream_opened",
+            Some(json!({
+                "context": context,
+                "status": status.as_u16(),
+                "contentType": &content_type,
+                "contentEncoding": &content_encoding,
+                "transferEncoding": &transfer_encoding,
+                "sse": content_type.contains("text/event-stream"),
+            })),
+        );
+    }
 
     if !status.is_success() {
         let body = response
@@ -3623,6 +5376,20 @@ async fn send_ai_request_conversation_streaming(
             partial_output: content.clone(),
             cancelled: false,
         })?;
+        if let Some(debug_context) = debug_context {
+            maybe_append_ai_run_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_completed",
+                Some(json!({
+                    "context": context,
+                    "mode": "non_sse",
+                    "reasoningChars": 0,
+                    "contentChars": content.chars().count(),
+                })),
+            );
+        }
         log::info!(
             "ai.conversation.stream.non_sse context={} host={} conversation_id={} run_id={} chars={}",
             context,
@@ -3642,6 +5409,7 @@ async fn send_ai_request_conversation_streaming(
     let mut content_output = String::new();
     let mut done = false;
     let mut stream_failure: Option<String> = None;
+    let mut stream_debug = ConversationStreamDebugState::default();
 
     while let Some(next_chunk) = stream.next().await {
         if is_run_cancelled(runtime_state, run_id).map_err(|error| ConversationStreamFailure {
@@ -3678,6 +5446,8 @@ async fn send_ai_request_conversation_streaming(
             runtime_state,
             conversation_id,
             run_id,
+            debug_context,
+            &mut stream_debug,
             &mut line_buffer,
             &mut event_lines,
             &mut reasoning_output,
@@ -3701,6 +5471,8 @@ async fn send_ai_request_conversation_streaming(
             runtime_state,
             conversation_id,
             run_id,
+            debug_context,
+            &mut stream_debug,
             &mut pending_utf8,
             &mut line_buffer,
             &mut event_lines,
@@ -3720,6 +5492,20 @@ async fn send_ai_request_conversation_streaming(
     }
 
     if let Some(error) = stream_failure {
+        if let Some(debug_context) = debug_context {
+            maybe_append_ai_run_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_fallback_started",
+                Some(json!({
+                    "context": context,
+                    "reason": &error,
+                    "collectedChars": content_output.chars().count(),
+                    "done": done,
+                })),
+            );
+        }
         log::warn!(
             "ai.conversation.stream.fallback context={} host={} conversation_id={} run_id={} collected_chars={} done={} reason={}",
             context,
@@ -3752,6 +5538,30 @@ async fn send_ai_request_conversation_streaming(
                     partial_output: content.clone(),
                     cancelled: false,
                 })?;
+                if let Some(debug_context) = debug_context {
+                    maybe_append_ai_run_debug_event(
+                        app,
+                        &debug_state,
+                        debug_context,
+                        "stream_fallback_succeeded",
+                        Some(json!({
+                            "context": context,
+                            "contentChars": content.chars().count(),
+                        })),
+                    );
+                    maybe_append_ai_run_debug_event(
+                        app,
+                        &debug_state,
+                        debug_context,
+                        "stream_completed",
+                        Some(json!({
+                            "context": context,
+                            "mode": "fallback",
+                            "reasoningChars": reasoning_output.chars().count(),
+                            "contentChars": content.chars().count(),
+                        })),
+                    );
+                }
                 log::info!(
                     "ai.conversation.stream.fallback.received context={} host={} conversation_id={} run_id={} chars={}",
                     context,
@@ -3787,6 +5597,21 @@ async fn send_ai_request_conversation_streaming(
         content_output.chars().count(),
         done
     );
+    if let Some(debug_context) = debug_context {
+        maybe_append_ai_run_debug_event(
+            app,
+            &debug_state,
+            debug_context,
+            "stream_completed",
+            Some(json!({
+                "context": context,
+                "mode": "sse",
+                "done": done,
+                "reasoningChars": reasoning_output.chars().count(),
+                "contentChars": content_output.chars().count(),
+            })),
+        );
+    }
 
     Ok((reasoning_output, content_output))
 }
@@ -4585,6 +6410,8 @@ fn process_sse_lines(
     line_buffer: &mut String,
     event_lines: &mut Vec<String>,
     collected: &mut String,
+    debug_context: Option<&AiDirectDebugContext>,
+    stream_debug: &mut DirectStreamDebugState,
     _context: &str,
 ) -> Result<bool, String> {
     while let Some(newline_index) = line_buffer.find('\n') {
@@ -4594,7 +6421,15 @@ fn process_sse_lines(
             line.pop();
         }
 
-        if process_sse_line(app, request_token, &line, event_lines, collected)? {
+        if process_sse_line(
+            app,
+            request_token,
+            &line,
+            event_lines,
+            collected,
+            debug_context,
+            stream_debug,
+        )? {
             return Ok(true);
         }
     }
@@ -4608,9 +6443,18 @@ fn process_sse_line(
     line: &str,
     event_lines: &mut Vec<String>,
     collected: &mut String,
+    debug_context: Option<&AiDirectDebugContext>,
+    stream_debug: &mut DirectStreamDebugState,
 ) -> Result<bool, String> {
     if line.is_empty() {
-        return finalize_sse_event(app, request_token, event_lines, collected);
+        return finalize_sse_event(
+            app,
+            request_token,
+            event_lines,
+            collected,
+            debug_context,
+            stream_debug,
+        );
     }
 
     if line.starts_with(':') {
@@ -4629,6 +6473,8 @@ fn finalize_sse_event(
     request_token: u32,
     event_lines: &mut Vec<String>,
     collected: &mut String,
+    debug_context: Option<&AiDirectDebugContext>,
+    stream_debug: &mut DirectStreamDebugState,
 ) -> Result<bool, String> {
     if event_lines.is_empty() {
         return Ok(false);
@@ -4647,11 +6493,38 @@ fn finalize_sse_event(
 
     let value: Value = serde_json::from_str(trimmed)
         .map_err(|error| format!("Failed to parse AI stream event JSON: {error}"))?;
+    let debug_state = app.state::<AiDebugTraceState>();
     for (kind, chunk) in extract_stream_delta_parts(&value) {
+        if chunk.is_empty() {
+            continue;
+        }
         if kind == "content" {
             collected.push_str(&chunk);
+            stream_debug.content_chars += chunk.chars().count();
+        } else {
+            stream_debug.reasoning_chars += chunk.chars().count();
         }
         emit_ai_stream_chunk(app, request_token, &kind, &chunk)?;
+        if let Some(debug_context) = debug_context {
+            let total_chars = if kind == "content" {
+                stream_debug.content_chars
+            } else {
+                stream_debug.reasoning_chars
+            };
+            maybe_append_ai_direct_debug_event(
+                app,
+                &debug_state,
+                debug_context,
+                "stream_delta",
+                Some(json!({
+                    "kind": kind,
+                    "sequence": stream_debug.next_sequence,
+                    "chunkChars": chunk.chars().count(),
+                    "totalChars": total_chars,
+                })),
+            );
+            stream_debug.next_sequence += 1;
+        }
     }
 
     Ok(false)
@@ -4664,17 +6537,34 @@ fn finalize_sse_buffers(
     line_buffer: &mut String,
     event_lines: &mut Vec<String>,
     collected: &mut String,
+    debug_context: Option<&AiDirectDebugContext>,
+    stream_debug: &mut DirectStreamDebugState,
 ) -> Result<bool, String> {
     decode_stream_utf8(pending_utf8, line_buffer)?;
     if !line_buffer.is_empty() {
         let line = line_buffer.trim_end_matches('\r').to_string();
         line_buffer.clear();
-        if process_sse_line(app, request_token, &line, event_lines, collected)? {
+        if process_sse_line(
+            app,
+            request_token,
+            &line,
+            event_lines,
+            collected,
+            debug_context,
+            stream_debug,
+        )? {
             return Ok(true);
         }
     }
 
-    finalize_sse_event(app, request_token, event_lines, collected)
+    finalize_sse_event(
+        app,
+        request_token,
+        event_lines,
+        collected,
+        debug_context,
+        stream_debug,
+    )
 }
 
 fn sanitize_ai_response_text(value: &str) -> String {
@@ -4934,6 +6824,7 @@ mod tests {
                 execution_plan_id: None,
                 execution_snapshot_hash: None,
                 execution_stage: None,
+                debug_trace_id: None,
             },
             &input_context,
         );
@@ -4968,6 +6859,7 @@ mod tests {
                 execution_plan_id: None,
                 execution_snapshot_hash: None,
                 execution_stage: None,
+                debug_trace_id: None,
             },
             &input_context,
         );
@@ -5144,6 +7036,7 @@ mod tests {
             drawio_user_prompt_template: DEFAULT_DRAWIO_USER_PROMPT_TEMPLATE.into(),
             mindmap_system_prompt_template: DEFAULT_MINDMAP_SYSTEM_PROMPT_TEMPLATE.into(),
             mindmap_user_prompt_template: DEFAULT_MINDMAP_USER_PROMPT_TEMPLATE.into(),
+            debug_logging_enabled: true,
         };
 
         write_ai_settings_file(&settings_path, &settings).unwrap();

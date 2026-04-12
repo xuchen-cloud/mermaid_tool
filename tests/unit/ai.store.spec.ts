@@ -609,6 +609,7 @@ import { useAiRuntimeStore } from "@/stores/aiRuntime";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { usePreviewStore } from "@/stores/preview";
+import { useUiStore } from "@/stores/ui";
 
 describe("ai store", () => {
   beforeEach(() => {
@@ -1071,6 +1072,12 @@ describe("ai store", () => {
 
     expect(await aiStore.collapseDrawioSession()).toBe(true);
     expect(aiStore.drawioSession.panelCollapsed).toBe(true);
+    expect(replaceXml).toHaveBeenCalledWith({
+      xml: "<mxfile/>",
+      title: "board.drawio",
+      waitForChromeReady: false
+    });
+    expect(stageXmlForSave).toHaveBeenCalledWith("<mxfile/>", "ai-cancel-revert");
 
     replaceXml.mockClear();
     stageXmlForSave.mockClear();
@@ -1088,7 +1095,8 @@ describe("ai store", () => {
 
     expect(replaceXml).toHaveBeenCalledWith({
       xml: aiStore.drawioSession.proposal,
-      title: "board.drawio"
+      title: "board.drawio",
+      waitForChromeReady: false
     });
     expect(aiStore.drawioSession.previewShowingProposal).toBe(true);
     expect(aiStore.drawioSession.requiresResolution).toBe(true);
@@ -1134,14 +1142,16 @@ describe("ai store", () => {
     expect(aiStore.drawioSession.compareShowingOriginal).toBe(true);
     expect(replaceXml).toHaveBeenLastCalledWith({
       xml: originalXml,
-      title: "board.drawio"
+      title: "board.drawio",
+      waitForChromeReady: false
     });
 
     await aiStore.applyDrawioSession();
 
     expect(replaceXml).toHaveBeenNthCalledWith(2, {
       xml: previewProposal,
-      title: "board.drawio"
+      title: "board.drawio",
+      waitForChromeReady: false
     });
     expect(stageXmlForSave).toHaveBeenCalledWith(
       expect.stringContaining("<mxfile"),
@@ -1584,6 +1594,110 @@ describe("ai store", () => {
     expect(aiStore.mermaidSession.composerMode).toBe("adjust-pending");
     expect(aiStore.mermaidSession.adjustmentError).toBe("Parse failed");
     expect(previewStore.svg).toContain("A[Pending]");
+  });
+
+  it("does not mark a Copilot result as floating-held when the dock owns the active shell", async () => {
+    const aiStore = useAiStore();
+    const documentStore = useDocumentStore();
+    const uiStore = useUiStore();
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/copilot-drawio-preview.drawio";
+    documentStore.snapshot.name = "copilot-drawio-preview.drawio";
+    documentStore.snapshot.source = "<mxfile><diagram id=\"page-1\" name=\"Page-1\"/></mxfile>";
+    await nextTick();
+
+    const scopeKey = "drawio-file:/ws/copilot-drawio-preview.drawio";
+    uiStore.setAiShellMode(scopeKey, "copilot");
+    aiStore.drawioSession = {
+      ...aiStore.drawioSession,
+      open: true,
+      panelCollapsed: false,
+      valid: true,
+      previewApplied: true,
+      proposal: "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"Preview\" vertex=\"1\" parent=\"1\"><mxGeometry x=\"40\" y=\"40\" width=\"120\" height=\"60\" as=\"geometry\"/></mxCell></root></mxGraphModel></diagram></mxfile>"
+    };
+
+    aiStore.upsertPendingArtifactForScope(
+      scopeKey,
+      aiStore.buildPendingArtifactForResult({
+        conversationId: "copilot-conversation-1",
+        runId: "copilot-run-1",
+        versionId: "copilot-version-1",
+        valid: true,
+        content: aiStore.drawioSession.proposal,
+        validationError: "",
+        baseSource: "document",
+        projectedInFloating: false
+      })
+    );
+
+    expect(aiStore.activePendingArtifact?.projectedInFloating).toBe(false);
+  });
+
+  it("auto-projects finalized draw.io Copilot output onto the current canvas even if the shared session stayed collapsed", async () => {
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+    const composerStore = useAiComposerStore();
+    const documentStore = useDocumentStore();
+    const editorStore = useEditorStore();
+    const uiStore = useUiStore();
+    const replaceXml = vi.fn(async () => {});
+    const generatedXml = "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"Projected\" vertex=\"1\" parent=\"1\"><mxGeometry x=\"40\" y=\"40\" width=\"120\" height=\"60\" as=\"geometry\"/></mxCell></root></mxGraphModel></diagram></mxfile>";
+
+    editorStore.registerDrawioHost({
+      exportXml: async () => "<mxfile><diagram id=\"page-1\" name=\"Page-1\"/></mxfile>",
+      replaceXml,
+      stageXmlForSave: vi.fn(async () => {})
+    });
+
+    await aiStore.loadSettings();
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/copilot-auto-project.drawio";
+    documentStore.snapshot.name = "copilot-auto-project.drawio";
+    documentStore.snapshot.source = "<mxfile><diagram id=\"page-1\" name=\"Page-1\"/></mxfile>";
+    await nextTick();
+
+    const scopeKey = "drawio-file:/ws/copilot-auto-project.drawio";
+    uiStore.setAiShellMode(scopeKey, "copilot");
+    aiStore.drawioSession = {
+      ...aiStore.drawioSession,
+      open: true,
+      panelCollapsed: true,
+      generating: false,
+      previewApplied: false,
+      previewShowingProposal: false,
+      proposal: "",
+      valid: false
+    };
+
+    composerStore.setPrompt("Generate a dock-managed draw.io diagram");
+    const run = await runtimeStore.startConversationRun("generate", "copilot");
+    expect(run?.id).toBeTruthy();
+
+    replaceXml.mockClear();
+    streamEventHandler()?.({
+      payload: {
+        conversationId: run!.conversationId,
+        runId: run!.id,
+        sequence: 1,
+        createdAt: Date.now(),
+        eventType: "artifact_candidate",
+        artifact: generatedXml,
+        status: "running"
+      }
+    });
+    await flushPromises();
+
+    expect(replaceXml).toHaveBeenCalledWith({
+      xml: generatedXml,
+      title: "copilot-auto-project.drawio",
+      waitForChromeReady: false
+    });
+    expect(aiStore.drawioSession.previewShowingProposal).toBe(true);
+    expect(aiStore.drawioSession.requiresResolution).toBe(true);
+    expect(aiStore.drawioSession.proposal).toBe(generatedXml);
   });
 
   it("proxies composer state through aiStore for the active contextual session", async () => {

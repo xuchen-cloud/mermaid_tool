@@ -287,6 +287,9 @@ const canClearToken = computed(() => {
 const builtinShapeLibraries = computed(() =>
   aiStore.shapeLibraryPacks.filter((pack) => pack.tool === "drawio")
 );
+const builtinAiSkills = computed(() =>
+  aiStore.aiSkills.filter((skill) => skill.source === "builtin")
+);
 const localAiSkills = computed(() =>
   aiStore.aiSkills.filter((skill) => skill.source === "local")
 );
@@ -525,7 +528,9 @@ async function saveConnectionOnBlur() {
 
   const changed =
     aiStore.draftSettings.baseUrl !== aiStore.settings.baseUrl ||
-    aiStore.draftSettings.model !== aiStore.settings.model;
+    aiStore.draftSettings.model !== aiStore.settings.model ||
+    aiStore.draftSettings.runtimeProfile !== aiStore.settings.runtimeProfile ||
+    aiStore.draftSettings.debugLoggingEnabled !== aiStore.settings.debugLoggingEnabled;
 
   if (!changed) {
     return;
@@ -1007,6 +1012,27 @@ async function setPromptMode(mode: AiPromptMode) {
                     </p>
                   </div>
 
+                  <div class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg p-3">
+                    <label class="flex items-center gap-2 text-body text-text">
+                      <input
+                        v-model="aiStore.draftSettings.debugLoggingEnabled"
+                        type="checkbox"
+                        class="h-4 w-4 rounded-[var(--radius-4)] border border-border accent-[var(--color-accent)]"
+                        @change="saveConnectionOnBlur"
+                      />
+                      {{ t("settings.ai.debugLogging") }}
+                    </label>
+                    <p class="text-ui text-text-muted">
+                      {{ t("settings.ai.debugLoggingDescription") }}
+                    </p>
+                    <div class="space-y-1">
+                      <p class="text-ui font-medium text-text">{{ t("settings.ai.debugLogDir") }}</p>
+                      <p class="rounded-[var(--radius-4)] border border-border bg-bg-subtle px-3 py-2 font-mono text-[12px] text-text-muted break-all">
+                        {{ aiStore.settings.debugLogDir }}
+                      </p>
+                    </div>
+                  </div>
+
                   <div class="space-y-2 rounded-[var(--radius-6)] border border-border bg-bg p-3">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                       <p class="text-ui font-medium text-text">{{ t("settings.ai.token") }}</p>
@@ -1254,6 +1280,48 @@ async function setPromptMode(mode: AiPromptMode) {
                   class="text-ui text-text-muted"
                 >
                   {{ t("settings.ai.noLibraries") }}
+                </p>
+              </section>
+
+              <section class="space-y-3 rounded-[var(--radius-6)] border border-border bg-bg p-3">
+                <div>
+                  <p class="text-ui font-medium text-text">{{ t("settings.ai.builtinSkillsTitle") }}</p>
+                  <p class="text-ui text-text-muted">
+                    {{ t("settings.ai.builtinSkillsDescription") }}
+                  </p>
+                </div>
+
+                <div
+                  v-if="builtinAiSkills.length"
+                  class="space-y-2"
+                >
+                  <div
+                    v-for="skill in builtinAiSkills"
+                    :key="skill.id"
+                    class="flex flex-wrap items-center gap-3 rounded-[var(--radius-6)] border border-border bg-bg-subtle px-3 py-2"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <p class="text-ui font-medium text-text">{{ skill.title }}</p>
+                        <span class="rounded-full border border-border px-2 py-0.5 text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">
+                          {{ skill.tool }}
+                        </span>
+                      </div>
+                      <p class="truncate text-ui text-text-muted">
+                        {{ skill.description }}
+                      </p>
+                    </div>
+
+                    <span class="text-ui text-text-muted">
+                      {{ t("settings.ai.readOnlySkill") }}
+                    </span>
+                  </div>
+                </div>
+                <p
+                  v-else
+                  class="text-ui text-text-muted"
+                >
+                  {{ t("settings.ai.noBuiltinSkills") }}
                 </p>
               </section>
 

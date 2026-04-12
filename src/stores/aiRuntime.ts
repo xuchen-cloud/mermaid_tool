@@ -15,6 +15,7 @@ import {
   validateDrawioSemantics
 } from "@/services/aiCapabilityService";
 import {
+  appendAiDebugEvent,
   prepareAiBinarySources,
   releaseAiInputSources
 } from "@/services/aiService";
@@ -24,16 +25,26 @@ import { exportDrawioXmlPreviewDataUrl } from "@/drawio/drawio-host.js";
 import { renderMermaidSvg } from "@/services/mermaidRenderer";
 import { aiConversationEventName } from "@/shared/constants.js";
 import { resolveAiActionMode, sanitizeAiMindmapMarkdown } from "@/ai-utils.js";
-import { useAiStore } from "@/stores/ai";
+import {
+  buildAiRuntimeFinalizeResult,
+  resolveAiRuntimePendingBase,
+  resolvePendingArtifactKind
+} from "@/stores/aiRuntimeContracts";
+import { useAiConfigStore } from "@/stores/aiConfig";
 import { useAiComposerStore } from "@/stores/aiComposer";
 import { useAiConversationStore } from "@/stores/aiConversation";
+import { useAiSessionStore } from "@/stores/aiSession";
 import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
+import { usePreviewStore } from "@/stores/preview";
+import { useUiStore } from "@/stores/ui";
 import type {
   AiConversationMessage,
+  AiExecutionPlanSnapshot,
   AiConversationEvent,
   AiPendingArtifactBaseSource,
+  AiPendingArtifactState,
   AiPendingArtifactKind,
   AiRun,
   AiShellMode,
@@ -47,6 +58,7 @@ type RuntimeState = {
   pending: boolean;
   finalizing: boolean;
   status: string;
+  stage: "generate" | "repair";
   reasoning: string;
   content: string;
   artifact: string;
@@ -59,6 +71,8 @@ type RuntimeState = {
   baseSource: AiPendingArtifactBaseSource;
   pendingBaseKind: AiPendingArtifactKind | "";
   toolInvocations: AiToolInvocation[];
+  debugTraceId: string;
+  executionPlan: AiExecutionPlanSnapshot | null;
 };
 
 type RestoreUndoSnapshot = {
@@ -76,6 +90,7 @@ function createDefaultRuntimeState(): RuntimeState {
     pending: false,
     finalizing: false,
     status: "idle",
+    stage: "generate",
     reasoning: "",
     content: "",
     artifact: "",
@@ -87,7 +102,17 @@ function createDefaultRuntimeState(): RuntimeState {
     shellMode: "",
     baseSource: "document",
     pendingBaseKind: "",
-    toolInvocations: []
+    toolInvocations: [],
+    debugTraceId: "",
+    executionPlan: null
+  };
+}
+
+function createPendingArtifactState(
+  pending: AiPendingArtifactState
+): AiPendingArtifactState {
+  return {
+    ...pending
   };
 }
 
@@ -140,18 +165,22 @@ function isSuccessfulDrawioPreviewStatus(status?: string | null) {
 }
 
 export const useAiRuntimeStore = defineStore("aiRuntime", () => {
-  const aiStore = useAiStore();
+  const aiConfigStore = useAiConfigStore();
+  const aiSessionStore = useAiSessionStore();
   const appStore = useAppStore();
   const documentStore = useDocumentStore();
   const editorStore = useEditorStore();
+  const previewStore = usePreviewStore();
   const conversationStore = useAiConversationStore();
   const composerStore = useAiComposerStore();
+  const uiStore = useUiStore();
 
   const runtimeByConversationId = ref<Record<string, RuntimeState>>({});
   const listenerReady = ref(false);
   const drawioPacks = ref<ShapeLibraryPack[]>([]);
   const autoFinalizeConversationIds = ref<Record<string, true>>({});
   const pendingRestoreUndoByFile = ref<Record<string, RestoreUndoSnapshot>>({});
+  const pendingArtifactByScope = ref<Record<string, AiPendingArtifactState>>({});
   const suppressUndoInvalidation = ref(false);
   const syncingDrawioPreviewMessageIds = ref<Record<string, true>>({});
   const deletingDrawioPreviewAttachmentIds = ref<Record<string, true>>({});
@@ -177,6 +206,147 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     const scopeKey = buildCurrentFileRuntimeScopeKey();
     return scopeKey ? pendingRestoreUndoByFile.value[scopeKey] ?? null : null;
   });
+  const activePendingArtifact = computed<AiPendingArtifactState | null>(() => {
+    const scopeKey = buildCurrentFileRuntimeScopeKey();
+    return scopeKey ? pendingArtifactByScope.value[scopeKey] ?? null : null;
+  });
+
+  function createAiDebugTraceId(tool: AiTool, stage: "generate" | "repair") {
+    return `copilot-${tool}-${stage}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  async function appendCopilotDebugEvent(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    stage?: "generate" | "repair" | null;
+    event: string;
+    payload?: unknown;
+    conversationId?: string | null;
+    runId?: string | null;
+  }) {
+    const traceId = String(options.traceId ?? "").trim();
+    if (!aiConfigStore.settings.debugLoggingEnabled || !traceId) {
+      return false;
+    }
+
+    try {
+      return await appendAiDebugEvent({
+        traceId,
+        tool: options.tool,
+        stage: options.stage ?? null,
+        source: "frontend",
+        event: options.event,
+        payload: options.payload ?? null,
+        conversationId: options.conversationId ?? null,
+        runId: options.runId ?? null
+      });
+    } catch (error) {
+      console.warn("ai.copilot.debug.append_failed", error);
+      return false;
+    }
+  }
+
+  function resolveCopilotActionKind(options: {
+    stage: "generate" | "repair";
+    baseSource: AiPendingArtifactBaseSource;
+    currentContent: string;
+    currentState: RuntimeState;
+  }) {
+    if (options.stage === "repair") {
+      return "repair";
+    }
+
+    if (
+      options.baseSource === "pending-artifact" ||
+      Boolean(options.currentState.lastVersionId) ||
+      Boolean(options.currentState.artifact.trim()) ||
+      Boolean(options.currentState.content.trim())
+    ) {
+      return "adjust";
+    }
+
+    return options.currentContent.trim() ? "adjust" : "generate";
+  }
+
+  async function startCopilotDebugTrace(options: {
+    tool: AiTool;
+    stage: "generate" | "repair";
+    conversationId: string;
+    inputSourceIds: string[];
+    mergeMode: boolean;
+    currentContent: string;
+    currentState: RuntimeState;
+    baseSource: AiPendingArtifactBaseSource;
+  }) {
+    const traceId = createAiDebugTraceId(options.tool, options.stage);
+
+    await appendCopilotDebugEvent({
+      traceId,
+      tool: options.tool,
+      stage: options.stage,
+      event: "trace_started",
+      payload: {
+        actionKind: resolveCopilotActionKind({
+          stage: options.stage,
+          baseSource: options.baseSource,
+          currentContent: options.currentContent,
+          currentState: options.currentState
+        }),
+        mode: options.mergeMode ? "modify" : "new",
+        documentKind: documentStore.snapshot.kind,
+        filePath: documentStore.snapshot.path || null,
+        inputSourceIds: options.inputSourceIds,
+        conversationId: options.conversationId
+      },
+      conversationId: options.conversationId
+    });
+
+    return traceId;
+  }
+
+  async function appendCopilotRepairRequestedTrace(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    previousRunId?: string | null;
+    validationError: string;
+    baseSource: AiPendingArtifactBaseSource;
+    conversationId: string;
+  }) {
+    await appendCopilotDebugEvent({
+      traceId: options.traceId,
+      tool: options.tool,
+      stage: "repair",
+      event: "repair_requested",
+      payload: {
+        auto: false,
+        previousRunId: options.previousRunId ?? null,
+        validationError: options.validationError,
+        baseSource: options.baseSource
+      },
+      conversationId: options.conversationId,
+      runId: options.previousRunId ?? null
+    });
+  }
+
+  async function appendCopilotCancelRequestedTrace(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    stage: "generate" | "repair";
+    conversationId: string;
+    runId: string;
+  }) {
+    await appendCopilotDebugEvent({
+      traceId: options.traceId,
+      tool: options.tool,
+      stage: options.stage,
+      event: "cancel_requested",
+      payload: {
+        shellMode: "copilot"
+      },
+      conversationId: options.conversationId,
+      runId: options.runId
+    });
+  }
 
   function buildCurrentFileRuntimeScopeKey() {
     const normalizedPath = documentStore.snapshot.path || "__temporary__";
@@ -193,6 +363,224 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     }
 
     return "";
+  }
+
+  function resolveSessionShellMode(options: {
+    shellMode?: AiShellMode | "";
+    scopeKey?: string | null;
+  }): AiShellMode {
+    if (options.shellMode === "copilot" || options.shellMode === "floating") {
+      return options.shellMode;
+    }
+
+    if (options.scopeKey) {
+      return uiStore.getAiShellMode(options.scopeKey);
+    }
+
+    return "floating";
+  }
+
+  function shouldProjectPendingInFloating(scopeKey: string) {
+    if (uiStore.getAiShellMode(scopeKey) !== "floating") {
+      return false;
+    }
+
+    return Boolean(
+      (scopeKey === aiSessionStore.mermaidBoundKey && aiSessionStore.mermaidSession.open && !aiSessionStore.mermaidSession.panelCollapsed) ||
+      (scopeKey === aiSessionStore.drawioBoundKey && aiSessionStore.drawioSession.open && !aiSessionStore.drawioSession.panelCollapsed) ||
+      (scopeKey === aiSessionStore.mindmapBoundKey && aiSessionStore.mindmapSession.open && !aiSessionStore.mindmapSession.panelCollapsed)
+    );
+  }
+
+  async function refreshMermaidRuntimePreview() {
+    if (!documentStore.isMermaidDocument) {
+      previewStore.clear();
+      return;
+    }
+
+    if (aiSessionStore.mermaidSession.open && !aiSessionStore.mermaidSession.panelCollapsed) {
+      const nextPreviewSource =
+        aiSessionStore.mermaidSession.compareShowingOriginal &&
+        aiSessionStore.mermaidSession.mode === "modify" &&
+        aiSessionStore.mermaidSession.sourceCode.trim()
+          ? aiSessionStore.mermaidSession.sourceCode
+          : aiSessionStore.mermaidSession.draft;
+
+      if (!nextPreviewSource.trim()) {
+        previewStore.clear();
+        return;
+      }
+
+      previewStore.clearCompare();
+      await previewStore.renderMermaid(nextPreviewSource, appStore.mermaidConfig);
+      return;
+    }
+
+    previewStore.clearCompare();
+    await previewStore.renderMermaid(documentStore.snapshot.source, appStore.mermaidConfig);
+  }
+
+  async function replaceDrawioPreview(xml: string) {
+    if (!editorStore.drawioHost) {
+      throw new Error(t("drawio.ai.error.applyUnavailable"));
+    }
+
+    await editorStore.drawioHost.replaceXml({
+      xml,
+      title: documentStore.snapshot.name,
+      waitForChromeReady: false
+    });
+  }
+
+  async function replaceMindmapPreviewDocument(document: unknown) {
+    if (!editorStore.mindmapHost) {
+      throw new Error(t("mindmap.ai.error.applyUnavailable"));
+    }
+
+    editorStore.mindmapHost.replaceDocument(document);
+  }
+
+  function getPendingArtifactByScope(scopeKey: string | null) {
+    if (!scopeKey) {
+      return null;
+    }
+
+    return pendingArtifactByScope.value[scopeKey] ?? null;
+  }
+
+  function hasActionablePendingArtifact(scopeKey: string | null) {
+    const pending = getPendingArtifactByScope(scopeKey);
+    return Boolean(pending && !pending.supersededByRunId.trim() && pending.content.trim());
+  }
+
+  function updatePendingArtifactByScope(
+    scopeKey: string,
+    updater: (pending: AiPendingArtifactState | null) => AiPendingArtifactState | null
+  ) {
+    const nextPending = updater(getPendingArtifactByScope(scopeKey));
+    if (!nextPending) {
+      if (!(scopeKey in pendingArtifactByScope.value)) {
+        return;
+      }
+
+      const nextMap = { ...pendingArtifactByScope.value };
+      delete nextMap[scopeKey];
+      pendingArtifactByScope.value = nextMap;
+      return;
+    }
+
+    pendingArtifactByScope.value = {
+      ...pendingArtifactByScope.value,
+      [scopeKey]: nextPending
+    };
+  }
+
+  function buildPendingArtifactForResult(options: {
+    conversationId: string;
+    runId: string;
+    versionId?: string | null;
+    valid: boolean;
+    content: string;
+    validationError: string;
+    baseSource: AiPendingArtifactBaseSource;
+    projectedInFloating?: boolean;
+  }) {
+    return createPendingArtifactState({
+      conversationId: options.conversationId,
+      kind: resolvePendingArtifactKind(options.valid, options.validationError),
+      content: options.content,
+      validationError: options.validationError,
+      sourceRunId: options.runId,
+      sourceVersionId: options.versionId?.trim() ?? "",
+      baseSource: options.baseSource,
+      projectedInFloating: options.projectedInFloating ?? false,
+      supersededByRunId: ""
+    });
+  }
+
+  function upsertPendingArtifactForScope(scopeKey: string | null, pending: AiPendingArtifactState | null) {
+    if (!scopeKey) {
+      return;
+    }
+
+    const nextPending = pending ? createPendingArtifactState(pending) : null;
+    if (nextPending && !nextPending.projectedInFloating && nextPending.kind === "success" && shouldProjectPendingInFloating(scopeKey)) {
+      nextPending.projectedInFloating = true;
+    }
+    updatePendingArtifactByScope(scopeKey, () => nextPending);
+  }
+
+  function clearPendingArtifactForScope(scopeKey: string | null) {
+    if (!scopeKey) {
+      return;
+    }
+
+    updatePendingArtifactByScope(scopeKey, () => null);
+  }
+
+  function clearActivePendingArtifact() {
+    clearPendingArtifactForScope(buildCurrentFileRuntimeScopeKey());
+  }
+
+  function setPendingArtifactProjectedInFloating(scopeKey: string | null, projected: boolean) {
+    if (!scopeKey) {
+      return;
+    }
+
+    updatePendingArtifactByScope(scopeKey, (pending) =>
+      pending
+        ? {
+            ...pending,
+            projectedInFloating: projected
+          }
+        : null
+    );
+  }
+
+  function setActivePendingProjectedInFloating(projected: boolean) {
+    setPendingArtifactProjectedInFloating(buildCurrentFileRuntimeScopeKey(), projected);
+  }
+
+  function markPendingArtifactSuperseded(scopeKey: string | null, runId: string) {
+    if (!scopeKey || !runId.trim()) {
+      return;
+    }
+
+    updatePendingArtifactByScope(scopeKey, (pending) =>
+      pending && !pending.supersededByRunId.trim()
+        ? {
+            ...pending,
+            supersededByRunId: runId
+          }
+        : null
+    );
+  }
+
+  function restorePendingArtifactSupersede(scopeKey: string | null, runId: string) {
+    if (!scopeKey || !runId.trim()) {
+      return;
+    }
+
+    updatePendingArtifactByScope(scopeKey, (pending) => {
+      if (!pending || pending.supersededByRunId !== runId) {
+        return pending;
+      }
+
+      return {
+        ...pending,
+        supersededByRunId: ""
+      };
+    });
+  }
+
+  function getPendingArtifactBaseForStage(
+    scopeKey: string | null,
+    stage: "generate" | "repair"
+  ) {
+    return resolveAiRuntimePendingBase({
+      pendingArtifact: getPendingArtifactByScope(scopeKey),
+      requestedStage: stage
+    });
   }
 
   function clearRestoreUndo(scopeKey = buildCurrentFileRuntimeScopeKey()) {
@@ -426,12 +814,15 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         pending: true,
         finalizing: false,
         status: payload.status || "running",
+        stage: state.stage,
         reasoning: "",
         content: "",
         artifact: "",
         error: "",
         validationError: "",
-        toolInvocations: []
+        toolInvocations: [],
+        debugTraceId: state.debugTraceId,
+        executionPlan: state.executionPlan
       }));
       return;
     }
@@ -509,14 +900,19 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         content: payload.text ?? state.content
       }));
       if (previousState.baseSource === "pending-artifact" && previousState.scopeKey) {
-        aiStore.restorePendingArtifactSupersede(previousState.scopeKey, payload.runId);
+        restorePendingArtifactSupersede(previousState.scopeKey, payload.runId);
       }
       if (previousState.scopeKey && previousState.tool) {
-        aiStore.syncCopilotRunFailure({
+        const shellMode = resolveSessionShellMode({
+          shellMode: previousState.shellMode,
+          scopeKey: previousState.scopeKey
+        });
+        aiSessionStore.syncCopilotRunFailure({
           scopeKey: previousState.scopeKey,
           tool: previousState.tool,
           error: payload.error ?? previousState.error ?? "",
-          preservePendingSuccess: previousState.pendingBaseKind === "success"
+          preservePendingSuccess: previousState.pendingBaseKind === "success",
+          shellMode
         });
       }
       await conversationStore.refreshConversationDetail(payload.conversationId);
@@ -555,7 +951,13 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       const runRecord =
         conversationStore.getConversationDetailById(conversationId)?.runs.find((entry) => entry.id === runId) ??
         null;
-      const validation = await validateArtifact(conversationId, tool, artifact, runRecord);
+      const validation = await validateArtifact(
+        conversationId,
+        tool,
+        artifact,
+        runRecord,
+        currentState.debugTraceId || null
+      );
       const version = await finalizeAiArtifact({
         conversationId,
         runId,
@@ -570,35 +972,81 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       if (tool === "drawio") {
         void ensureDrawioPreviewAttachmentsForConversation(conversationId);
       }
-      const shouldPreservePendingSuccess = Boolean(
-        currentState.baseSource === "pending-artifact" &&
-        currentState.pendingBaseKind === "success" &&
-        !validation.valid
-      );
-      if (shouldPreservePendingSuccess && currentState.scopeKey) {
-        aiStore.restorePendingArtifactSupersede(currentState.scopeKey, runId);
-        if (currentState.tool) {
-          aiStore.syncCopilotRunFailure({
+      if (currentState.scopeKey && tool) {
+        const shellMode = resolveSessionShellMode({
+          shellMode: currentState.shellMode,
+          scopeKey: currentState.scopeKey
+        });
+        const currentToolSession = tool === "drawio"
+          ? aiSessionStore.getDrawioSessionByKey(currentState.scopeKey)
+          : tool === "mindmap"
+            ? aiSessionStore.getMindmapSessionByKey(currentState.scopeKey)
+            : aiSessionStore.getMermaidSessionByKey(currentState.scopeKey);
+        const finalizeResult = buildAiRuntimeFinalizeResult({
+          conversationId,
+          runId,
+          versionId: version.id,
+          scopeKey: currentState.scopeKey,
+          tool,
+          shellMode,
+          open: true,
+          panelCollapsed: currentToolSession?.panelCollapsed ?? false,
+          valid: validation.valid,
+          content: validation.canonicalContent || artifact,
+          validationError: validation.message,
+          baseSource: currentState.baseSource,
+          pendingBaseKind: currentState.pendingBaseKind
+        });
+
+        if (finalizeResult.shouldRestoreSupersededPending) {
+        restorePendingArtifactSupersede(currentState.scopeKey, runId);
+          aiSessionStore.syncCopilotRunFailure({
             scopeKey: currentState.scopeKey,
-            tool: currentState.tool,
+            tool,
             error: validation.message,
-            preservePendingSuccess: true
+            preservePendingSuccess: true,
+            shellMode
           });
-        }
-      } else if (currentState.scopeKey && tool) {
-        aiStore.upsertPendingArtifactForScope(
-          currentState.scopeKey,
-          aiStore.buildPendingArtifactForResult({
+        } else {
+          if (finalizeResult.pendingArtifact) {
+            upsertPendingArtifactForScope(
+              currentState.scopeKey,
+              finalizeResult.pendingArtifact
+            );
+          }
+          aiSessionStore.syncCopilotArtifactFinalizedState({
+            scopeKey: currentState.scopeKey,
+            tool,
             conversationId,
             runId,
-            versionId: version.id,
-            valid: validation.valid,
             content: validation.canonicalContent || artifact,
+            valid: validation.valid,
             validationError: validation.message,
-            baseSource: currentState.baseSource,
-            projectedInFloating: false
-          })
-        );
+            shellMode
+          });
+          if (tool === "drawio") {
+            const activeSession = aiSessionStore.getDrawioSessionByKey(currentState.scopeKey);
+            if (
+              currentState.scopeKey === buildCurrentFileRuntimeScopeKey() &&
+              activeSession &&
+              finalizeResult.projection.shouldProjectResult &&
+              activeSession.proposal.trim()
+            ) {
+              await replaceDrawioPreview(activeSession.proposal);
+            }
+          } else if (tool === "mindmap" && validation.previewDocument) {
+            const activeSession = aiSessionStore.getMindmapSessionByKey(currentState.scopeKey);
+            if (
+              currentState.scopeKey === buildCurrentFileRuntimeScopeKey() &&
+              activeSession &&
+              finalizeResult.projection.shouldProjectResult
+            ) {
+              await replaceMindmapPreviewDocument(validation.previewDocument);
+            }
+          } else if (tool === "mermaid" && currentState.scopeKey === buildCurrentFileRuntimeScopeKey()) {
+            await refreshMermaidRuntimePreview();
+          }
+        }
       }
       updateRuntimeState(conversationId, (state) => ({
         ...state,
@@ -611,14 +1059,19 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       }));
     } catch (error) {
       if (currentState.baseSource === "pending-artifact" && currentState.scopeKey) {
-        aiStore.restorePendingArtifactSupersede(currentState.scopeKey, runId);
+        restorePendingArtifactSupersede(currentState.scopeKey, runId);
       }
       if (currentState.scopeKey && currentState.tool) {
-        aiStore.syncCopilotRunFailure({
+        const shellMode = resolveSessionShellMode({
+          shellMode: currentState.shellMode,
+          scopeKey: currentState.scopeKey
+        });
+        aiSessionStore.syncCopilotRunFailure({
           scopeKey: currentState.scopeKey,
           tool: currentState.tool,
           error: error instanceof Error ? error.message : String(error),
-          preservePendingSuccess: currentState.pendingBaseKind === "success"
+          preservePendingSuccess: currentState.pendingBaseKind === "success",
+          shellMode
         });
       }
       updateRuntimeState(conversationId, (state) => ({
@@ -636,14 +1089,16 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     conversationId: string,
     tool: AiTool,
     artifact: string,
-    runRecord: AiRun | null
+    runRecord: AiRun | null,
+    debugTraceId?: string | null
   ) {
     if (tool === "mermaid") {
       await renderMermaidSvg(artifact, appStore.mermaidConfig);
       return {
         valid: true,
         message: "",
-        canonicalContent: artifact
+        canonicalContent: artifact,
+        previewDocument: null
       };
     }
 
@@ -661,7 +1116,8 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         return {
           valid: false,
           message: t("drawio.ai.error.emptyDiagram"),
-          canonicalContent: canonicalXml
+          canonicalContent: canonicalXml,
+          previewDocument: null
         };
       }
 
@@ -670,12 +1126,14 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       }
       const semanticValidation = await validateDrawioSemantics(
         canonicalXml,
-        (runRecord?.executionPlanSnapshot as any) ?? null
+        (runRecord?.executionPlanSnapshot as any) ?? null,
+        debugTraceId
       );
       return {
         valid: semanticValidation.valid,
         message: semanticValidation.repairMessage,
-        canonicalContent: canonicalXml
+        canonicalContent: canonicalXml,
+        previewDocument: null
       };
     }
 
@@ -686,17 +1144,17 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     const canonicalMarkdown = sanitizeAiMindmapMarkdown(artifact);
     const parseMarkdown = parseMindmapMarkdownText as (text: string, shellDocument?: unknown | null) => unknown;
     const nextDocument = parseMarkdown(canonicalMarkdown, null);
+    const valid = isMeaningfulMindmapDocument(nextDocument);
     return {
-      valid: isMeaningfulMindmapDocument(nextDocument),
-      message: isMeaningfulMindmapDocument(nextDocument)
-        ? ""
-        : t("mindmap.ai.error.emptyDiagram"),
-      canonicalContent: canonicalMarkdown
+      valid,
+      message: valid ? "" : t("mindmap.ai.error.emptyDiagram"),
+      canonicalContent: canonicalMarkdown,
+      previewDocument: valid ? appStore.resolveMindmapDocumentTheme(nextDocument) : null
     };
   }
 
   async function startConversationRun(stage: "generate" | "repair" = "generate", shellMode: AiShellMode = "floating") {
-    if (!aiStore.isConfigured) {
+    if (!aiConfigStore.isConfigured) {
       updateRuntimeState(conversationStore.activeConversationId, (state) => ({
         ...state,
         error: t("ai.runtime.error.settingsIncomplete"),
@@ -723,21 +1181,12 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     }
 
     const scopeKey = buildCurrentFileRuntimeScopeKey();
-    const pendingArtifact = aiStore.activePendingArtifact;
-    const effectiveStage =
-      pendingArtifact && !pendingArtifact.supersededByRunId && pendingArtifact.kind === "repairable-error"
-        ? "repair"
-        : stage;
-    const baseSource: AiPendingArtifactBaseSource =
-      pendingArtifact && !pendingArtifact.supersededByRunId && (
-        pendingArtifact.kind === "success" || pendingArtifact.kind === "repairable-error"
-      )
-        ? "pending-artifact"
-        : "document";
-    const pendingBaseKind: AiPendingArtifactKind | "" =
-      pendingArtifact && !pendingArtifact.supersededByRunId
-        ? pendingArtifact.kind
-        : "";
+    const currentState = runtimeByConversationId.value[conversationId] ?? createDefaultRuntimeState();
+    const pendingBase = getPendingArtifactBaseForStage(scopeKey, stage);
+    const pendingArtifact = pendingBase.pendingArtifact;
+    const effectiveStage = pendingBase.effectiveStage;
+    const baseSource = pendingBase.baseSource;
+    const pendingBaseKind = pendingBase.pendingArtifactKind;
     let currentContent = conversationStore.activeTool
       ? await captureCurrentDocumentSnapshot(conversationStore.activeTool)
       : documentStore.snapshot.source;
@@ -745,23 +1194,48 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       currentContent = pendingArtifact.content;
     }
     const mergeMode = resolveAiActionMode(currentContent) === "modify";
+    const tool = conversationStore.activeTool ?? "mermaid";
     const previousArtifact =
       effectiveStage === "repair"
         ? (
             baseSource === "pending-artifact"
               ? pendingArtifact?.content ?? null
-              : activeRuntime.value.artifact || activeRuntime.value.content
+              : currentState.artifact || currentState.content
           )
         : null;
+    const inputSourceIds = inputSources.map((source) => source.id);
+    const debugTraceId = await startCopilotDebugTrace({
+      tool,
+      stage: effectiveStage,
+      conversationId,
+      inputSourceIds,
+      mergeMode,
+      currentContent,
+      currentState,
+      baseSource
+    });
+    if (effectiveStage === "repair") {
+      await appendCopilotRepairRequestedTrace({
+        traceId: debugTraceId,
+        tool,
+        previousRunId: pendingArtifact?.sourceRunId || currentState.runId || null,
+        validationError: baseSource === "pending-artifact"
+          ? pendingArtifact?.validationError ?? ""
+          : currentState.validationError || currentState.error,
+        baseSource,
+        conversationId
+      });
+    }
     const executionPlan =
-      conversationStore.activeTool === "drawio"
+      tool === "drawio"
         ? await resolveCapabilityExecutionPlan({
             tool: "drawio",
             prompt: prompt || "Use the attached sources to continue the current drawing task.",
             mode: mergeMode ? "modify" : "new",
-            inputSourceIds: inputSources.map((source) => source.id),
-            manualSkillIds: aiStore.drawioSession.manualSkillIds,
-            executionStage: effectiveStage
+            inputSourceIds,
+            manualSkillIds: aiSessionStore.drawioSession.manualSkillIds,
+            executionStage: effectiveStage,
+            debugTraceId
           })
         : null;
 
@@ -769,7 +1243,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       conversationId,
       role: "user",
       text: prompt,
-      inputSourceIds: inputSources.map((source) => source.id)
+      inputSourceIds
     });
 
     composerStore.setPrompt("");
@@ -779,6 +1253,7 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       ...state,
       pending: true,
       status: "running",
+      stage: effectiveStage,
       error: "",
       validationError: "",
       toolInvocations: [],
@@ -786,20 +1261,22 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       content: "",
       reasoning: "",
       scopeKey,
-      tool: conversationStore.activeTool ?? "",
+      tool,
       shellMode,
       baseSource,
-      pendingBaseKind
+      pendingBaseKind,
+      debugTraceId,
+      executionPlan
     }));
     autoFinalizeConversationIds.value = {
       ...autoFinalizeConversationIds.value,
       [conversationId]: true
     };
 
-    if (conversationStore.activeTool && scopeKey) {
-      aiStore.syncCopilotRunStart({
+    if (tool && scopeKey) {
+      aiSessionStore.syncCopilotRunStart({
         scopeKey,
-        tool: conversationStore.activeTool,
+        tool,
         conversationId,
         stage: effectiveStage,
         pendingArtifact
@@ -821,19 +1298,20 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
           )
         : null,
       shellMode,
-      runtimeProfileOverride: aiStore.settings.runtimeProfile,
+      runtimeProfileOverride: aiConfigStore.settings.runtimeProfile,
       executionPlanId: executionPlan?.executionPlanId ?? null,
       executionSnapshotHash: executionPlan?.snapshotHash ?? null,
-      executionStage: effectiveStage
+      executionStage: effectiveStage,
+      debugTraceId
     });
 
       if (baseSource === "pending-artifact") {
-        aiStore.markPendingArtifactSupersededForCurrentFile(run.id);
+        markPendingArtifactSuperseded(scopeKey, run.id);
       }
-      if (conversationStore.activeTool && scopeKey) {
-        aiStore.syncCopilotRunStart({
+      if (tool && scopeKey) {
+        aiSessionStore.syncCopilotRunStart({
           scopeKey,
-          tool: conversationStore.activeTool,
+          tool,
           conversationId,
           runId: run.id,
           stage: effectiveStage,
@@ -843,12 +1321,13 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
       await conversationStore.refreshConversationDetail(conversationId);
       return run;
     } catch (error) {
-      if (scopeKey && conversationStore.activeTool) {
-        aiStore.syncCopilotRunFailure({
+      if (scopeKey && tool) {
+        aiSessionStore.syncCopilotRunFailure({
           scopeKey,
-          tool: conversationStore.activeTool,
+          tool,
           error: error instanceof Error ? error.message : String(error),
-          preservePendingSuccess: pendingBaseKind === "success"
+          preservePendingSuccess: pendingBaseKind === "success",
+          shellMode
         });
       }
       updateRuntimeState(conversationId, (state) => ({
@@ -857,7 +1336,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
         finalizing: false,
         status: "failed",
         error: error instanceof Error ? error.message : String(error),
-        validationError: error instanceof Error ? error.message : String(error)
+        validationError: error instanceof Error ? error.message : String(error),
+        debugTraceId,
+        executionPlan
       }));
       autoFinalizeConversationIds.value = Object.fromEntries(
         Object.entries(autoFinalizeConversationIds.value).filter(([key]) => key !== conversationId)
@@ -1020,12 +1501,22 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   );
 
   async function cancelActiveRun() {
-    const runId = activeRuntime.value.runId;
-    if (!runId) {
+    const runtime = activeRuntime.value;
+    if (!runtime.runId) {
       return false;
     }
 
-    await cancelAiRun({ runId });
+    if (conversationStore.activeConversationId && runtime.tool) {
+      await appendCopilotCancelRequestedTrace({
+        traceId: runtime.debugTraceId,
+        tool: runtime.tool,
+        stage: runtime.stage,
+        conversationId: conversationStore.activeConversationId,
+        runId: runtime.runId
+      });
+    }
+
+    await cancelAiRun({ runId: runtime.runId });
     return true;
   }
 
@@ -1040,7 +1531,9 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
   return {
     activeRuntime,
     activeTriggerState,
+    activePendingArtifact,
     activeRestoreUndo,
+    pendingArtifactByScope,
     pendingRestoreUndoByFile,
     ensureEventListener,
     startConversationRun,
@@ -1048,6 +1541,17 @@ export const useAiRuntimeStore = defineStore("aiRuntime", () => {
     ensureDrawioPreviewAttachmentsForActiveConversation,
     restoreVersion,
     undoLastRestoreForCurrentFile,
-    clearRestoreUndo
+    clearRestoreUndo,
+    getPendingArtifactByScope,
+    hasActionablePendingArtifact,
+    buildPendingArtifactForResult,
+    upsertPendingArtifactForScope,
+    clearPendingArtifactForScope,
+    clearActivePendingArtifact,
+    setPendingArtifactProjectedInFloating,
+    setActivePendingProjectedInFloating,
+    markPendingArtifactSuperseded,
+    restorePendingArtifactSupersede,
+    getPendingArtifactBaseForStage
   };
 });

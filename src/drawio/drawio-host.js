@@ -9,7 +9,8 @@ const DRAWIO_EMBED_CHROME_POLICY = "outer-zoom-only";
 // iframe load, such as the shell adapter or host theme/chrome styles. The
 // embedded editor can otherwise keep serving stale vendor resources even after
 // the host app reloads in dev.
-const DRAWIO_EMBED_REV = "2026-04-06-shell-v7";
+const DRAWIO_EMBED_REV = "2026-04-12-shell-v11";
+const DRAWIO_CHROME_READY_TIMEOUT_MS = 10000;
 
 /**
  * @typedef {{
@@ -270,9 +271,11 @@ class DrawioHost {
     this.language = normalizeDrawioEmbedLanguage(language);
     this.iframe = null;
     this.ready = false;
+    this.chromeReady = false;
     this.initializing = null;
     this.pendingLoad = null;
     this.pendingExport = null;
+    this.pendingChromeReady = null;
     this.activeDocument = null;
     this.pendingXml = null;
     this.pendingSaveReason = "autosave";
@@ -280,6 +283,7 @@ class DrawioHost {
     this.pendingSavePromise = null;
     this.menuRequestSequence = 0;
     this.pendingMenuRequests = new Map();
+    this.documentOperationChain = Promise.resolve();
     this.layoutInsets = {
       safeInsetLeft: 0,
       safeInsetRight: 0,
@@ -295,18 +299,26 @@ class DrawioHost {
     };
 
     this.mountNode.hidden = false;
-    await this.ensureReady();
-    this.postLayoutInsets();
-    await this.loadXmlDocument(String(xml ?? ""), title);
+    await this.enqueueDocumentOperation(async () => {
+      await this.ensureReady();
+      this.postLayoutInsets();
+      await this.loadXmlDocument(String(xml ?? ""), title);
+    });
   }
 
-  async replaceXml({ xml, title }) {
-    await this.ensureReady();
-    this.postLayoutInsets();
-    await this.loadXmlDocument(String(xml ?? ""), title ?? this.activeDocument?.title ?? "");
+  async replaceXml({ xml, title, waitForChromeReady = false }) {
+    await this.enqueueDocumentOperation(async () => {
+      await this.ensureReady();
+      this.postLayoutInsets();
+      await this.loadXmlDocument(String(xml ?? ""), title ?? this.activeDocument?.title ?? "");
+      if (waitForChromeReady && !this.chromeReady) {
+        await this.waitForChromeReady();
+      }
+    });
   }
 
   async exportXml() {
+    await this.waitForPendingDocumentOperation();
     return await this.requestExport({
       action: "export",
       format: "xml"
@@ -317,6 +329,8 @@ class DrawioHost {
     if (format !== "svg" && format !== "png") {
       throw new Error(`Unsupported draw.io export format "${String(format ?? "")}".`);
     }
+
+    await this.waitForPendingDocumentOperation();
 
     const normalizedScale = format === "png" && Number.isFinite(scale)
       ? Math.max(1, Number(scale))
@@ -348,6 +362,7 @@ class DrawioHost {
   async fetchMenuModel(menuId) {
     const normalizedMenuId = normalizeDrawioMenuModelId(menuId);
     await this.ensureReady();
+    await this.waitForPendingDocumentOperation();
 
     return await new Promise((resolve, reject) => {
       const requestId = `menu-${++this.menuRequestSequence}`;
@@ -379,6 +394,7 @@ class DrawioHost {
     }
 
     await this.ensureReady();
+    await this.waitForPendingDocumentOperation();
     this.postMessage({
       action: "mermaidMenuInvoke",
       commandId: normalizedCommandId
@@ -450,6 +466,7 @@ class DrawioHost {
     this.pendingExport?.reject?.(new Error("draw.io export was destroyed."));
     this.pendingExport = null;
     this.rejectPendingMenuRequests(new Error("draw.io menu request was destroyed."));
+    this.rejectPendingChromeReady(new Error("draw.io chrome ready state was destroyed."));
 
     if (this.iframe) {
       this.iframe.remove();
@@ -457,10 +474,12 @@ class DrawioHost {
     }
 
     this.ready = false;
+    this.chromeReady = false;
     this.initializing = null;
     this.activeDocument = null;
     this.pendingXml = null;
     this.pendingSavePromise = null;
+    this.documentOperationChain = Promise.resolve();
   }
 
   async ensureReady() {
@@ -477,6 +496,8 @@ class DrawioHost {
         this.iframe.src = buildDrawioEditorUrl(this.editorPath, {
           embedLanguage: this.language
         });
+        this.chromeReady = false;
+        this.updateIframeVisibility(false);
         this.mountNode.appendChild(this.iframe);
         this.readyResolve = resolve;
         this.readyReject = reject;
@@ -516,6 +537,49 @@ class DrawioHost {
     });
   }
 
+  async waitForChromeReady() {
+    if (this.chromeReady) {
+      return;
+    }
+
+    if (this.tryMarkChromeReadyFromSnapshot()) {
+      return;
+    }
+
+    if (!this.pendingChromeReady) {
+      const pendingChromeReady = {};
+      pendingChromeReady.promise = new Promise((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          const diagnosticSnapshot = this.readChromeDiagnosticSnapshot();
+          if (isDrawioShellUsableDiagnostic(diagnosticSnapshot)) {
+            this.chromeReady = true;
+            this.updateIframeVisibility(true);
+            resolve();
+            return;
+          }
+
+          if (this.pendingChromeReady === pendingChromeReady) {
+            this.pendingChromeReady = null;
+          }
+
+          reject(new Error(formatDrawioChromeTimeoutMessage(diagnosticSnapshot)));
+        }, DRAWIO_CHROME_READY_TIMEOUT_MS);
+
+        pendingChromeReady.resolve = resolve;
+        pendingChromeReady.reject = reject;
+        pendingChromeReady.timeout = timeout;
+      });
+      pendingChromeReady.promise = pendingChromeReady.promise.finally(() => {
+        if (this.pendingChromeReady === pendingChromeReady) {
+          this.pendingChromeReady = null;
+        }
+      });
+      this.pendingChromeReady = pendingChromeReady;
+    }
+
+    await this.pendingChromeReady.promise;
+  }
+
   handleWindowMessage(event) {
     if (!this.iframe?.contentWindow || event.source !== this.iframe.contentWindow) {
       return;
@@ -544,6 +608,7 @@ class DrawioHost {
       this.pendingExport?.reject?.(error);
       this.pendingExport = null;
       this.rejectPendingMenuRequests(error);
+      this.rejectPendingChromeReady(error);
       this.reportError(error);
       return;
     }
@@ -558,7 +623,22 @@ class DrawioHost {
       return;
     }
 
+    if (message.event === "mermaidChromeReady") {
+      this.chromeReady = true;
+      this.updateIframeVisibility(true);
+      if (this.pendingChromeReady) {
+        window.clearTimeout(this.pendingChromeReady.timeout);
+      }
+      this.pendingChromeReady?.resolve?.();
+      return;
+    }
+
     if (message.event === "load") {
+      // The canvas is usable as soon as draw.io finishes loading the document.
+      // Shell chrome readiness is treated as a progressive enhancement rather
+      // than a hard prerequisite for opening the editor.
+      this.updateIframeVisibility(true);
+      this.tryMarkChromeReadyFromSnapshot();
       this.pendingLoad?.resolve?.();
       this.pendingLoad = null;
       this.onLoaded?.(message);
@@ -691,6 +771,7 @@ class DrawioHost {
 
   async sendMermaidCommand(command) {
     await this.ensureReady();
+    await this.waitForPendingDocumentOperation();
     this.postMessage({
       action: "mermaidCommand",
       command: String(command ?? "")
@@ -701,6 +782,71 @@ class DrawioHost {
     this.onError?.(error);
   }
 
+  updateIframeVisibility(visible) {
+    if (!this.iframe) {
+      return;
+    }
+
+    this.iframe.style.visibility = visible ? "visible" : "hidden";
+  }
+
+  tryMarkChromeReadyFromSnapshot() {
+    if (this.chromeReady) {
+      return true;
+    }
+
+    const diagnosticSnapshot = this.readChromeDiagnosticSnapshot();
+    if (!isDrawioShellUsableDiagnostic(diagnosticSnapshot)) {
+      return false;
+    }
+
+    this.chromeReady = true;
+    this.updateIframeVisibility(true);
+
+    if (this.pendingChromeReady) {
+      window.clearTimeout(this.pendingChromeReady.timeout);
+    }
+    this.pendingChromeReady?.resolve?.();
+    this.pendingChromeReady = null;
+    return true;
+  }
+
+  readChromeDiagnosticSnapshot() {
+    const frameDocument = this.iframe?.contentWindow?.document;
+    if (!frameDocument) {
+      return null;
+    }
+
+    try {
+      const htmlRoot = frameDocument.documentElement;
+      const body = frameDocument.body;
+
+      return {
+        chromeReady:
+          htmlRoot?.getAttribute("data-mermaid-chrome-ready")
+          || body?.getAttribute("data-mermaid-chrome-ready")
+          || null,
+        chromeMode:
+          htmlRoot?.getAttribute("data-mermaid-chrome-mode")
+          || body?.getAttribute("data-mermaid-chrome-mode")
+          || null,
+        bodyClassName: body?.className || "",
+        hasDiagramContainer: Boolean(frameDocument.querySelector(".geDiagramContainer")),
+        hasToolbarMenu: Boolean(frameDocument.querySelector('[data-mermaid-role="toolbar-menu"]')),
+        hasToolbarInsert: Boolean(frameDocument.querySelector('[data-mermaid-role="toolbar-insert"]')),
+        hasShapesPanel: Boolean(frameDocument.querySelector('.mxWindow[data-mermaid-panel="shapes"]')),
+        hasFormatPanel: Boolean(frameDocument.querySelector('.mxWindow[data-mermaid-panel="format"]')),
+        viewportWidth: Number.isFinite(this.iframe?.contentWindow?.innerWidth)
+          ? Number(this.iframe.contentWindow.innerWidth)
+          : null
+      };
+    } catch (error) {
+      return {
+        accessError: error instanceof Error ? error.message : String(error)
+      };
+    }
+  }
+
   rejectPendingMenuRequests(error) {
     for (const pendingMenuRequest of this.pendingMenuRequests.values()) {
       window.clearTimeout(pendingMenuRequest.timeout);
@@ -709,6 +855,63 @@ class DrawioHost {
 
     this.pendingMenuRequests.clear();
   }
+
+  rejectPendingChromeReady(error) {
+    if (!this.pendingChromeReady) {
+      return;
+    }
+
+    window.clearTimeout(this.pendingChromeReady.timeout);
+    this.pendingChromeReady.reject(error);
+    this.pendingChromeReady = null;
+    this.updateIframeVisibility(true);
+  }
+
+  async enqueueDocumentOperation(task) {
+    const previousOperation = this.documentOperationChain.catch(() => {});
+    const nextOperation = previousOperation.then(task);
+    this.documentOperationChain = nextOperation.catch(() => {});
+    return await nextOperation;
+  }
+
+  async waitForPendingDocumentOperation() {
+    await this.documentOperationChain.catch(() => {});
+  }
+}
+
+function isDrawioShellUsableDiagnostic(snapshot) {
+  if (!snapshot || snapshot.accessError) {
+    return false;
+  }
+
+  if (snapshot.chromeReady === "true") {
+    return true;
+  }
+
+  return snapshot.hasDiagramContainer
+    && snapshot.hasToolbarMenu
+    && snapshot.hasToolbarInsert;
+}
+
+function formatDrawioChromeTimeoutMessage(snapshot) {
+  const baseMessage = "Timed out while waiting for draw.io chrome to stabilize.";
+  if (!snapshot) {
+    return baseMessage;
+  }
+
+  const details = [
+    snapshot.chromeMode ? `mode=${snapshot.chromeMode}` : null,
+    snapshot.viewportWidth != null ? `viewport=${snapshot.viewportWidth}` : null,
+    snapshot.bodyClassName ? `body="${snapshot.bodyClassName}"` : null,
+    snapshot.hasDiagramContainer === true ? "diagram=1" : "diagram=0",
+    snapshot.hasToolbarMenu === true ? "menu=1" : "menu=0",
+    snapshot.hasToolbarInsert === true ? "insert=1" : "insert=0",
+    snapshot.hasShapesPanel === true ? "shapes=1" : "shapes=0",
+    snapshot.hasFormatPanel === true ? "format=1" : "format=0",
+    snapshot.accessError ? `access=${snapshot.accessError}` : null
+  ].filter(Boolean);
+
+  return details.length > 0 ? `${baseMessage} (${details.join(", ")})` : baseMessage;
 }
 
 function sanitizeLayoutInsets(nextInsets) {
@@ -838,9 +1041,13 @@ function shouldIgnoreDrawioMessageError(message) {
   }
 
   const nestedData = parseDrawioMessage(message?.data);
-  return nestedData?.action === "mermaidLayout"
-    || nestedData?.action === "mermaidMenuRequest"
-    || nestedData?.action === "mermaidMenuInvoke";
+  const action = String(nestedData?.action ?? "").trim();
+
+  return action === "mermaidLayout"
+    || action === "mermaidLanguage"
+    || action === "mermaidMenuRequest"
+    || action === "mermaidMenuInvoke"
+    || action === "mermaidCommand";
 }
 
 function normalizeDrawioExportPayload(kind, message) {

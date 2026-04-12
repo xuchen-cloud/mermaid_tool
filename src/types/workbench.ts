@@ -37,6 +37,15 @@ export type AiSessionStage =
 export type AiTriggerState = "idle" | "running" | "success" | "error";
 export type AiPendingArtifactKind = "success" | "repairable-error" | "nonrepairable-error";
 export type AiPendingArtifactBaseSource = "document" | "pending-artifact";
+export type AiSessionBindingRestoreSource = "none" | "default" | "cache";
+export type AiSharedPanelStage =
+  | "idle"
+  | "thinking"
+  | "rendering"
+  | "confirm"
+  | "failed-repairable"
+  | "failed-nonrepairable"
+  | "adjust-pending";
 export type AiConversationEventType =
   | "run_started"
   | "delta_reasoning"
@@ -326,6 +335,8 @@ export interface AiSettingsSnapshot {
   drawioUserPromptTemplate: string;
   mindmapSystemPromptTemplate: string;
   mindmapUserPromptTemplate: string;
+  debugLoggingEnabled: boolean;
+  debugLogDir: string;
   tokenConfigured: boolean;
   runtimeSupported: boolean;
 }
@@ -376,6 +387,7 @@ export interface SaveAiSettingsPayload {
   drawioUserPromptTemplate?: string;
   mindmapSystemPromptTemplate?: string;
   mindmapUserPromptTemplate?: string;
+  debugLoggingEnabled?: boolean;
   token?: string;
   clearToken?: boolean;
 }
@@ -455,6 +467,7 @@ export interface AiSemanticValidationResult {
 export interface ValidateAiDrawioSemanticsPayload {
   xml: string;
   executionPlan?: AiExecutionPlanSnapshot | null;
+  debugTraceId?: string | null;
 }
 
 export interface SkillMatchRule {
@@ -526,6 +539,7 @@ export interface ResolveAiExecutionPlanPayload {
   inputSourceIds?: string[] | null;
   manualSkillIds?: string[] | null;
   executionStage?: AiExecutionStage | null;
+  debugTraceId?: string | null;
 }
 
 export interface ResolveAiExecutionPlanResult extends AiExecutionPlanSnapshot {
@@ -578,6 +592,7 @@ export interface GenerateAiMermaidPayload {
   executionPlanId?: string | null;
   executionSnapshotHash?: string | null;
   executionStage?: AiExecutionStage | null;
+  debugTraceId?: string | null;
 }
 
 export interface GenerateAiMermaidResult {
@@ -596,6 +611,7 @@ export interface GenerateAiDrawioPayload {
   executionPlanId?: string | null;
   executionSnapshotHash?: string | null;
   executionStage?: AiExecutionStage | null;
+  debugTraceId?: string | null;
 }
 
 export interface GenerateAiDrawioResult {
@@ -614,6 +630,7 @@ export interface GenerateAiMindmapPayload {
   executionPlanId?: string | null;
   executionSnapshotHash?: string | null;
   executionStage?: AiExecutionStage | null;
+  debugTraceId?: string | null;
 }
 
 export interface GenerateAiMindmapResult {
@@ -773,6 +790,18 @@ export interface StartAiRunPayload {
   executionPlanId?: string | null;
   executionSnapshotHash?: string | null;
   executionStage?: AiExecutionStage | null;
+  debugTraceId?: string | null;
+}
+
+export interface AppendAiDebugEventPayload {
+  traceId: string;
+  tool: AiTool;
+  stage?: AiExecutionStage | null;
+  source?: "frontend" | "backend" | string | null;
+  event: string;
+  payload?: unknown;
+  conversationId?: string | null;
+  runId?: string | null;
 }
 
 export interface CancelAiRunPayload {
@@ -814,6 +843,52 @@ export interface AiSessionInputState {
   executionPlan: AiExecutionPlanSnapshot | null;
 }
 
+export interface AiRunContext {
+  conversationId: string;
+  runId: string;
+  userMessageId: string;
+  shellMode?: AiShellMode | "";
+  baseSource?: AiPendingArtifactBaseSource;
+  pendingArtifactKind?: AiPendingArtifactKind | "";
+}
+
+export interface AiRuntimePendingBase {
+  pendingArtifact: AiPendingArtifactState | null;
+  baseSource: AiPendingArtifactBaseSource;
+  effectiveStage: AiExecutionStage;
+  pendingArtifactKind: AiPendingArtifactKind | "";
+  preservePendingSuccess: boolean;
+}
+
+export interface AiProposalState {
+  proposalLikeContent?: string;
+  previewApplied: boolean;
+  previewShowingProposal: boolean;
+  compareShowingOriginal: boolean;
+  repairAvailable: boolean;
+}
+
+export type AiSessionState<TToolState = Record<string, never>> = AiSessionInputState &
+  AiRunContext & {
+    open: boolean;
+    mode: AiMode;
+    panelCollapsed: boolean;
+    generating: boolean;
+    valid: boolean;
+    repaired: boolean;
+    composerMode: AiComposerMode;
+    adjustmentError: string;
+    thinkingText: string;
+    hasStreamedContent: boolean;
+    error: string;
+    statusKey: string;
+    statusMessageKey: string;
+    requiresResolution: boolean;
+    model: string;
+    requestToken: number;
+    debugTraceId: string;
+  } & TToolState;
+
 export interface AiPendingArtifactState {
   conversationId: string;
   kind: AiPendingArtifactKind;
@@ -826,96 +901,93 @@ export interface AiPendingArtifactState {
   supersededByRunId: string;
 }
 
-export interface MermaidInlineAiSession extends AiSessionInputState {
-  open: boolean;
-  mode: AiMode;
+export interface AiProjectionDecision {
+  shellMode: AiShellMode;
+  resolutionVisible: boolean;
+  shouldProjectResult: boolean;
+  projectedInFloating: boolean;
+}
+
+export interface AiRuntimeFinalizeInput {
   conversationId: string;
   runId: string;
-  userMessageId: string;
+  versionId?: string | null;
+  scopeKey: string;
+  tool: AiTool;
+  shellMode: AiShellMode;
+  open: boolean;
+  panelCollapsed: boolean;
+  valid: boolean;
+  content: string;
+  validationError: string;
+  baseSource: AiPendingArtifactBaseSource;
+  pendingBaseKind?: AiPendingArtifactKind | "";
+}
+
+export interface AiRuntimeFinalizeResult {
+  pendingArtifact: AiPendingArtifactState | null;
+  projection: AiProjectionDecision;
+  shouldRestoreSupersededPending: boolean;
+}
+
+export interface AiSessionBindingEntry {
+  key: string | null;
+  restoreSource: AiSessionBindingRestoreSource;
+}
+
+export interface AiSessionBindingSnapshot {
+  documentKind: DocumentKind;
+  documentPath: string | null;
+  activeTool: AiTool | null;
+  mermaid: AiSessionBindingEntry;
+  drawio: AiSessionBindingEntry;
+  mindmap: AiSessionBindingEntry;
+}
+
+export type MermaidInlineAiSession = AiSessionState<{
   documentPath: string | null;
   documentName: string;
   draft: string;
   prompt: string;
   hasProposal: boolean;
   hasUnacceptedChanges: boolean;
-  panelCollapsed: boolean;
-  generating: boolean;
-  valid: boolean;
-  repaired: boolean;
-  composerMode: AiComposerMode;
-  adjustmentError: string;
   sourceCode: string;
   compareShowingOriginal: boolean;
   streamBuffer: string;
-  thinkingText: string;
-  hasStreamedContent: boolean;
-  error: string;
-  statusKey: string;
-  statusMessageKey: string;
-  requiresResolution: boolean;
   lastValidationError: string;
   lastGeneratedDraft: string;
-  model: string;
-  requestToken: number;
-}
+}>;
 
-export interface DrawioAiSession extends AiSessionInputState {
-  open: boolean;
-  mode: AiMode;
-  conversationId: string;
-  runId: string;
-  userMessageId: string;
+export type DrawioAiSession = AiSessionState<AiProposalState & {
   prompt: string;
-  panelCollapsed: boolean;
-  generating: boolean;
-  valid: boolean;
-  repaired: boolean;
-  composerMode: AiComposerMode;
-  adjustmentError: string;
   proposal: string;
   originalXml: string;
-  previewApplied: boolean;
-  previewShowingProposal: boolean;
-  compareShowingOriginal: boolean;
-  repairAvailable: boolean;
-  thinkingText: string;
-  hasStreamedContent: boolean;
-  error: string;
-  statusKey: string;
-  statusMessageKey: string;
-  requiresResolution: boolean;
-  model: string;
-  requestToken: number;
-}
+}>;
 
-export interface MindmapAiSession extends AiSessionInputState {
-  open: boolean;
-  mode: AiMode;
-  conversationId: string;
-  runId: string;
-  userMessageId: string;
+export type MindmapAiSession = AiSessionState<AiProposalState & {
   prompt: string;
-  panelCollapsed: boolean;
-  generating: boolean;
-  valid: boolean;
-  repaired: boolean;
-  composerMode: AiComposerMode;
-  adjustmentError: string;
   proposal: string;
   originalMarkdown: string;
   originalSource: string;
-  previewApplied: boolean;
-  previewShowingProposal: boolean;
-  compareShowingOriginal: boolean;
-  repairAvailable: boolean;
+}>;
+
+export interface AiSessionViewModel {
+  currentTool: AiTool;
+  panelStage: AiSharedPanelStage;
+  canGenerate: boolean;
+  canRepair: boolean;
+  canCompare: boolean;
+  composerEditable: boolean;
+  promptDisabled: boolean;
+  canManageInputs: boolean;
+  statusTitle: string;
+  statusMessage: string;
+  compareLabel: string;
+  confirmMessage: string;
+  repairLabel: string;
+  visibleCodeText: string;
   thinkingText: string;
-  hasStreamedContent: boolean;
-  error: string;
-  statusKey: string;
-  statusMessageKey: string;
-  requiresResolution: boolean;
-  model: string;
-  requestToken: number;
+  adjustmentError: string;
 }
 
 export interface TestAiConnectionPayload {
@@ -1009,6 +1081,7 @@ export interface DesktopApi {
   appendAiMessage(options: AppendAiMessagePayload): Promise<AiConversationMessage>;
   attachAiMessageInputSources(options: AttachAiMessageInputSourcesPayload): Promise<AiConversationMessage>;
   startAiRun(options: StartAiRunPayload): Promise<AiRun>;
+  appendAiDebugEvent(options: AppendAiDebugEventPayload): Promise<boolean>;
   cancelAiRun(options: CancelAiRunPayload): Promise<boolean>;
   finalizeAiArtifact(options: FinalizeAiArtifactPayload): Promise<AiArtifactVersion>;
   listAiVersions(options: ListAiVersionsPayload): Promise<AiArtifactVersion[]>;

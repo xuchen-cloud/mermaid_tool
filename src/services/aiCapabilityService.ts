@@ -165,7 +165,8 @@ export function validateDrawioSemanticTokens(
 
 export async function validateDrawioSemantics(
   xml: string,
-  executionPlan: AiExecutionPlanSnapshot | null
+  executionPlan: AiExecutionPlanSnapshot | null,
+  debugTraceId?: string | null
 ): Promise<AiSemanticValidationResult> {
   const normalizedXml = String(xml ?? "").trim();
   if (!normalizedXml) {
@@ -188,7 +189,8 @@ export async function validateDrawioSemantics(
     try {
       return await validateAiDrawioSemanticsRemote({
         xml: normalizedXml,
-        executionPlan
+        executionPlan,
+        debugTraceId: debugTraceId ?? null
       });
     } catch (error) {
       console.warn("validateAiDrawioSemantics fallback", error);

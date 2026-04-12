@@ -288,6 +288,7 @@ import { aiConversationEventName } from "@/shared/constants.js";
 import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useAiConversationStore } from "@/stores/aiConversation";
+import { useAiRuntimeStore } from "@/stores/aiRuntime";
 import { useDocumentStore } from "@/stores/document";
 
 describe("AiConversationPanel", () => {
@@ -462,6 +463,72 @@ describe("AiConversationPanel", () => {
     expect(aiStore.mermaidSession.composerMode).toBe("adjust-pending");
     expect(wrapper.get('[data-testid="ai-current-state-stage"]').text()).toContain("adjust-pending");
     expect(wrapper.get("textarea").attributes("disabled")).toBeUndefined();
+  });
+
+  it("does not show a floating handoff notice in dock even when a stale floating projection flag exists", async () => {
+    const documentStore = useDocumentStore();
+    const aiStore = useAiStore();
+    const runtimeStore = useAiRuntimeStore();
+
+    documentStore.snapshot.kind = "mermaid-file";
+    documentStore.snapshot.path = "/ws/dock-no-floating-handoff.mmd";
+    documentStore.snapshot.name = "dock-no-floating-handoff.mmd";
+    documentStore.snapshot.source = "flowchart TD\n  A[Doc] --> B[Base]";
+    await nextTick();
+
+    aiStore.mermaidSession = {
+      ...aiStore.mermaidSession,
+      open: true,
+      mode: "modify",
+      draft: "flowchart TD\n  A[Pending] --> B[Candidate]",
+      prompt: "Keep the pending candidate",
+      hasProposal: true,
+      hasUnacceptedChanges: true,
+      panelCollapsed: false,
+      generating: false,
+      valid: true,
+      repaired: false,
+      adjustmentError: "",
+      composerMode: "default",
+      sourceCode: "flowchart TD\n  A[Doc] --> B[Base]",
+      compareShowingOriginal: false,
+      streamBuffer: "",
+      thinkingText: "",
+      hasStreamedContent: true,
+      error: "",
+      statusKey: "ai.status.valid",
+      statusMessageKey: "ai.status.validMessage",
+      requiresResolution: true,
+      lastValidationError: "",
+      lastGeneratedDraft: "flowchart TD\n  A[Pending] --> B[Candidate]",
+      model: "mock-model",
+      requestToken: 4
+    };
+    runtimeStore.upsertPendingArtifactForScope("mermaid-file:/ws/dock-no-floating-handoff.mmd", {
+      conversationId: "conversation-1",
+      kind: "success",
+      content: "flowchart TD\n  A[Pending] --> B[Candidate]",
+      validationError: "",
+      sourceRunId: "run-1",
+      sourceVersionId: "version-1",
+      baseSource: "document",
+      projectedInFloating: true,
+      supersededByRunId: ""
+    });
+
+    const wrapper = mount(AiConversationPanel, {
+      props: {
+        mode: "dock"
+      },
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain(t("ai.copilot.notice.previewHeld"));
+    expect(wrapper.get('[data-testid="ai-current-state-stage"]').text()).toContain("confirm");
   });
 
   it("renders repairable shared errors in dock and dispatches the shared repair action", async () => {
@@ -655,6 +722,202 @@ describe("AiConversationPanel", () => {
 
     expect((reasoningPre as HTMLElement).scrollTop).toBe(240);
     expect((artifactPre as HTMLElement).scrollTop).toBe(260);
+  });
+
+  it("keeps live execution steps compact and shows them above artifact progress and reasoning", async () => {
+    const documentStore = useDocumentStore();
+    const conversationStore = useAiConversationStore();
+
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/dock-live-layout.drawio";
+    documentStore.snapshot.name = "dock-live-layout.drawio";
+    documentStore.snapshot.source = "<mxfile><diagram name=\"Page-1\"/></mxfile>";
+    await nextTick();
+
+    const wrapper = mount(AiConversationPanel, {
+      props: {
+        mode: "dock"
+      },
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    const detail = conversationStore.activeConversation;
+    expect(detail).toBeTruthy();
+
+    emitDesktopEvent(aiConversationEventName, {
+      conversationId: detail!.conversation.id,
+      runId: "run-live-layout-1",
+      sequence: 1,
+      createdAt: Date.now(),
+      eventType: "run_started",
+      status: "running"
+    });
+    emitDesktopEvent(aiConversationEventName, {
+      conversationId: detail!.conversation.id,
+      runId: "run-live-layout-1",
+      sequence: 2,
+      createdAt: Date.now(),
+      eventType: "tool_started",
+      toolInvocation: {
+        tool: "search_library",
+        status: "started",
+        reason: "Locate matching shapes",
+        arguments: {
+          marker: "ARG_MARKER"
+        },
+        result: {
+          marker: "RESULT_MARKER"
+        }
+      }
+    });
+    emitDesktopEvent(aiConversationEventName, {
+      conversationId: detail!.conversation.id,
+      runId: "run-live-layout-1",
+      sequence: 3,
+      createdAt: Date.now(),
+      eventType: "delta_content",
+      text: "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"Progress\" vertex=\"1\" parent=\"1\"><mxGeometry x=\"40\" y=\"40\" width=\"120\" height=\"60\" as=\"geometry\"/></mxCell></root></mxGraphModel></diagram></mxfile>"
+    });
+    emitDesktopEvent(aiConversationEventName, {
+      conversationId: detail!.conversation.id,
+      runId: "run-live-layout-1",
+      sequence: 4,
+      createdAt: Date.now(),
+      eventType: "delta_reasoning",
+      text: "thinking through the final layout"
+    });
+    await flushPromises();
+
+    const html = wrapper.html();
+    const stepsIndex = html.indexOf('data-testid="ai-live-steps"');
+    const artifactIndex = html.indexOf('data-testid="ai-live-artifact"');
+    const reasoningIndex = html.indexOf('data-testid="ai-live-reasoning"');
+
+    expect(stepsIndex).toBeGreaterThan(-1);
+    expect(artifactIndex).toBeGreaterThan(-1);
+    expect(reasoningIndex).toBeGreaterThan(-1);
+    expect(stepsIndex).toBeLessThan(artifactIndex);
+    expect(artifactIndex).toBeLessThan(reasoningIndex);
+
+    const liveStepsText = wrapper.get('[data-testid="ai-live-steps"]').text();
+    expect(liveStepsText).toContain("search library");
+    expect(liveStepsText).toContain(t("ai.copilot.tools.status.started"));
+    expect(liveStepsText).not.toContain("ARG_MARKER");
+    expect(liveStepsText).not.toContain("RESULT_MARKER");
+  });
+
+  it("merges repeated lookup shape library tool calls into one compact Copilot card", async () => {
+    const documentStore = useDocumentStore();
+    const conversationStore = useAiConversationStore();
+
+    documentStore.snapshot.kind = "drawio-file";
+    documentStore.snapshot.path = "/ws/dock-tool-merge.drawio";
+    documentStore.snapshot.name = "dock-tool-merge.drawio";
+    documentStore.snapshot.source = "<mxfile><diagram name=\"Page-1\"/></mxfile>";
+    await nextTick();
+
+    const wrapper = mount(AiConversationPanel, {
+      props: {
+        mode: "dock"
+      },
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    const detail = conversationStore.activeConversation;
+    expect(detail).toBeTruthy();
+    conversationStore.upsertConversationDetail({
+      ...detail!,
+      messages: [
+        {
+          id: "assistant-tool-merge-1",
+          conversationId: detail!.conversation.id,
+          runId: "run-tool-merge-1",
+          role: "assistant",
+          text: "<mxfile><diagram id=\"page-1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/></root></mxGraphModel></diagram></mxfile>",
+          reasoning: "",
+          error: "",
+          attachments: [],
+          createdAt: Date.now()
+        }
+      ],
+      runs: [
+        {
+          id: "run-tool-merge-1",
+          conversationId: detail!.conversation.id,
+          userMessageId: "message-tool-merge-1",
+          assistantMessageId: "assistant-tool-merge-1",
+          tool: "drawio",
+          providerHost: "example.test",
+          model: "mock-model",
+          stage: "generate",
+          shellMode: "copilot",
+          status: "completed",
+          requestMeta: {
+            toolInvocations: [
+              {
+                tool: "lookup_shape_library",
+                status: "completed",
+                reason: "Execution-plan preflight",
+                arguments: {
+                  packId: "aws4",
+                  query: "snow puppy",
+                  marker: "ARG_MARKER"
+                },
+                result: {
+                  matchCount: 0,
+                  marker: "RESULT_MARKER"
+                }
+              },
+              {
+                tool: "lookup_shape_library",
+                status: "completed",
+                reason: "Execution-plan preflight",
+                arguments: {
+                  packId: "flowchart",
+                  query: "snow puppy",
+                  marker: "ARG_MARKER_2"
+                },
+                result: {
+                  matchCount: 0,
+                  marker: "RESULT_MARKER_2"
+                }
+              }
+            ]
+          },
+          promptTemplateSnapshot: null,
+          executionPlanSnapshot: null,
+          validationErrors: null,
+          partialOutput: "",
+          reasoningOutput: "",
+          artifactCandidate: "",
+          repairAttempted: false,
+          artifactApplied: false,
+          error: "",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          completedAt: Date.now()
+        }
+      ]
+    });
+    await flushPromises();
+
+    const toolCards = wrapper.findAll('[data-testid="ai-message-tool-card"]');
+    expect(toolCards).toHaveLength(1);
+    expect(wrapper.text()).toContain(`2 ${t("ai.copilot.tools.stepLabel")}`);
+    expect(toolCards[0].text()).toContain("lookup shape library");
+    expect(toolCards[0].text()).toContain(t("ai.copilot.tools.status.completed"));
+    expect(toolCards[0].text()).not.toContain("aws4");
+    expect(toolCards[0].text()).not.toContain("flowchart");
+    expect(toolCards[0].text()).not.toContain("ARG_MARKER");
+    expect(toolCards[0].text()).not.toContain("RESULT_MARKER");
   });
 
   it("keeps draw.io XML messages fully collapsed by default in dock dialogue", async () => {

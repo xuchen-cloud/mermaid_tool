@@ -472,6 +472,19 @@ test("opens multiple workspace files as editor tabs and switches between them fr
 });
 
 test("keeps draw.io page actions and panel toggles available from the outer editor chrome", async ({ page }) => {
+  const drawioShellErrors: string[] = [];
+
+  page.on("console", (message) => {
+    if (message.type() !== "error") {
+      return;
+    }
+
+    const text = message.text();
+    if (text.includes("syncMermaidChromeReady") || text.includes("EmbedShellAdapter.js")) {
+      drawioShellErrors.push(text);
+    }
+  });
+
   await page.goto("/#/welcome");
 
   await page.getByRole("button", { name: "Open Workspace" }).click();
@@ -489,6 +502,11 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
   const drawioUrl = new URL(drawioSrc, page.url());
   const drawioFrame = page.frameLocator("iframe.drawio-frame");
   await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
+  await expect
+    .poll(() => drawioShellErrors, {
+      message: "draw.io shell adapter should not throw chrome-ready bootstrap errors"
+    })
+    .toEqual([]);
   const outerMenuButton = page.getByRole("button", { name: "Open draw.io menu" });
   const outerInsertButton = page.getByRole("button", { name: "Insert in draw.io" });
   const outerShapesButton = page.getByRole("button", { name: "Toggle draw.io shapes panel" });
@@ -501,10 +519,36 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
     '[data-mermaid-role="panel-header-toggle"][data-panel-role="shapes"]'
   );
   const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+  const shapesRailButton = drawioFrame.locator(
+    '[data-mermaid-role="panel-toggle-button"][data-panel-role="shapes"]'
+  );
   const formatPanelToggle = drawioFrame.locator(
     '[data-mermaid-role="panel-header-toggle"][data-panel-role="format"]'
   );
   const formatRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="format"]');
+  const formatRailButton = drawioFrame.locator(
+    '[data-mermaid-role="panel-toggle-button"][data-panel-role="format"]'
+  );
+  const readPanelState = async (panelRole: "shapes" | "format") =>
+    drawioFrame.locator("body").evaluate((_, currentPanelRole) => {
+      const panel = document.querySelector(`.mxWindow[data-mermaid-panel="${currentPanelRole}"]`);
+      const rail = document.querySelector(`[data-mermaid-role="panel-toggle-rail"][data-role="${currentPanelRole}"]`);
+      const button = document.querySelector(`[data-mermaid-role="panel-toggle-button"][data-panel-role="${currentPanelRole}"]`);
+      const panelRect = panel instanceof HTMLElement ? panel.getBoundingClientRect() : null;
+      const railRect = rail instanceof HTMLElement ? rail.getBoundingClientRect() : null;
+
+      return {
+        panelState: panel instanceof HTMLElement ? panel.getAttribute("data-mermaid-panel-state") : null,
+        panelDock: panel instanceof HTMLElement ? panel.getAttribute("data-mermaid-panel-dock") : null,
+        panelWidth: panelRect?.width ?? 0,
+        railState: rail instanceof HTMLElement ? rail.getAttribute("data-state") : null,
+        railWidth: railRect?.width ?? 0,
+        buttonHidden:
+          button instanceof HTMLButtonElement
+            ? button.hidden || button.disabled || getComputedStyle(button).display === "none"
+            : true
+      };
+    }, panelRole);
 
   await outerMenuButton.click();
   const formatMenuItem = page.getByRole("menuitem", { name: /^Format/ });
@@ -658,6 +702,7 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
     return {
       embedProfile: document.documentElement.getAttribute("data-mermaid-embed-profile"),
       chromePolicy: document.documentElement.getAttribute("data-mermaid-chrome-policy"),
+      chromeReady: document.documentElement.getAttribute("data-mermaid-chrome-ready"),
       themeHref: document.getElementById("mermaid-host-theme")?.getAttribute("href") || "",
       chromeHref: document.getElementById("mermaid-host-chrome")?.getAttribute("href") || "",
       customScriptSrcs,
@@ -709,6 +754,7 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
   expect(drawioUrl.searchParams.get("embedRev")).toBeTruthy();
   expect(chromeState.embedProfile).toBe("mermaid-shell-v1");
   expect(chromeState.chromePolicy).toBe("outer-zoom-only");
+  expect(chromeState.chromeReady).toBe("true");
   expect(chromeState.themeHref).toContain(`rev=${drawioUrl.searchParams.get("embedRev")}`);
   expect(chromeState.chromeHref).toContain(`rev=${drawioUrl.searchParams.get("embedRev")}`);
   expect(chromeState.customScriptSrcs.every((src) => src.includes(`rev=${drawioUrl.searchParams.get("embedRev")}`))).toBe(true);
@@ -742,59 +788,254 @@ test("keeps draw.io page actions and panel toggles available from the outer edit
   await expect(formatRail).toBeVisible();
   await expect(formatRail).toHaveAttribute("data-state", "expanded");
 
+  await expect
+    .poll(async () => (await readPanelState("shapes")).panelDock)
+    .toBe("left");
+  await expect
+    .poll(async () => (await readPanelState("format")).panelDock)
+    .toBe("right");
+
+  const initialShapesState = await readPanelState("shapes");
+  const initialFormatState = await readPanelState("format");
+  expect(initialShapesState.panelDock).toBe("left");
+  expect(initialShapesState.panelWidth).toBeGreaterThan(150);
+  expect(initialShapesState.buttonHidden).toBe(true);
+  expect(initialFormatState.panelDock).toBe("right");
+  expect(initialFormatState.panelWidth).toBeGreaterThan(180);
+  expect(initialFormatState.buttonHidden).toBe(true);
+
   await outerShapesButton.click();
   await expect(shapesPanelToggle).toBeHidden();
   await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+  await expect(shapesRailButton).toBeVisible();
 
-  await outerShapesButton.click();
+  await expect
+    .poll(async () => (await readPanelState("shapes")).panelWidth)
+    .toBeLessThanOrEqual(initialShapesState.railWidth);
+
+  const collapsedShapesState = await readPanelState("shapes");
+  expect(collapsedShapesState.panelState).toBe("collapsed");
+  expect(collapsedShapesState.panelWidth).toBeLessThanOrEqual(collapsedShapesState.railWidth);
+
+  await shapesRail.click({
+    position: {
+      x: 1,
+      y: 120
+    }
+  });
+  await expect(shapesPanelToggle).toBeHidden();
+  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+
+  await shapesRailButton.click();
   await expect(shapesPanelToggle).toBeVisible();
   await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+
+  await expect
+    .poll(async () => (await readPanelState("shapes")).panelWidth)
+    .toBeGreaterThan(collapsedShapesState.railWidth);
+  await expect
+    .poll(async () => (await readPanelState("shapes")).panelWidth)
+    .toBeGreaterThanOrEqual(initialShapesState.panelWidth - 1);
+
+  const restoredShapesState = await readPanelState("shapes");
+  expect(restoredShapesState.panelState).toBe("expanded");
+  expect(restoredShapesState.panelWidth).toBeGreaterThan(restoredShapesState.railWidth);
+  expect(restoredShapesState.panelWidth).toBeGreaterThanOrEqual(initialShapesState.panelWidth - 1);
+  expect(restoredShapesState.buttonHidden).toBe(true);
 
   await outerFormatButton.click();
   await expect(formatPanelToggle).toBeHidden();
   await expect(formatRail).toHaveAttribute("data-state", "collapsed");
+  await expect(formatRailButton).toBeVisible();
 
-  await outerFormatButton.click();
+  await expect
+    .poll(async () => (await readPanelState("format")).panelWidth)
+    .toBeLessThanOrEqual(initialFormatState.railWidth);
+
+  await formatRailButton.click();
   await expect(formatPanelToggle).toBeVisible();
   await expect(formatRail).toHaveAttribute("data-state", "expanded");
 
-  await shapesRail.evaluate((node: HTMLElement) => node.click());
-  await expect(shapesPanelToggle).toBeHidden();
-  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+  await expect
+    .poll(async () => (await readPanelState("format")).panelWidth)
+    .toBeGreaterThan(initialFormatState.railWidth);
+  await expect
+    .poll(async () => (await readPanelState("format")).panelWidth)
+    .toBeGreaterThanOrEqual(initialFormatState.panelWidth - 1);
 
-  await shapesRail.evaluate((node: HTMLElement) => {
-    const rect = node.getBoundingClientRect();
+  const restoredFormatState = await readPanelState("format");
+  expect(restoredFormatState.panelState).toBe("expanded");
+  expect(restoredFormatState.panelWidth).toBeGreaterThan(restoredFormatState.railWidth);
+  expect(restoredFormatState.panelWidth).toBeGreaterThanOrEqual(initialFormatState.panelWidth - 1);
+  expect(restoredFormatState.buttonHidden).toBe(true);
+});
 
-    node.dispatchEvent(new MouseEvent("click", {
-      bubbles: true,
-      cancelable: true,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + Math.max(64, rect.height / 2)
-    }));
+test("treats narrow draw.io layouts as shell-ready even before docked panels are materialized", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto("/#/welcome");
+
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+
+  await page
+    .locator("[data-workspace-row='true']")
+    .filter({ hasText: "architecture.drawio" })
+    .first()
+    .click();
+
+  const drawioFrame = page.frameLocator("iframe.drawio-frame");
+  await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
+
+  const chromeState = await drawioFrame.locator("body").evaluate(() => ({
+    chromeReady: document.documentElement.getAttribute("data-mermaid-chrome-ready"),
+    chromeMode: document.documentElement.getAttribute("data-mermaid-chrome-mode"),
+    innerWidth: window.innerWidth,
+    panelCount: document.querySelectorAll('.mxWindow[data-mermaid-panel]').length,
+    hasToolbarMenu: document.querySelector('[data-mermaid-role="toolbar-menu"]') != null,
+    hasToolbarInsert: document.querySelector('[data-mermaid-role="toolbar-insert"]') != null
+  }));
+
+  await expect(page.getByRole("button", { name: "Open draw.io menu" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Insert in draw.io" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Toggle draw.io shapes panel" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Toggle draw.io format panel" })).toBeVisible();
+
+  expect(chromeState.chromeReady).toBe("true");
+  expect(chromeState.chromeMode).toBe("minimal");
+  expect(chromeState.innerWidth).toBeLessThan(900);
+  expect(chromeState.panelCount).toBe(0);
+  expect(chromeState.hasToolbarMenu).toBe(true);
+  expect(chromeState.hasToolbarInsert).toBe(true);
+});
+
+test("restores draw.io panel width from the rail button across workspace collapsed and expanded states", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("mermaid-tool.workspace-sidebar-collapsed", "true");
+
+    const api = (window as Window & {
+      __MERMAID_TOOL_DESKTOP_API__?: {
+        chooseWorkspaceDirectory?: () => Promise<unknown>;
+        openWorkspace?: (...args: unknown[]) => Promise<unknown>;
+      };
+    }).__MERMAID_TOOL_DESKTOP_API__;
+
+    if (!api?.chooseWorkspaceDirectory || !api.openWorkspace) {
+      return;
+    }
+
+    const originalChooseWorkspaceDirectory = api.chooseWorkspaceDirectory;
+    const originalOpenWorkspace = api.openWorkspace;
+
+    api.chooseWorkspaceDirectory = async () => {
+      const result = await originalChooseWorkspaceDirectory();
+      return {
+        ...result,
+        suggestedFilePath: "/workspace/architecture.drawio"
+      };
+    };
+    api.openWorkspace = async (...args: unknown[]) => {
+      const result = await originalOpenWorkspace(...args);
+      return {
+        ...result,
+        suggestedFilePath: "/workspace/architecture.drawio"
+      };
+    };
   });
-  await expect(shapesPanelToggle).toBeHidden();
+
+  await page.goto("/#/welcome");
+  await page.getByRole("button", { name: "Open Workspace" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+  await expect(page.getByTestId("workspace-shell")).toHaveAttribute("data-collapsed", "true");
+
+  const drawioFrame = page.frameLocator("iframe.drawio-frame");
+  await expect(drawioFrame.locator(".geDiagramContainer").first()).toBeVisible();
+
+  const outerShapesButton = page.getByRole("button", { name: "Toggle draw.io shapes panel" });
+  const shapesRail = drawioFrame.locator('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+  const shapesRailButton = drawioFrame.locator(
+    '[data-mermaid-role="panel-toggle-button"][data-panel-role="shapes"]'
+  );
+  const readShapesState = async () =>
+    drawioFrame.locator("body").evaluate(() => {
+      const panel = document.querySelector('.mxWindow[data-mermaid-panel="shapes"]');
+      const rail = document.querySelector('[data-mermaid-role="panel-toggle-rail"][data-role="shapes"]');
+      const button = document.querySelector('[data-mermaid-role="panel-toggle-button"][data-panel-role="shapes"]');
+      const panelRect = panel instanceof HTMLElement ? panel.getBoundingClientRect() : null;
+      const railRect = rail instanceof HTMLElement ? rail.getBoundingClientRect() : null;
+
+      return {
+        panelState: panel instanceof HTMLElement ? panel.getAttribute("data-mermaid-panel-state") : null,
+        panelWidth: panelRect?.width ?? 0,
+        railState: rail instanceof HTMLElement ? rail.getAttribute("data-state") : null,
+        railWidth: railRect?.width ?? 0,
+        buttonHidden:
+          button instanceof HTMLButtonElement
+            ? button.hidden || button.disabled || getComputedStyle(button).display === "none"
+            : true
+      };
+    });
+
+  await expect
+    .poll(async () => (await readShapesState()).panelState)
+    .toBe("expanded");
+
+  const initialCollapsedWorkspaceState = await readShapesState();
+  expect(initialCollapsedWorkspaceState.panelState).toBe("expanded");
+  expect(initialCollapsedWorkspaceState.panelWidth).toBeGreaterThan(150);
+
+  await outerShapesButton.click();
   await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+  await expect(shapesRailButton).toBeVisible();
 
-  await shapesRail.evaluate((node: HTMLElement) => {
-    const side = node.dataset.side === "right" ? "right" : "left";
-    const rect = node.getBoundingClientRect();
-    const buttonSize = 28;
-    const buttonInset = 6;
-    const buttonTop = 10;
-    const clientX = side === "right"
-      ? rect.right - buttonInset - buttonSize / 2
-      : rect.left + buttonInset + buttonSize / 2;
-    const clientY = rect.top + buttonTop + buttonSize / 2;
+  await expect
+    .poll(async () => (await readShapesState()).panelWidth)
+    .toBeLessThanOrEqual(initialCollapsedWorkspaceState.railWidth);
 
-    node.dispatchEvent(new MouseEvent("click", {
-      bubbles: true,
-      cancelable: true,
-      clientX,
-      clientY
-    }));
-  });
-  await expect(shapesPanelToggle).toBeVisible();
+  const collapsedState = await readShapesState();
+  expect(collapsedState.panelWidth).toBeLessThanOrEqual(collapsedState.railWidth);
+
+  await shapesRailButton.click();
   await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+
+  await expect
+    .poll(async () => (await readShapesState()).panelWidth)
+    .toBeGreaterThan(collapsedState.railWidth);
+
+  const restoredWhileWorkspaceCollapsedState = await readShapesState();
+  expect(restoredWhileWorkspaceCollapsedState.panelWidth).toBeGreaterThan(restoredWhileWorkspaceCollapsedState.railWidth);
+  expect(restoredWhileWorkspaceCollapsedState.panelWidth).toBeGreaterThanOrEqual(
+    initialCollapsedWorkspaceState.panelWidth - 1
+  );
+  expect(restoredWhileWorkspaceCollapsedState.buttonHidden).toBe(true);
+
+  await page.getByTestId("workspace-sidebar-handle").click();
+  await expect(page.getByTestId("workspace-shell")).toHaveAttribute("data-collapsed", "false");
+
+  await expect
+    .poll(async () => (await readShapesState()).panelState)
+    .toBe("expanded");
+
+  const initialExpandedWorkspaceState = await readShapesState();
+  expect(initialExpandedWorkspaceState.panelWidth).toBeGreaterThan(150);
+
+  await outerShapesButton.click();
+  await expect(shapesRail).toHaveAttribute("data-state", "collapsed");
+  await expect(shapesRailButton).toBeVisible();
+  await shapesRailButton.click();
+  await expect(shapesRail).toHaveAttribute("data-state", "expanded");
+
+  await expect
+    .poll(async () => (await readShapesState()).panelWidth)
+    .toBeGreaterThan(initialExpandedWorkspaceState.railWidth);
+
+  const restoredWhileWorkspaceExpandedState = await readShapesState();
+  expect(restoredWhileWorkspaceExpandedState.panelWidth).toBeGreaterThan(
+    restoredWhileWorkspaceExpandedState.railWidth
+  );
+  expect(restoredWhileWorkspaceExpandedState.panelWidth).toBeGreaterThanOrEqual(
+    initialExpandedWorkspaceState.panelWidth - 1
+  );
+  expect(restoredWhileWorkspaceExpandedState.buttonHidden).toBe(true);
 });
 
 test("keeps draw.io language aligned with the outer language while ignoring inner-only changes", async ({ page }) => {

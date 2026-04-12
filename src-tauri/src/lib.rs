@@ -140,6 +140,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(WindowRoutingState::default());
             app.manage(ai::AiInputCacheState::default());
+            app.manage(ai::AiDebugTraceState::default());
             app.manage(ai::AiExecutionPlanState::default());
             app.manage(ai::AiConversationStoreState::default());
             app.manage(ai::AiConversationRuntimeState::default());
@@ -204,6 +205,7 @@ pub fn run() {
             ai::set_ai_skill_enabled,
             ai::resolve_ai_execution_plan,
             ai::validate_ai_drawio_semantics,
+            ai::append_ai_debug_event,
             ai::generate_ai_mermaid,
             ai::generate_ai_mermaid_stream,
             ai::generate_ai_mindmap,

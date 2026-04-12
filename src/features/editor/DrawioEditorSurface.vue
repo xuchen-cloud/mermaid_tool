@@ -25,6 +25,7 @@ let lastSyncedSource = "";
 let lastOpenedPath = "";
 let pendingXmlForSave: string | null = null;
 let flushOnFocusExitPromise: Promise<void> | null = null;
+let destroyed = false;
 
 function isAiOverlayTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(
@@ -74,6 +75,33 @@ async function syncDocumentToDrawio(forceOpen = false) {
     await drawioHost.replaceXml({
       xml: source,
       title: name
+    });
+  }
+}
+
+function isExpectedDrawioLifecycleError(error: unknown) {
+  if (destroyed) {
+    return true;
+  }
+
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message === "draw.io chrome ready state was destroyed."
+    || message === "draw.io load was interrupted."
+    || message === "draw.io session was destroyed.";
+}
+
+async function syncDocumentToDrawioSafely(forceOpen = false) {
+  try {
+    await syncDocumentToDrawio(forceOpen);
+  } catch (error) {
+    if (isExpectedDrawioLifecycleError(error)) {
+      return;
+    }
+
+    appStore.setStatus({
+      tone: "error",
+      label: "draw.io Error",
+      message: error instanceof Error ? error.message : String(error)
     });
   }
 }
@@ -177,15 +205,16 @@ function mountDrawioHost() {
   syncDrawioLayoutInsets();
 }
 
-onMounted(async () => {
+onMounted(() => {
   mountDrawioHost();
   registerExternalSessionIfActive();
   window.addEventListener("resize", syncDrawioLayoutInsets);
   document.addEventListener("pointerdown", handleDocumentPointerDown, true);
-  await syncDocumentToDrawio(false);
+  void syncDocumentToDrawioSafely(false);
 });
 
 onBeforeUnmount(() => {
+  destroyed = true;
   window.removeEventListener("resize", syncDrawioLayoutInsets);
   document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
   unregisterExternalSessionIfNeeded();
@@ -214,17 +243,17 @@ watch(
 
 watch(
   () => [documentStore.snapshot.kind, documentStore.snapshot.path],
-  async ([kind]) => {
+  ([kind]) => {
     if (kind === "drawio-file") {
-      await syncDocumentToDrawio(false);
+      void syncDocumentToDrawioSafely(false);
     }
   }
 );
 
 watch(
   () => documentStore.snapshot.source,
-  async () => {
-    await syncDocumentToDrawio(false);
+  () => {
+    void syncDocumentToDrawioSafely(false);
   }
 );
 

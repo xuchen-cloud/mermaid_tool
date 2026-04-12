@@ -18,6 +18,7 @@ import {
 } from "@lucide/vue";
 
 import Button from "@/ui/components/Button.vue";
+import { useAiSessionViewModel } from "@/composables/useAiSessionViewModel";
 import { getCurrentLanguage, t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
 import { useAiComposerStore } from "@/stores/aiComposer";
@@ -27,9 +28,11 @@ import { useDocumentStore } from "@/stores/document";
 import { useUiStore } from "@/stores/ui";
 import type {
   AiArtifactVersion,
+  AiExecutionPlanSnapshot,
   AiConversationMessage,
   AiCopilotPanelView,
   AiInputSourceSummary,
+  AiRun,
   AiShellMode,
   AiToolInvocation,
   DrawioAiSession,
@@ -50,6 +53,12 @@ type SharedPanelStage =
   | "failed-nonrepairable"
   | "adjust-pending";
 type ActiveSession = MermaidInlineAiSession | DrawioAiSession | MindmapAiSession;
+type ToolInvocationDisplayItem = {
+  key: string;
+  title: string;
+  status: string;
+  detail: string;
+};
 
 const aiStore = useAiStore();
 const composerStore = useAiComposerStore();
@@ -79,6 +88,7 @@ const COLLAPSED_PREVIEW_CHARS = 820;
 const MESSAGE_GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 const shellMode = computed<AiShellMode>(() => (props.mode === "dock" ? "copilot" : "floating"));
+const { currentSession, currentSessionStage, currentTool, viewModel } = useAiSessionViewModel(shellMode.value);
 const scopeKey = computed(() =>
   conversationStore.activeScopeKey ||
   `${conversationStore.activeTool ?? "mermaid"}:${documentStore.snapshot.path || "__temporary__"}`
@@ -99,160 +109,25 @@ const panelView = computed<AiCopilotPanelView>({
 const activeConversation = computed(() => conversationStore.activeConversation);
 const activeMessages = computed(() => conversationStore.activeMessages);
 const activeVersions = computed(() => conversationStore.activeVersions);
-const currentSession = computed<ActiveSession | null>(() => aiStore.activeContextualSession as ActiveSession | null);
-const currentSessionStage = computed(() => aiStore.activeContextualSessionStage);
-const currentTool = computed(() => conversationStore.activeTool ?? aiStore.activeAiKind ?? "mermaid");
+const activeRunsById = computed<Record<string, AiRun>>(() =>
+  Object.fromEntries(
+    (conversationStore.activeRuns ?? []).map((run) => [run.id, run])
+  ) as Record<string, AiRun>
+);
 const currentSessionIsMermaid = computed(() => currentTool.value === "mermaid");
-const currentSessionCanRepair = computed(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return false;
-  }
-
-  if (currentTool.value === "mermaid") {
-    const mermaidSession = session as MermaidInlineAiSession;
-    return Boolean(
-      !mermaidSession.generating &&
-      mermaidSession.hasProposal &&
-      !mermaidSession.valid &&
-      (mermaidSession.lastValidationError || mermaidSession.error)
-    );
-  }
-
-  return Boolean(
-    !session.generating &&
-    "repairAvailable" in session &&
-    session.repairAvailable &&
-    "proposal" in session &&
-    session.proposal.trim() &&
-    session.error.trim()
-  );
-});
-const sharedPanelStage = computed<SharedPanelStage>(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return "idle";
-  }
-
-  if (session.composerMode === "adjust-pending" && currentSessionStage.value === "completed-success") {
-    return "adjust-pending";
-  }
-
-  if (currentSessionStage.value === "completed-success") {
-    return "confirm";
-  }
-
-  if (currentSessionStage.value === "completed-error") {
-    return currentSessionCanRepair.value ? "failed-repairable" : "failed-nonrepairable";
-  }
-
-  if (currentSessionStage.value === "running") {
-    return session.thinkingText.trim() && !session.hasStreamedContent ? "thinking" : "rendering";
-  }
-
-  return "idle";
-});
+const sharedPanelStage = computed<SharedPanelStage>(() => viewModel.value.panelStage);
 const sharedStateVisible = computed(() => sharedPanelStage.value !== "idle");
-const sharedCompareLabel = computed(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return "";
-  }
-
-  if (currentTool.value === "drawio") {
-    return t(
-      session.compareShowingOriginal
-        ? "drawio.ai.confirm.showingOriginal"
-        : "drawio.ai.confirm.compare"
-    );
-  }
-
-  if (currentTool.value === "mindmap") {
-    return t(
-      session.compareShowingOriginal
-        ? "mindmap.ai.confirm.showingOriginal"
-        : "mindmap.ai.confirm.compare"
-    );
-  }
-
-  return t(
-    session.compareShowingOriginal
-      ? "ai.confirm.showingOriginal"
-      : "ai.confirm.compare"
-  );
-});
-const sharedConfirmMessage = computed(() => {
-  if (currentTool.value === "drawio") {
-    return t("drawio.ai.confirm.message");
-  }
-
-  if (currentTool.value === "mindmap") {
-    return t("mindmap.ai.confirm.message");
-  }
-
-  return t("ai.confirm.message");
-});
-const sharedRepairLabel = computed(() => {
-  if (currentTool.value === "drawio") {
-    return t("drawio.ai.failed.repair");
-  }
-
-  if (currentTool.value === "mindmap") {
-    return t("mindmap.ai.failed.repair");
-  }
-
-  return t("ai.inline.repair");
-});
-const sharedStatusTitle = computed(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return "";
-  }
-
-  if (sharedPanelStage.value === "thinking") {
-    return t("ai.inline.thinking");
-  }
-
-  return t(session.statusKey);
-});
-const sharedStatusMessage = computed(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return "";
-  }
-
-  if (sharedPanelStage.value === "confirm" || sharedPanelStage.value === "adjust-pending") {
-    return sharedConfirmMessage.value;
-  }
-
-  return session.error || t(session.statusMessageKey);
-});
-const sharedThinkingText = computed(() => currentSession.value?.thinkingText.trim() ?? "");
-const sharedStateCodeText = computed(() => {
-  const session = currentSession.value;
-  if (!session) {
-    return "";
-  }
-
-  if (currentTool.value === "mermaid") {
-    const mermaidSession = session as MermaidInlineAiSession;
-    return mermaidSession.draft || "";
-  }
-
-  return "proposal" in session ? session.proposal || "" : "";
-});
-const sharedAdjustmentError = computed(() => currentSession.value?.adjustmentError ?? "");
-const composerEditable = computed(() =>
-  sharedPanelStage.value === "idle" || sharedPanelStage.value === "adjust-pending"
-);
-const promptDisabled = computed(() =>
-  Boolean(
-    !composerEditable.value ||
-    currentSession.value?.generating ||
-    composerStore.inputBusy
-  )
-);
-const canManageInputs = computed(() => Boolean(composerEditable.value && !currentSession.value?.generating));
+const sharedCompareLabel = computed(() => viewModel.value.compareLabel);
+const sharedConfirmMessage = computed(() => viewModel.value.confirmMessage);
+const sharedRepairLabel = computed(() => viewModel.value.repairLabel);
+const sharedStatusTitle = computed(() => viewModel.value.statusTitle);
+const sharedStatusMessage = computed(() => viewModel.value.statusMessage);
+const sharedThinkingText = computed(() => viewModel.value.thinkingText);
+const sharedStateCodeText = computed(() => viewModel.value.visibleCodeText);
+const sharedAdjustmentError = computed(() => viewModel.value.adjustmentError);
+const composerEditable = computed(() => viewModel.value.composerEditable);
+const promptDisabled = computed(() => Boolean(viewModel.value.promptDisabled || composerStore.inputBusy));
+const canManageInputs = computed(() => viewModel.value.canManageInputs);
 const visibleMessages = computed(() =>
   activeMessages.value.filter((message) => message.role !== "system" || message.text.trim() !== "closed_without_apply")
 );
@@ -318,6 +193,24 @@ const liveRunError = computed(() =>
   runtimeStore.activeRuntime.validationError || runtimeStore.activeRuntime.error || ""
 );
 const liveToolInvocations = computed(() => runtimeStore.activeRuntime.toolInvocations ?? []);
+const liveToolDisplayItems = computed(() => buildToolInvocationDisplayItems(liveToolInvocations.value));
+const liveExecutionPlan = computed<AiExecutionPlanSnapshot | null>(() => {
+  if (runtimeStore.activeRuntime.executionPlan) {
+    return runtimeStore.activeRuntime.executionPlan;
+  }
+
+  return normalizeExecutionPlanSnapshot(
+    activeRunsById.value[runtimeStore.activeRuntime.runId]?.executionPlanSnapshot ?? null
+  );
+});
+const liveExecutionReasons = computed(() => formatExecutionReasons(liveExecutionPlan.value));
+const liveExecutionVisible = computed(() => Boolean(liveExecutionPlan.value || liveToolInvocations.value.length));
+const liveStepsTitle = computed(() =>
+  liveExecutionPlan.value ? t("ai.copilot.plan.title") : t("ai.copilot.tools.title")
+);
+const liveExecutionReasonSummary = computed(() =>
+  truncateInlinePreview(liveExecutionReasons.value.join(" · "), 180)
+);
 const liveReasoningText = computed(() => {
   const runtimeReasoning = runtimeStore.activeRuntime.reasoning.trim();
   if (runtimeReasoning) {
@@ -347,10 +240,6 @@ const liveArtifactText = computed(() => {
   return "";
 });
 const previewNotice = computed(() => {
-  if (aiStore.activePendingArtifact?.projectedInFloating) {
-    return t("ai.copilot.notice.previewHeld");
-  }
-
   if (runtimeStore.activeRuntime.pending && aiStore.activePendingArtifact?.kind === "success") {
     return t("ai.copilot.notice.refining");
   }
@@ -541,17 +430,213 @@ function formatSystemMessage(message: AiConversationMessage) {
   return text.replaceAll("_", " ");
 }
 
+function normalizeExecutionPlanSnapshot(snapshot: Record<string, unknown> | null | undefined) {
+  if (!snapshot || typeof snapshot !== "object" || typeof snapshot.executionPlanId !== "string") {
+    return null;
+  }
+
+  return snapshot as unknown as AiExecutionPlanSnapshot;
+}
+
+function getRunRecord(runId?: string | null) {
+  if (!runId) {
+    return null;
+  }
+
+  return activeRunsById.value[runId] ?? null;
+}
+
+function getMessageExecutionPlan(message: AiConversationMessage) {
+  return normalizeExecutionPlanSnapshot(getRunRecord(message.runId)?.executionPlanSnapshot ?? null);
+}
+
+function normalizeToolInvocations(value: unknown) {
+  if (!Array.isArray(value)) {
+    return [] as AiToolInvocation[];
+  }
+
+  return value.filter((entry) => {
+    return entry && typeof entry === "object" && typeof (entry as AiToolInvocation).tool === "string";
+  }) as AiToolInvocation[];
+}
+
+function getMessageToolInvocations(message: AiConversationMessage) {
+  const requestMeta = getRunRecord(message.runId)?.requestMeta;
+  if (!requestMeta || typeof requestMeta !== "object") {
+    return [] as AiToolInvocation[];
+  }
+
+  return normalizeToolInvocations((requestMeta as Record<string, unknown>).toolInvocations);
+}
+
+function getMessageToolDisplayItems(message: AiConversationMessage) {
+  return buildToolInvocationDisplayItems(getMessageToolInvocations(message));
+}
+
+function formatExecutionSelectionMode(plan: AiExecutionPlanSnapshot | null) {
+  if (!plan) {
+    return "";
+  }
+
+  return t(`drawio.ai.plan.selectionMode.${plan.selectionMode ?? "none"}`);
+}
+
+function resolveSkillTitles(skillIds: string[]) {
+  const byId = new Map(aiStore.aiSkills.map((skill) => [skill.id, skill.title]));
+  return skillIds.map((skillId) => byId.get(skillId) || `/${skillId}`);
+}
+
+function resolveLibraryTitles(libraryIds: string[]) {
+  const byId = new Map(
+    aiStore.shapeLibraryPacks.map((pack) => [pack.id, pack.aliases[0] || pack.id])
+  );
+  return libraryIds.map((libraryId) => byId.get(libraryId) || libraryId);
+}
+
+function formatExecutionReasons(plan: AiExecutionPlanSnapshot | null) {
+  return (plan?.reason ?? [])
+    .map((entry) => String(entry?.value ?? "").trim())
+    .filter(Boolean);
+}
+
+function truncateInlinePreview(text: string, maxLength = 140) {
+  const normalized = String(text ?? "").trim();
+  if (!normalized || normalized.length <= maxLength) {
+    return normalized;
+  }
+
+  return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
+function summarizeObjectEntries(value: Record<string, unknown> | null | undefined, label: string) {
+  if (!value || !Object.keys(value).length) {
+    return "";
+  }
+
+  const preview = Object.entries(value)
+    .slice(0, 3)
+    .map(([key, entry]) => `${key}: ${formatToolValue(entry)}`)
+    .join(" · ");
+  const suffix = Object.keys(value).length > 3 ? " …" : "";
+  return `${label}: ${preview}${suffix}`;
+}
+
+function formatToolValue(value: unknown) {
+  if (Array.isArray(value)) {
+    return value.length
+      ? t("ai.copilot.tools.items", { count: value.length })
+      : t("ai.copilot.tools.empty");
+  }
+
+  if (value && typeof value === "object") {
+    return t("ai.copilot.tools.fields", {
+      count: Object.keys(value as Record<string, unknown>).length
+    });
+  }
+
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 80 ? `${trimmed.slice(0, 77)}…` : trimmed;
+  }
+
+  if (value == null) {
+    return t("ai.copilot.tools.empty");
+  }
+
+  return String(value);
+}
+
+function formatToolInvocationName(tool: string) {
+  return String(tool ?? "")
+    .trim()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+function normalizeToolInvocationName(tool: string) {
+  return formatToolInvocationName(tool).toLowerCase();
+}
+
+function formatToolInvocationStatus(status: string) {
+  const normalizedStatus = String(status ?? "").trim().toLowerCase();
+  if (normalizedStatus.includes("fail")) {
+    return t("ai.copilot.tools.status.failed");
+  }
+  if (normalizedStatus.includes("complete")) {
+    return t("ai.copilot.tools.status.completed");
+  }
+  return t("ai.copilot.tools.status.started");
+}
+
+function isLookupShapeLibraryInvocation(invocation: AiToolInvocation) {
+  return normalizeToolInvocationName(invocation.tool) === "lookup shape library";
+}
+
+function resolveCombinedToolInvocationStatus(invocations: AiToolInvocation[]) {
+  const statuses = invocations.map((invocation) => String(invocation.status ?? "").trim().toLowerCase());
+  if (statuses.some((status) => status.includes("fail"))) {
+    return "failed";
+  }
+
+  if (statuses.some((status) => !status.includes("complete"))) {
+    return "started";
+  }
+
+  return "completed";
+}
+
 function formatToolInvocationSummary(invocation: AiToolInvocation) {
-  const details = [
+  return [
     invocation.reason,
-    invocation.error,
-    invocation.result && Object.keys(invocation.result).length
-      ? JSON.stringify(invocation.result)
-      : ""
+    summarizeObjectEntries(invocation.arguments ?? null, t("ai.copilot.tools.args")),
+    summarizeObjectEntries(invocation.result ?? null, t("ai.copilot.tools.result")),
+    invocation.error ? `${t("ai.copilot.tools.error")}: ${invocation.error}` : ""
   ]
     .filter(Boolean)
     .join(" · ");
-  return details;
+}
+
+function resolveToolInvocationTone(status: string) {
+  const normalizedStatus = String(status ?? "").trim().toLowerCase();
+  if (normalizedStatus.includes("fail")) {
+    return "text-danger border-[color:color-mix(in_srgb,var(--color-danger)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-danger)_8%,var(--color-bg))]";
+  }
+  if (normalizedStatus.includes("completed")) {
+    return "text-success border-[color:color-mix(in_srgb,var(--color-success)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-success)_8%,var(--color-bg))]";
+  }
+  return "text-accent border-[color:color-mix(in_srgb,var(--color-accent)_18%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_8%,var(--color-bg))]";
+}
+
+function buildToolInvocationDisplayItems(invocations: AiToolInvocation[]) {
+  const items: ToolInvocationDisplayItem[] = [];
+  let mergedLookupRendered = false;
+
+  invocations.forEach((invocation, index) => {
+    if (isLookupShapeLibraryInvocation(invocation)) {
+      if (mergedLookupRendered) {
+        return;
+      }
+
+      const groupedInvocations = invocations.filter(isLookupShapeLibraryInvocation);
+      items.push({
+        key: `lookup-shape-library:${groupedInvocations.length}:${index}`,
+        title: formatToolInvocationName(invocation.tool),
+        status: resolveCombinedToolInvocationStatus(groupedInvocations),
+        detail: ""
+      });
+      mergedLookupRendered = true;
+      return;
+    }
+
+    items.push({
+      key: `tool:${invocation.tool}:${invocation.status}:${index}`,
+      title: formatToolInvocationName(invocation.tool),
+      status: invocation.status,
+      detail: formatToolInvocationSummary(invocation)
+    });
+  });
+
+  return items;
 }
 
 function isSystemMessage(message: AiConversationMessage) {
@@ -1081,6 +1166,87 @@ watch(
                       class="space-y-2"
                     >
                       <div
+                        v-if="getMessageExecutionPlan(message)"
+                        class="rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-accent)_14%,var(--color-border))] bg-[color:color-mix(in_srgb,var(--color-accent)_4%,var(--color-bg))] px-3 py-2"
+                      >
+                        <div class="flex flex-wrap items-center gap-2">
+                          <p class="text-[10px] font-medium uppercase tracking-[0.1em] text-text-soft">{{ t("ai.copilot.plan.title") }}</p>
+                          <span class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft">
+                            {{ formatExecutionSelectionMode(getMessageExecutionPlan(message)) }}
+                          </span>
+                          <span
+                            v-if="getMessageExecutionPlan(message)?.stage"
+                            class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                          >
+                            {{ getMessageExecutionPlan(message)?.stage === "repair" ? t("ai.copilot.plan.stageRepair") : t("ai.copilot.plan.stageGenerate") }}
+                          </span>
+                        </div>
+                        <div class="mt-2 flex flex-wrap gap-1.5">
+                          <span
+                            v-for="skill in resolveSkillTitles(getMessageExecutionPlan(message)?.selectedPrimarySkillIds ?? [])"
+                            :key="`message:${message.id}:primary:${skill}`"
+                            class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text"
+                          >
+                            {{ t("ai.copilot.plan.primaryLabel") }} {{ skill }}
+                          </span>
+                          <span
+                            v-for="skill in resolveSkillTitles(getMessageExecutionPlan(message)?.selectedAuxiliarySkillIds ?? [])"
+                            :key="`message:${message.id}:aux:${skill}`"
+                            class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                          >
+                            {{ t("ai.copilot.plan.auxLabel") }} {{ skill }}
+                          </span>
+                          <span
+                            v-for="library in resolveLibraryTitles(getMessageExecutionPlan(message)?.selectedLibraryIds ?? [])"
+                            :key="`message:${message.id}:library:${library}`"
+                            class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                          >
+                            {{ t("ai.copilot.plan.libraryLabel") }} {{ library }}
+                          </span>
+                        </div>
+                        <p
+                          v-if="formatExecutionReasons(getMessageExecutionPlan(message)).length"
+                          class="mt-2 whitespace-pre-wrap break-words text-[10px] leading-[1.5] text-text-soft"
+                        >
+                          {{ formatExecutionReasons(getMessageExecutionPlan(message)).join(" · ") }}
+                        </p>
+                      </div>
+                      <div
+                        v-if="getMessageToolDisplayItems(message).length"
+                        class="space-y-1.5 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <p class="text-[10px] font-medium uppercase tracking-[0.12em] text-text-soft">{{ t("ai.copilot.tools.title") }}</p>
+                          <p class="text-[10px] text-text-soft">{{ getMessageToolInvocations(message).length }} {{ t("ai.copilot.tools.stepLabel") }}</p>
+                        </div>
+                        <div
+                          v-for="item in getMessageToolDisplayItems(message)"
+                          :key="`message:${message.id}:${item.key}`"
+                          data-testid="ai-message-tool-card"
+                          class="rounded-[10px] border border-[color:color-mix(in_srgb,var(--color-border)_72%,transparent)] bg-bg px-2 py-1.5"
+                        >
+                          <div class="flex flex-wrap items-center gap-2">
+                            <p class="text-[10px] font-medium text-text">
+                              {{ item.title }}
+                            </p>
+                            <span
+                              :class="[
+                                'rounded-full border px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.08em]',
+                                resolveToolInvocationTone(item.status)
+                              ]"
+                            >
+                              {{ formatToolInvocationStatus(item.status) }}
+                            </span>
+                          </div>
+                          <p
+                            v-if="item.detail"
+                            class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-[1.5] text-text-soft"
+                          >
+                            {{ item.detail }}
+                          </p>
+                        </div>
+                      </div>
+                      <div
                         v-if="getMessagePreviewAttachment(message)?.previewDataUrl"
                         class="overflow-hidden rounded-[var(--radius-8)] border border-border bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_82%,var(--color-bg))]"
                       >
@@ -1181,6 +1347,68 @@ watch(
                     @scroll="handleLiveBubbleScroll"
                   >
                     <div
+                      v-if="liveExecutionVisible"
+                      data-testid="ai-live-steps"
+                      class="rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
+                    >
+                      <div class="flex flex-wrap items-center gap-2">
+                        <p class="text-[10px] font-medium uppercase tracking-[0.1em] text-text-soft">{{ liveStepsTitle }}</p>
+                        <span
+                          v-if="liveExecutionPlan"
+                          class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                        >
+                          {{ formatExecutionSelectionMode(liveExecutionPlan) }}
+                        </span>
+                        <span
+                          v-if="liveExecutionPlan"
+                          class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                        >
+                          {{ liveExecutionPlan?.stage === "repair" ? t("ai.copilot.plan.stageRepair") : t("ai.copilot.plan.stageGenerate") }}
+                        </span>
+                        <span
+                          v-if="liveToolInvocations.length"
+                          class="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-text-soft"
+                        >
+                          {{ liveToolInvocations.length }} {{ t("ai.copilot.tools.stepLabel") }}
+                        </span>
+                      </div>
+                      <div class="mt-2 flex flex-wrap gap-1.5">
+                        <span
+                          v-for="item in liveToolDisplayItems"
+                          :key="item.key"
+                          data-testid="ai-live-tool-chip"
+                          class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-bg px-2 py-0.5 text-[10px]"
+                        >
+                          <span class="truncate text-text">{{ item.title }}</span>
+                          <span
+                            :class="[
+                              'rounded-full border px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.08em]',
+                              resolveToolInvocationTone(item.status)
+                            ]"
+                          >
+                            {{ formatToolInvocationStatus(item.status) }}
+                          </span>
+                        </span>
+                      </div>
+                      <p
+                        v-if="liveExecutionReasonSummary"
+                        class="mt-2 whitespace-pre-wrap break-words text-[10px] leading-[1.5] text-text-soft"
+                      >
+                        {{ liveExecutionReasonSummary }}
+                      </p>
+                    </div>
+                    <div
+                      v-if="liveArtifactText"
+                      class="max-w-full rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
+                    >
+                      <pre
+                        ref="liveArtifactPreRef"
+                        data-testid="ai-live-artifact"
+                        @scroll="handleLivePreScroll('artifact')"
+                        class="scrollbar-subtle max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-[1.55] text-text"
+                      >{{ liveArtifactText }}</pre>
+                    </div>
+                    <div
                       v-if="liveReasoningText"
                       class="max-w-[88%] rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
                     >
@@ -1188,40 +1416,8 @@ watch(
                         ref="liveReasoningPreRef"
                         data-testid="ai-live-reasoning"
                         @scroll="handleLivePreScroll('reasoning')"
-                        class="scrollbar-subtle max-h-24 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-[1.55] text-text-soft"
+                        class="scrollbar-subtle max-h-20 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-[1.55] text-text-soft"
                       >{{ liveReasoningText }}</pre>
-                    </div>
-                    <div
-                      v-if="liveArtifactText"
-                      class="max-w-[88%] rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
-                    >
-                      <pre
-                        ref="liveArtifactPreRef"
-                        data-testid="ai-live-artifact"
-                        @scroll="handleLivePreScroll('artifact')"
-                        class="scrollbar-subtle max-h-24 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-[1.55] text-text"
-                      >{{ liveArtifactText }}</pre>
-                    </div>
-                    <div
-                      v-if="liveToolInvocations.length"
-                      class="space-y-1 rounded-[var(--radius-8)] border border-[color:color-mix(in_srgb,var(--color-border)_78%,transparent)] bg-[color:color-mix(in_srgb,var(--color-bg-subtle)_74%,var(--color-bg))] px-2.5 py-2"
-                    >
-                      <p class="text-[10px] uppercase tracking-[0.12em] text-text-soft">Tool calls</p>
-                      <div
-                        v-for="(invocation, index) in liveToolInvocations"
-                        :key="`${invocation.tool}-${invocation.status}-${index}`"
-                        class="rounded-[10px] border border-[color:color-mix(in_srgb,var(--color-border)_72%,transparent)] bg-bg px-2 py-1.5"
-                      >
-                        <p class="text-[10px] font-medium text-text">
-                          {{ invocation.tool }} · {{ invocation.status }}
-                        </p>
-                        <p
-                          v-if="formatToolInvocationSummary(invocation)"
-                          class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-[1.45] text-text-soft"
-                        >
-                          {{ formatToolInvocationSummary(invocation) }}
-                        </p>
-                      </div>
                     </div>
                     <pre
                       v-if="liveRunError"

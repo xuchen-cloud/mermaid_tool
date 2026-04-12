@@ -16,6 +16,7 @@ import {
 
 import Button from "@/ui/components/Button.vue";
 import TextAreaField from "@/ui/components/TextAreaField.vue";
+import { useAiSessionViewModel } from "@/composables/useAiSessionViewModel";
 import { applySlashSkillSelection as applySlashSkillSelectionToPrompt } from "@/services/aiCapabilityService";
 import { t } from "@/services/i18n";
 import { useAiStore } from "@/stores/ai";
@@ -23,9 +24,7 @@ import { useDocumentStore } from "@/stores/document";
 import type {
   AiSkillDescriptor,
   AiInputSourceSummary,
-  DrawioAiSession,
-  MermaidInlineAiSession,
-  MindmapAiSession
+  MermaidInlineAiSession
 } from "@/types/workbench";
 
 const aiStore = useAiStore();
@@ -44,8 +43,7 @@ type PanelStage =
   | "confirm"
   | "failed-repairable"
   | "failed-nonrepairable";
-
-type ActiveSession = MermaidInlineAiSession | DrawioAiSession | MindmapAiSession;
+const { currentSession, viewModel } = useAiSessionViewModel("floating");
 
 const activeKind = computed(() =>
   documentStore.snapshot.kind === "empty" ||
@@ -56,21 +54,6 @@ const activeKind = computed(() =>
     : null
 );
 
-const currentSession = computed<ActiveSession | null>(() => {
-  if (activeKind.value === "mermaid-file") {
-    return aiStore.mermaidSession;
-  }
-
-  if (activeKind.value === "drawio-file") {
-    return aiStore.drawioSession;
-  }
-
-  if (activeKind.value === "mindmap-file") {
-    return aiStore.mindmapSession;
-  }
-
-  return null;
-});
 const panelExpanded = computed(() => Boolean(currentSession.value?.open && !currentSession.value.panelCollapsed));
 const blurCollapseDisabled = computed(() =>
   viewStage.value === "confirm" ||
@@ -127,47 +110,15 @@ const promptPlaceholder = computed(() => {
     : t("mindmap.ai.prompt.placeholder");
 });
 
-const canGenerate = computed(() =>
-  Boolean(
-    currentSession.value &&
-      (
-        currentSession.value.prompt.trim() ||
-        currentSession.value.inputSources.length
-      ) &&
-      !currentSession.value.generating &&
-      !currentSession.value.inputBusy
-  )
-);
+const canGenerate = computed(() => viewModel.value.canGenerate);
 
 const adjustingPending = computed(() =>
   Boolean(currentSession.value && currentSession.value.composerMode === "adjust-pending")
 );
 
-const promptDisabled = computed(() =>
-  Boolean(
-    currentSession.value &&
-      (
-        currentSession.value.generating ||
-        (!isMermaidSession.value &&
-          "previewApplied" in currentSession.value &&
-          currentSession.value.previewApplied &&
-          !adjustingPending.value)
-      )
-  )
-);
+const promptDisabled = computed(() => viewModel.value.promptDisabled);
 
-const canManageInputs = computed(() =>
-  Boolean(
-    currentSession.value &&
-      !currentSession.value.generating &&
-      !(
-        !isMermaidSession.value &&
-        "previewApplied" in currentSession.value &&
-        currentSession.value.previewApplied &&
-        !adjustingPending.value
-      )
-  )
-);
+const canManageInputs = computed(() => viewModel.value.canManageInputs);
 
 const dragOverlayVisible = computed(() =>
   Boolean(currentSession.value?.inputDragActive && canManageInputs.value)
@@ -204,65 +155,7 @@ const showAdjustComposer = computed(() =>
   Boolean(viewStage.value === "confirm" && currentSession.value?.composerMode === "adjust-pending")
 );
 
-const viewStage = computed<PanelStage>(() => {
-  if (!currentSession.value) {
-    return "idle";
-  }
-
-  if (activeKind.value === "mermaid-file") {
-    if (
-      mermaidSession.value &&
-      !mermaidSession.value.generating &&
-      mermaidSession.value.valid &&
-      mermaidSession.value.hasProposal
-    ) {
-      return "confirm";
-    }
-
-    if (showThinking.value) {
-      return "thinking";
-    }
-
-    if (currentSession.value.generating) {
-      return "rendering";
-    }
-
-    if (canMermaidRepair.value) {
-      return "failed-repairable";
-    }
-
-    if (currentSession.value.error) {
-      return "failed-nonrepairable";
-    }
-
-    return "idle";
-  }
-
-  if (
-    !currentSession.value.generating &&
-    "previewApplied" in currentSession.value &&
-    currentSession.value.previewApplied &&
-    currentSession.value.valid
-  ) {
-    return "confirm";
-  }
-
-  if (showThinking.value) {
-    return "thinking";
-  }
-
-  if (currentSession.value.generating) {
-    return "rendering";
-  }
-
-  if (currentSession.value.error) {
-    return ("repairAvailable" in currentSession.value && currentSession.value.repairAvailable)
-      ? "failed-repairable"
-      : "failed-nonrepairable";
-  }
-
-  return "idle";
-});
+const viewStage = computed<PanelStage>(() => viewModel.value.panelStage === "adjust-pending" ? "confirm" : viewModel.value.panelStage);
 
 const showRawResult = computed(() =>
   Boolean(

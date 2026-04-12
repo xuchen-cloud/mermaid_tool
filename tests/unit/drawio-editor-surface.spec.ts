@@ -29,6 +29,7 @@ vi.mock("@/drawio/drawio-host.js", () => ({
 }));
 
 import DrawioEditorSurface from "@/features/editor/DrawioEditorSurface.vue";
+import { useAppStore } from "@/stores/app";
 import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 
@@ -116,5 +117,64 @@ describe("DrawioEditorSurface", () => {
 
     wrapper.unmount();
     expect(drawioHostMock.host.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles draw.io mount-time initialization failures without throwing through the mounted hook", async () => {
+    const documentStore = useDocumentStore();
+    const appStore = useAppStore();
+    drawioHostMock.host.openDocument.mockRejectedValueOnce(
+      new Error("Timed out while waiting for draw.io chrome to stabilize.")
+    );
+
+    Object.assign(documentStore.snapshot, {
+      name: "board.drawio",
+      path: "/ws/board.drawio",
+      kind: "drawio-file",
+      source: "<mxfile><diagram id=\"1\"/></mxfile>",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mount(DrawioEditorSurface, {
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    expect(appStore.status.tone).toBe("error");
+    expect(appStore.status.label).toBe("draw.io Error");
+    expect(appStore.status.message).toContain("Timed out while waiting for draw.io chrome to stabilize.");
+
+    wrapper.unmount();
+  });
+
+  it("ignores expected draw.io lifecycle cancellation errors during mount-time sync", async () => {
+    const documentStore = useDocumentStore();
+    const appStore = useAppStore();
+    drawioHostMock.host.openDocument.mockRejectedValueOnce(
+      new Error("draw.io chrome ready state was destroyed.")
+    );
+
+    Object.assign(documentStore.snapshot, {
+      name: "board.drawio",
+      path: "/ws/board.drawio",
+      kind: "drawio-file",
+      source: "<mxfile><diagram id=\"1\"/></mxfile>",
+      dirty: false,
+      lastSavedAt: Date.now()
+    });
+
+    const wrapper = mount(DrawioEditorSurface, {
+      global: {
+        plugins: [pinia]
+      }
+    });
+
+    await flushPromises();
+
+    expect(appStore.status.tone).not.toBe("error");
+    wrapper.unmount();
   });
 });

@@ -1,10 +1,7 @@
-import { computed, ref, watch } from "vue";
-import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { defineStore, storeToRefs } from "pinia";
 
 import {
-  buildAiDrawioRequestPayload,
-  buildAiMindmapRequestPayload,
-  buildAiRequestPayload,
   buildUnifiedDiffModel,
   findMermaidSourceStartIndex,
   normalizeAiDrawioXmlProposal,
@@ -14,35 +11,19 @@ import {
   sanitizeAiMindmapMarkdown
 } from "@/ai-utils.js";
 import {
-  deleteLocalAiSkill,
   filterSlashSkills,
-  importLocalAiSkill,
-  loadAiShapeLibraryPacks,
-  loadAiSkills,
   resolveCapabilityExecutionPlan,
-  updateAiSkillEnabled,
   validateDrawioSemantics
 } from "@/services/aiCapabilityService";
+import { aiConversationEventName } from "@/shared/constants.js";
 import {
-  aiConversationEventName,
-  defaultAiDrawioSystemPromptTemplate,
-  defaultAiDrawioUserPromptTemplate,
-  defaultAiMindmapSystemPromptTemplate,
-  defaultAiMindmapUserPromptTemplate,
-  defaultAiSystemPromptTemplate,
-  defaultAiUserPromptTemplate
-} from "@/shared/constants.js";
-import {
-  cloneAiSettings,
+  appendAiDebugEvent,
   generateAiDrawioStream,
   generateAiMermaidStream,
   generateAiMindmapStream,
   prepareAiBinarySources,
   prepareAiUrlSource,
-  releaseAiInputSources,
-  loadAiSettings,
-  saveAiSettings,
-  testAiConnection
+  releaseAiInputSources
 } from "@/services/aiService";
 import {
   appendAiMessage,
@@ -59,14 +40,31 @@ import { useDocumentStore } from "@/stores/document";
 import { useEditorStore } from "@/stores/editor";
 import { usePreviewStore } from "@/stores/preview";
 import { useUiStore } from "@/stores/ui";
+import { useAiRuntimeStore } from "@/stores/aiRuntime";
+import { createDrawioDriver, createMermaidDriver, createMindmapDriver } from "@/ai-drivers";
+import { useAiConfigStore } from "@/stores/aiConfig";
+import {
+  type ActiveInputSession,
+  type AiSessionKind,
+  type ConversationTarget,
+  type ConversationTargetStage,
+  type InputTarget,
+  buildAiSessionKey as buildSessionKey,
+  buildAiShellScopeKey as buildSessionShellScopeKey,
+  useAiSessionStore
+} from "@/stores/aiSession";
+import {
+  createDefaultDrawioSession,
+  createDefaultMindmapSession,
+  createDefaultMermaidSession,
+  TEMP_MERMAID_SESSION_KEY
+} from "@/stores/aiShared";
 import type {
-  AiComposerMode,
   AiConversationEvent,
   AiPendingArtifactBaseSource,
   AiPendingArtifactKind,
   AiPendingArtifactState,
   AiExecutionPlanSnapshot,
-  AiSettingsSnapshot,
   AiSkillDescriptor,
   AiMode,
   AiBinarySourceUploadItem,
@@ -76,161 +74,10 @@ import type {
   AiTriggerState,
   AiPromptFamily,
   AiPromptMode,
-  DocumentKind,
   DrawioAiSession,
   MermaidInlineAiSession,
-  MindmapAiSession,
-  SaveAiSettingsPayload,
-  ShapeLibraryPack
+  MindmapAiSession
 } from "@/types/workbench";
-
-type AiSessionKind = "mermaid" | "drawio" | "mindmap";
-type ActiveInputSession = MermaidInlineAiSession | DrawioAiSession | MindmapAiSession;
-type InputTarget = {
-  kind: AiSessionKind;
-  key: string;
-};
-type ConversationTargetStage = "generate" | "repair";
-type ConversationTarget = {
-  kind: AiSessionKind;
-  key: string;
-  stage: ConversationTargetStage;
-};
-type AiDraftSettings = AiSettingsSnapshot & {
-  token: string;
-  clearToken: boolean;
-};
-
-const TEMP_MERMAID_SESSION_KEY = "mermaid-file::__temporary__";
-const TEMP_DRAWIO_SESSION_KEY = "drawio-file::__temporary__";
-const TEMP_MINDMAP_SESSION_KEY = "mindmap-file::__temporary__";
-
-function createDefaultMermaidSession(): MermaidInlineAiSession {
-  return {
-    inputSources: [],
-    inputBusy: false,
-    inputDragActive: false,
-    inputError: "",
-    manualSkillIds: [],
-    executionPlan: null,
-    open: false,
-    mode: "modify",
-    conversationId: "",
-    runId: "",
-    userMessageId: "",
-    documentPath: null,
-    documentName: "",
-    draft: "",
-    prompt: "",
-    hasProposal: false,
-    hasUnacceptedChanges: false,
-    panelCollapsed: false,
-    generating: false,
-    valid: false,
-    repaired: false,
-    composerMode: "default",
-    adjustmentError: "",
-    sourceCode: "",
-    compareShowingOriginal: false,
-    streamBuffer: "",
-    thinkingText: "",
-    hasStreamedContent: false,
-    error: "",
-    statusKey: "ai.status.idle",
-    statusMessageKey: "ai.status.idleMessage",
-    requiresResolution: false,
-    lastValidationError: "",
-    lastGeneratedDraft: "",
-    model: "",
-    requestToken: 0
-  };
-}
-
-function createDefaultDrawioSession(): DrawioAiSession {
-  return {
-    inputSources: [],
-    inputBusy: false,
-    inputDragActive: false,
-    inputError: "",
-    manualSkillIds: [],
-    executionPlan: null,
-    open: false,
-    mode: "modify",
-    conversationId: "",
-    runId: "",
-    userMessageId: "",
-    prompt: "",
-    panelCollapsed: false,
-    generating: false,
-    valid: false,
-    repaired: false,
-    composerMode: "default",
-    adjustmentError: "",
-    proposal: "",
-    originalXml: "",
-    previewApplied: false,
-    previewShowingProposal: false,
-    compareShowingOriginal: false,
-    repairAvailable: false,
-    thinkingText: "",
-    hasStreamedContent: false,
-    error: "",
-    statusKey: "drawio.ai.status.idle",
-    statusMessageKey: "drawio.ai.status.idleMessage",
-    requiresResolution: false,
-    model: "",
-    requestToken: 0
-  };
-}
-
-function createDefaultMindmapSession(): MindmapAiSession {
-  return {
-    inputSources: [],
-    inputBusy: false,
-    inputDragActive: false,
-    inputError: "",
-    manualSkillIds: [],
-    executionPlan: null,
-    open: false,
-    mode: "modify",
-    conversationId: "",
-    runId: "",
-    userMessageId: "",
-    prompt: "",
-    panelCollapsed: false,
-    generating: false,
-    valid: false,
-    repaired: false,
-    composerMode: "default",
-    adjustmentError: "",
-    proposal: "",
-    originalMarkdown: "",
-    originalSource: "",
-    previewApplied: false,
-    previewShowingProposal: false,
-    compareShowingOriginal: false,
-    repairAvailable: false,
-    thinkingText: "",
-    hasStreamedContent: false,
-    error: "",
-    statusKey: "mindmap.ai.status.idle",
-    statusMessageKey: "mindmap.ai.status.idleMessage",
-    requiresResolution: false,
-    model: "",
-    requestToken: 0
-  };
-}
-
-function resolvePromptMode(
-  systemPrompt: string,
-  userPrompt: string,
-  defaultSystemPrompt: string,
-  defaultUserPrompt: string
-): AiPromptMode {
-  return systemPrompt === defaultSystemPrompt && userPrompt === defaultUserPrompt
-    ? "default"
-    : "custom";
-}
 
 function cloneMindmapDocument<T>(document: T): T {
   return JSON.parse(JSON.stringify(document));
@@ -347,30 +194,6 @@ function isRepairableProposalFailure(proposal: string, error: string) {
   return Boolean(String(proposal ?? "").trim() && String(error ?? "").trim());
 }
 
-function buildAiSessionKey(kind: DocumentKind, path: string | null) {
-  if (kind === "mermaid-file" || kind === "empty") {
-    return path ? `mermaid-file:${path}` : TEMP_MERMAID_SESSION_KEY;
-  }
-
-  if (kind === "drawio-file" && path) {
-    return `drawio-file:${path}`;
-  }
-
-  if (kind === "drawio-file") {
-    return TEMP_DRAWIO_SESSION_KEY;
-  }
-
-  if (kind === "mindmap-file" && path) {
-    return `mindmap-file:${path}`;
-  }
-
-  if (kind === "mindmap-file") {
-    return TEMP_MINDMAP_SESSION_KEY;
-  }
-
-  return null;
-}
-
 function resolveAiToolFromSessionKind(kind: AiSessionKind): AiTool {
   if (kind === "drawio") {
     return "drawio";
@@ -381,11 +204,6 @@ function resolveAiToolFromSessionKind(kind: AiSessionKind): AiTool {
   }
 
   return "mermaid";
-}
-
-function buildAiShellScopeKey(kind: DocumentKind, path: string | null) {
-  const sessionKey = buildAiSessionKey(kind, path);
-  return sessionKey ?? `${kind}:${path || "__temporary__"}`;
 }
 
 function createPendingArtifactState(
@@ -574,88 +392,256 @@ export const useAiStore = defineStore("ai", () => {
   const previewStore = usePreviewStore();
   const uiStore = useUiStore();
   const conversationStore = useAiConversationStore();
-  const settings = ref<AiSettingsSnapshot>({
-    enabled: false,
-    baseUrl: "",
-    model: "",
-    runtimeProfile: "auto",
-    systemPromptTemplate: defaultAiSystemPromptTemplate,
-    userPromptTemplate: defaultAiUserPromptTemplate,
-    drawioSystemPromptTemplate: defaultAiDrawioSystemPromptTemplate,
-    drawioUserPromptTemplate: defaultAiDrawioUserPromptTemplate,
-    mindmapSystemPromptTemplate: defaultAiMindmapSystemPromptTemplate,
-    mindmapUserPromptTemplate: defaultAiMindmapUserPromptTemplate,
-    tokenConfigured: false,
-    runtimeSupported: false
-  });
-  const draftSettings = ref<AiDraftSettings>({
-    ...settings.value,
-    token: "",
-    clearToken: false
-  });
-  const promptFamily = ref<AiPromptFamily>("mermaid");
-  const loadPending = ref(false);
-  const savePending = ref(false);
-  const testPending = ref(false);
-  const testMessage = ref("");
-  const settingsError = ref("");
-  const requestSequence = ref(0);
-  const mermaidSession = ref<MermaidInlineAiSession>(createDefaultMermaidSession());
-  const drawioSession = ref<DrawioAiSession>(createDefaultDrawioSession());
-  const mindmapSession = ref<MindmapAiSession>(createDefaultMindmapSession());
-  const shapeLibraryPacks = ref<ShapeLibraryPack[]>([]);
-  const aiSkills = ref<AiSkillDescriptor[]>([]);
-  const capabilitiesPending = ref(false);
-  const capabilitiesError = ref("");
-  const mermaidSessionCache = ref<Record<string, MermaidInlineAiSession>>({});
-  const drawioSessionCache = ref<Record<string, DrawioAiSession>>({});
-  const mindmapSessionCache = ref<Record<string, MindmapAiSession>>({});
-  const pendingArtifactByScope = ref<Record<string, AiPendingArtifactState>>({});
-  const requestTargets = ref<Record<number, { kind: AiSessionKind; key: string }>>({});
-  const conversationTargets = ref<Record<string, ConversationTarget>>({});
-  const mermaidBoundKey = ref<string | null>(TEMP_MERMAID_SESSION_KEY);
-  const drawioBoundKey = ref<string | null>(null);
-  const mindmapBoundKey = ref<string | null>(null);
+  const configStore = useAiConfigStore();
+  const sessionStore = useAiSessionStore();
+  const {
+    settings,
+    draftSettings,
+    promptFamily,
+    loadPending,
+    savePending,
+    testPending,
+    testMessage,
+    settingsError,
+    shapeLibraryPacks,
+    aiSkills,
+    capabilitiesPending,
+    capabilitiesError,
+    isConfigured,
+    mermaidPromptMode,
+    drawioPromptMode,
+    mindmapPromptMode,
+    hasSavedTokenMask
+  } = storeToRefs(configStore);
+  const {
+    requestSequence,
+    mermaidSession,
+    drawioSession,
+    mindmapSession,
+    requestTargets,
+    conversationTargets,
+    mermaidBoundKey,
+    drawioBoundKey,
+    mindmapBoundKey
+  } = storeToRefs(sessionStore);
   const streamListenerReady = ref(false);
   let mermaidValidationHandle: number | null = null;
   let mermaidPreviewHandle: number | null = null;
-
-  const isConfigured = computed(() => {
-    return settings.value.enabled && Boolean(settings.value.baseUrl && settings.value.model);
+  const mermaidDriver = createMermaidDriver({
+    captureCurrent: () => mermaidSession.value.sourceCode,
+    validateProposal: async (content) => {
+      const validation = await runMermaidProposalValidation(content);
+      return {
+        valid: validation.valid,
+        message: validation.message,
+        canonicalContent: content
+      };
+    },
+    projectPreview: async (content) => {
+      await renderMermaidPreviewSurface(content);
+    },
+    applyProposal: (content) => {
+      documentStore.applyProposal(content);
+    },
+    restoreOriginalIfNeeded: async (content) => {
+      previewStore.clearCompare();
+      await renderMermaidPreviewSurface(content || documentStore.snapshot.source);
+    }
   });
-  const mermaidPromptMode = computed<AiPromptMode>(() =>
-    resolvePromptMode(
-      draftSettings.value.systemPromptTemplate,
-      draftSettings.value.userPromptTemplate,
-      defaultAiSystemPromptTemplate,
-      defaultAiUserPromptTemplate
-    )
+  const drawioDriver = createDrawioDriver({
+    captureCurrent: async () => await getCurrentDrawioXmlForAi(),
+    validateProposal: async (content) => {
+      const validation = await validateDrawioProposal(content);
+      return {
+        valid: validation.valid,
+        message: validation.message,
+        canonicalContent: validation.canonicalXml
+      };
+    },
+    projectPreview: async (content) => {
+      await replaceDrawioPreview(content);
+    },
+    applyProposal: async (content) => {
+      await editorStore.drawioHost?.stageXmlForSave(content, "ai-apply");
+    },
+    restoreOriginalIfNeeded: async (content) => {
+      await replaceDrawioPreview(content);
+      await editorStore.drawioHost?.stageXmlForSave(content, "ai-cancel-revert");
+    }
+  });
+  const mindmapDriver = createMindmapDriver({
+    captureCurrent: async () => await getCurrentMindmapMarkdownForAi(),
+    validateProposal: async (content) => {
+      const validation = await validateMindmapProposal(content);
+      return {
+        valid: validation.valid,
+        message: validation.message,
+        canonicalContent: validation.canonicalMarkdown
+      };
+    },
+    projectPreview: async (content) => {
+      const validation = await validateMindmapProposal(content);
+      if (validation.valid && validation.document) {
+        await replaceMindmapPreviewDocument(validation.document);
+      }
+    },
+    applyProposal: async () => {
+      await documentStore.persistExternalSource(editorStore.mindmapHost?.serializeDocument() ?? "");
+    },
+    restoreOriginalIfNeeded: async (content) => {
+      const { parseMindmapDocumentText } = await loadMindmapModule();
+      await replaceMindmapPreviewDocument(parseMindmapDocumentText(content));
+    }
+  });
+
+  function createAiDebugTraceId(tool: AiTool, stage: ConversationTargetStage) {
+    return `${tool}-${stage}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  async function appendAiDebugTraceEvent(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    stage?: ConversationTargetStage | null;
+    event: string;
+    payload?: unknown;
+    conversationId?: string | null;
+    runId?: string | null;
+  }) {
+    const traceId = String(options.traceId ?? "").trim();
+    if (!settings.value.debugLoggingEnabled || !traceId) {
+      return false;
+    }
+
+    try {
+      return await appendAiDebugEvent({
+        traceId,
+        tool: options.tool,
+        stage: options.stage ?? null,
+        source: "frontend",
+        event: options.event,
+        payload: options.payload ?? null,
+        conversationId: options.conversationId ?? null,
+        runId: options.runId ?? null
+      });
+    } catch (error) {
+      console.warn("ai.debug.append_failed", error);
+      return false;
+    }
+  }
+
+  function resolveAiDebugActionKind(
+    session: MermaidInlineAiSession | DrawioAiSession | MindmapAiSession,
+    stage: ConversationTargetStage
+  ) {
+    if (stage === "repair") {
+      return "repair";
+    }
+
+    const hasExistingProposal = "hasProposal" in session
+      ? Boolean(session.hasProposal || session.draft.trim() || session.lastGeneratedDraft.trim())
+      : Boolean(session.proposal.trim());
+
+    return session.composerMode === "adjust-pending" || hasExistingProposal || Boolean(session.userMessageId)
+      ? "adjust"
+      : "generate";
+  }
+
+  function resolveActiveDebugDocumentContext() {
+    return {
+      documentKind: documentStore.snapshot.kind,
+      filePath: documentStore.snapshot.path || null
+    };
+  }
+
+  function resolveGeneratingSessionStage(session: ActiveInputSession): ConversationTargetStage {
+    return session.statusKey.includes("repairing") ? "repair" : "generate";
+  }
+
+  async function startAiDebugTrace(options: {
+    tool: AiTool;
+    stage: ConversationTargetStage;
+    session: MermaidInlineAiSession | DrawioAiSession | MindmapAiSession;
+    inputSourceIds: string[];
+  }) {
+    const traceId = createAiDebugTraceId(options.tool, options.stage);
+    const { documentKind, filePath } = resolveActiveDebugDocumentContext();
+    const conversationId = options.session.conversationId || conversationStore.activeConversationId || null;
+
+    await appendAiDebugTraceEvent({
+      traceId,
+      tool: options.tool,
+      stage: options.stage,
+      event: "trace_started",
+      payload: {
+        actionKind: resolveAiDebugActionKind(options.session, options.stage),
+        mode: options.session.mode,
+        documentKind,
+        filePath,
+        inputSourceIds: options.inputSourceIds,
+        conversationId
+      },
+      conversationId
+    });
+
+    return traceId;
+  }
+
+  async function appendRepairRequestedTrace(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    auto: boolean;
+    previousRunId?: string | null;
+    validationError: string;
+    baseSource: AiPendingArtifactBaseSource;
+    conversationId?: string | null;
+    runId?: string | null;
+  }) {
+    await appendAiDebugTraceEvent({
+      traceId: options.traceId,
+      tool: options.tool,
+      stage: "repair",
+      event: "repair_requested",
+      payload: {
+        auto: options.auto,
+        previousRunId: options.previousRunId ?? null,
+        validationError: options.validationError,
+        baseSource: options.baseSource
+      },
+      conversationId: options.conversationId ?? null,
+      runId: options.runId ?? null
+    });
+  }
+
+  async function appendCancelRequestedTrace(options: {
+    traceId?: string | null;
+    tool: AiTool;
+    session: ActiveInputSession;
+  }) {
+    await appendAiDebugTraceEvent({
+      traceId: options.traceId,
+      tool: options.tool,
+      stage: resolveGeneratingSessionStage(options.session),
+      event: "cancel_requested",
+      payload: {
+        mode: options.session.mode,
+        statusKey: options.session.statusKey
+      },
+      conversationId: options.session.conversationId || null,
+      runId: options.session.runId || null
+    });
+  }
+
+  const activeMermaidKey = computed(() =>
+    buildSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path) ?? TEMP_MERMAID_SESSION_KEY
   );
-  const drawioPromptMode = computed<AiPromptMode>(() =>
-    resolvePromptMode(
-      draftSettings.value.drawioSystemPromptTemplate,
-      draftSettings.value.drawioUserPromptTemplate,
-      defaultAiDrawioSystemPromptTemplate,
-      defaultAiDrawioUserPromptTemplate
-    )
-  );
-  const mindmapPromptMode = computed<AiPromptMode>(() =>
-    resolvePromptMode(
-      draftSettings.value.mindmapSystemPromptTemplate,
-      draftSettings.value.mindmapUserPromptTemplate,
-      defaultAiMindmapSystemPromptTemplate,
-      defaultAiMindmapUserPromptTemplate
-    )
-  );
-  const activeMermaidKey = computed(() => buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path));
   const activeDrawioKey = computed(() => (
     documentStore.snapshot.kind === "drawio-file"
-      ? buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
+      ? buildSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
       : null
   ));
   const activeMindmapKey = computed(() => (
     documentStore.snapshot.kind === "mindmap-file"
-      ? buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
+      ? buildSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
       : null
   ));
   const drawioAvailableSkills = computed(() =>
@@ -688,53 +674,11 @@ export const useAiStore = defineStore("ai", () => {
     return null;
   });
   const activeAiScopeKey = computed(() =>
-    buildAiShellScopeKey(documentStore.snapshot.kind, documentStore.snapshot.path)
+    buildSessionShellScopeKey(documentStore.snapshot.kind, documentStore.snapshot.path)
   );
   const activePendingArtifact = computed<AiPendingArtifactState | null>(() => {
-    const scopeKey = activeAiScopeKey.value;
-    return scopeKey ? pendingArtifactByScope.value[scopeKey] ?? null : null;
+    return useAiRuntimeStore().activePendingArtifact;
   });
-
-  function shouldPersistMermaidSession(session: MermaidInlineAiSession) {
-    return Boolean(
-      session.open ||
-        session.prompt.trim() ||
-        session.inputSources.length ||
-        session.inputBusy ||
-        session.inputError.trim() ||
-        session.generating ||
-        session.hasProposal ||
-        session.requiresResolution
-    );
-  }
-
-  function shouldPersistDrawioSession(session: DrawioAiSession) {
-    return Boolean(
-      session.open ||
-        session.prompt.trim() ||
-        session.inputSources.length ||
-        session.inputBusy ||
-        session.inputError.trim() ||
-        session.generating ||
-        session.proposal.trim() ||
-        session.previewApplied ||
-        session.requiresResolution
-    );
-  }
-
-  function shouldPersistMindmapSession(session: MindmapAiSession) {
-    return Boolean(
-      session.open ||
-        session.prompt.trim() ||
-        session.inputSources.length ||
-        session.inputBusy ||
-        session.inputError.trim() ||
-        session.generating ||
-        session.proposal.trim() ||
-        session.previewApplied ||
-        session.requiresResolution
-    );
-  }
 
   function createMermaidSessionForDocument() {
     return {
@@ -746,360 +690,61 @@ export const useAiStore = defineStore("ai", () => {
     };
   }
 
-  function setMermaidCacheEntry(key: string, session: MermaidInlineAiSession) {
-    if (shouldPersistMermaidSession(session)) {
-      mermaidSessionCache.value = {
-        ...mermaidSessionCache.value,
-        [key]: { ...session }
-      };
-      return;
-    }
-
-    if (!(key in mermaidSessionCache.value)) {
-      return;
-    }
-
-    const nextCache = { ...mermaidSessionCache.value };
-    delete nextCache[key];
-    mermaidSessionCache.value = nextCache;
-  }
-
-  function setDrawioCacheEntry(key: string, session: DrawioAiSession) {
-    if (shouldPersistDrawioSession(session)) {
-      drawioSessionCache.value = {
-        ...drawioSessionCache.value,
-        [key]: { ...session }
-      };
-      return;
-    }
-
-    if (!(key in drawioSessionCache.value)) {
-      return;
-    }
-
-    const nextCache = { ...drawioSessionCache.value };
-    delete nextCache[key];
-    drawioSessionCache.value = nextCache;
-  }
-
-  function setMindmapCacheEntry(key: string, session: MindmapAiSession) {
-    if (shouldPersistMindmapSession(session)) {
-      mindmapSessionCache.value = {
-        ...mindmapSessionCache.value,
-        [key]: { ...session }
-      };
-      return;
-    }
-
-    if (!(key in mindmapSessionCache.value)) {
-      return;
-    }
-
-    const nextCache = { ...mindmapSessionCache.value };
-    delete nextCache[key];
-    mindmapSessionCache.value = nextCache;
-  }
-
   function getPendingArtifactByScope(scopeKey: string | null) {
-    if (!scopeKey) {
-      return null;
-    }
-
-    return pendingArtifactByScope.value[scopeKey] ?? null;
+    return useAiRuntimeStore().getPendingArtifactByScope(scopeKey);
   }
 
   function hasActionablePendingArtifact(scopeKey: string | null) {
-    const pending = getPendingArtifactByScope(scopeKey);
-    return Boolean(pending && !pending.supersededByRunId.trim() && pending.content.trim());
-  }
-
-  function updatePendingArtifactByScope(
-    scopeKey: string,
-    updater: (pending: AiPendingArtifactState | null) => AiPendingArtifactState | null
-  ) {
-    const nextPending = updater(getPendingArtifactByScope(scopeKey));
-    if (!nextPending) {
-      if (!(scopeKey in pendingArtifactByScope.value)) {
-        return;
-      }
-
-      const nextMap = { ...pendingArtifactByScope.value };
-      delete nextMap[scopeKey];
-      pendingArtifactByScope.value = nextMap;
-      return;
-    }
-
-    pendingArtifactByScope.value = {
-      ...pendingArtifactByScope.value,
-      [scopeKey]: nextPending
-    };
+    return useAiRuntimeStore().hasActionablePendingArtifact(scopeKey);
   }
 
   function getMermaidSessionByKey(key: string | null) {
-    if (!key) {
-      return null;
-    }
-
-    if (mermaidBoundKey.value === key) {
-      return mermaidSession.value;
-    }
-
-    return mermaidSessionCache.value[key] ?? null;
+    return sessionStore.getMermaidSessionByKey(key);
   }
 
   function getDrawioSessionByKey(key: string | null) {
-    if (!key) {
-      return null;
-    }
-
-    if (drawioBoundKey.value === key) {
-      return drawioSession.value;
-    }
-
-    return drawioSessionCache.value[key] ?? null;
+    return sessionStore.getDrawioSessionByKey(key);
   }
 
   function getMindmapSessionByKey(key: string | null) {
-    if (!key) {
-      return null;
-    }
-
-    if (mindmapBoundKey.value === key) {
-      return mindmapSession.value;
-    }
-
-    return mindmapSessionCache.value[key] ?? null;
-  }
-
-  function syncMermaidSessionFromPendingArtifact(
-    key: string,
-    pending: AiPendingArtifactState,
-    options: {
-      keepOpen?: boolean;
-      keepCollapsed?: boolean;
-      sourceCode?: string;
-      documentPath?: string | null;
-      documentName?: string;
-    } = {}
-  ) {
-    const currentSession = getMermaidSessionByKey(key) ?? createDefaultMermaidSession();
-    const sourceCode = options.sourceCode ?? currentSession.sourceCode;
-    const draft = pending.content.trim() ? pending.content : currentSession.draft;
-    const nextSession: MermaidInlineAiSession = {
-      ...currentSession,
-      open: options.keepOpen ?? currentSession.open,
-      documentPath: options.documentPath ?? currentSession.documentPath,
-      documentName: options.documentName ?? currentSession.documentName,
-      draft,
-      hasProposal: Boolean(draft.trim()),
-      hasUnacceptedChanges: Boolean(draft.trim()) && draft !== sourceCode,
-      generating: false,
-      valid: pending.kind === "success",
-      repaired: currentSession.repaired,
-      composerMode: "default",
-      adjustmentError: "",
-      sourceCode,
-      compareShowingOriginal: false,
-      streamBuffer: "",
-      thinkingText: "",
-      hasStreamedContent: Boolean(draft.trim()),
-      error: pending.kind === "success" ? "" : pending.validationError,
-      statusKey: pending.kind === "success" ? "ai.status.valid" : "ai.status.invalid",
-      statusMessageKey: pending.kind === "success"
-        ? "ai.status.validMessage"
-        : "ai.status.invalidMessage",
-      requiresResolution: Boolean((options.keepOpen ?? currentSession.open) && !(options.keepCollapsed ?? currentSession.panelCollapsed)),
-      lastValidationError: pending.kind === "success" ? "" : pending.validationError,
-      lastGeneratedDraft: draft,
-      model: currentSession.model,
-      requestToken: Math.max(currentSession.requestToken, 1),
-      runId: pending.sourceRunId || currentSession.runId,
-      conversationId: pending.conversationId || currentSession.conversationId,
-      panelCollapsed: options.keepCollapsed ?? currentSession.panelCollapsed
-    };
-
-    replaceMermaidSessionForKey(key, nextSession);
-  }
-
-  function syncDrawioSessionFromPendingArtifact(
-    key: string,
-    pending: AiPendingArtifactState,
-    options: {
-      keepOpen?: boolean;
-      keepCollapsed?: boolean;
-      originalXml?: string;
-    } = {}
-  ) {
-    const currentSession = getDrawioSessionByKey(key) ?? createDefaultDrawioSession();
-    const nextSession: DrawioAiSession = {
-      ...currentSession,
-      open: options.keepOpen ?? currentSession.open,
-      generating: false,
-      valid: pending.kind === "success",
-      repaired: currentSession.repaired,
-      composerMode: "default",
-      adjustmentError: "",
-      proposal: pending.content,
-      originalXml: options.originalXml ?? currentSession.originalXml,
-      previewApplied: pending.kind === "success",
-      previewShowingProposal: Boolean(
-        pending.kind === "success" &&
-        (options.keepOpen ?? currentSession.open) &&
-        !(options.keepCollapsed ?? currentSession.panelCollapsed)
-      ),
-      compareShowingOriginal: false,
-      repairAvailable: pending.kind === "repairable-error",
-      thinkingText: "",
-      hasStreamedContent: Boolean(pending.content.trim()),
-      error: pending.kind === "success" ? "" : pending.validationError,
-      statusKey: pending.kind === "success" ? "drawio.ai.status.valid" : "drawio.ai.status.invalid",
-      statusMessageKey: pending.kind === "success"
-        ? "drawio.ai.status.validMessage"
-        : "drawio.ai.status.invalidMessage",
-      requiresResolution: Boolean((options.keepOpen ?? currentSession.open) && !(options.keepCollapsed ?? currentSession.panelCollapsed)),
-      requestToken: Math.max(currentSession.requestToken, 1),
-      runId: pending.sourceRunId || currentSession.runId,
-      conversationId: pending.conversationId || currentSession.conversationId,
-      panelCollapsed: options.keepCollapsed ?? currentSession.panelCollapsed
-    };
-
-    replaceDrawioSessionForKey(key, nextSession);
-  }
-
-  function syncMindmapSessionFromPendingArtifact(
-    key: string,
-    pending: AiPendingArtifactState,
-    options: {
-      keepOpen?: boolean;
-      keepCollapsed?: boolean;
-      originalMarkdown?: string;
-      originalSource?: string;
-    } = {}
-  ) {
-    const currentSession = getMindmapSessionByKey(key) ?? createDefaultMindmapSession();
-    const nextSession: MindmapAiSession = {
-      ...currentSession,
-      open: options.keepOpen ?? currentSession.open,
-      generating: false,
-      valid: pending.kind === "success",
-      repaired: currentSession.repaired,
-      composerMode: "default",
-      adjustmentError: "",
-      proposal: pending.content,
-      originalMarkdown: options.originalMarkdown ?? currentSession.originalMarkdown,
-      originalSource: options.originalSource ?? currentSession.originalSource,
-      previewApplied: pending.kind === "success",
-      previewShowingProposal: Boolean(
-        pending.kind === "success" &&
-        (options.keepOpen ?? currentSession.open) &&
-        !(options.keepCollapsed ?? currentSession.panelCollapsed)
-      ),
-      compareShowingOriginal: false,
-      repairAvailable: pending.kind === "repairable-error",
-      thinkingText: "",
-      hasStreamedContent: Boolean(pending.content.trim()),
-      error: pending.kind === "success" ? "" : pending.validationError,
-      statusKey: pending.kind === "success" ? "mindmap.ai.status.valid" : "mindmap.ai.status.invalid",
-      statusMessageKey: pending.kind === "success"
-        ? "mindmap.ai.status.validMessage"
-        : "mindmap.ai.status.invalidMessage",
-      requiresResolution: Boolean((options.keepOpen ?? currentSession.open) && !(options.keepCollapsed ?? currentSession.panelCollapsed)),
-      requestToken: Math.max(currentSession.requestToken, 1),
-      runId: pending.sourceRunId || currentSession.runId,
-      conversationId: pending.conversationId || currentSession.conversationId,
-      panelCollapsed: options.keepCollapsed ?? currentSession.panelCollapsed
-    };
-
-    replaceMindmapSessionForKey(key, nextSession);
+    return sessionStore.getMindmapSessionByKey(key);
   }
 
   function syncSessionCacheFromPendingArtifact(scopeKey: string, pending: AiPendingArtifactState) {
-    if (scopeKey.startsWith("drawio-file:") || scopeKey === TEMP_DRAWIO_SESSION_KEY) {
-      syncDrawioSessionFromPendingArtifact(scopeKey, pending);
-      return;
-    }
-
-    if (scopeKey.startsWith("mindmap-file:") || scopeKey === TEMP_MINDMAP_SESSION_KEY) {
-      syncMindmapSessionFromPendingArtifact(scopeKey, pending);
-      return;
-    }
-
-    syncMermaidSessionFromPendingArtifact(scopeKey, pending);
+    sessionStore.syncSessionCacheFromPendingArtifact(scopeKey, pending);
   }
 
   function replaceMermaidSessionForKey(key: string, session: MermaidInlineAiSession) {
-    if (mermaidBoundKey.value === key) {
-      mermaidSession.value = { ...session };
-    }
-    setMermaidCacheEntry(key, session);
+    sessionStore.replaceMermaidSessionForKey(key, session);
   }
 
   function replaceDrawioSessionForKey(key: string, session: DrawioAiSession) {
-    if (drawioBoundKey.value === key) {
-      drawioSession.value = { ...session };
-    }
-    setDrawioCacheEntry(key, session);
+    sessionStore.replaceDrawioSessionForKey(key, session);
   }
 
   function replaceMindmapSessionForKey(key: string, session: MindmapAiSession) {
-    if (mindmapBoundKey.value === key) {
-      mindmapSession.value = { ...session };
-    }
-    setMindmapCacheEntry(key, session);
+    sessionStore.replaceMindmapSessionForKey(key, session);
   }
 
   function updateMermaidSessionForKey(
     key: string,
     updater: (session: MermaidInlineAiSession) => MermaidInlineAiSession | null
   ) {
-    const currentSession = getMermaidSessionByKey(key);
-    if (!currentSession) {
-      return;
-    }
-
-    const nextSession = updater({ ...currentSession });
-    if (!nextSession) {
-      replaceMermaidSessionForKey(key, createDefaultMermaidSession());
-      return;
-    }
-
-    replaceMermaidSessionForKey(key, nextSession);
+    sessionStore.updateMermaidSessionForKey(key, updater);
   }
 
   function updateDrawioSessionForKey(
     key: string,
     updater: (session: DrawioAiSession) => DrawioAiSession | null
   ) {
-    const currentSession = getDrawioSessionByKey(key);
-    if (!currentSession) {
-      return;
-    }
-
-    const nextSession = updater({ ...currentSession });
-    if (!nextSession) {
-      replaceDrawioSessionForKey(key, createDefaultDrawioSession());
-      return;
-    }
-
-    replaceDrawioSessionForKey(key, nextSession);
+    sessionStore.updateDrawioSessionForKey(key, updater);
   }
 
   function updateMindmapSessionForKey(
     key: string,
     updater: (session: MindmapAiSession) => MindmapAiSession | null
   ) {
-    const currentSession = getMindmapSessionByKey(key);
-    if (!currentSession) {
-      return;
-    }
-
-    const nextSession = updater({ ...currentSession });
-    if (!nextSession) {
-      replaceMindmapSessionForKey(key, createDefaultMindmapSession());
-      return;
-    }
-
-    replaceMindmapSessionForKey(key, nextSession);
+    sessionStore.updateMindmapSessionForKey(key, updater);
   }
 
   function upsertPendingArtifactForScope(
@@ -1107,332 +752,43 @@ export const useAiStore = defineStore("ai", () => {
     pending: AiPendingArtifactState
   ) {
     const nextPending = createPendingArtifactState(pending);
-    if (!nextPending.projectedInFloating && nextPending.kind === "success") {
-      if (
-        (scopeKey === mermaidBoundKey.value && mermaidSession.value.open && !mermaidSession.value.panelCollapsed) ||
-        (scopeKey === drawioBoundKey.value && drawioSession.value.open && !drawioSession.value.panelCollapsed) ||
-        (scopeKey === mindmapBoundKey.value && mindmapSession.value.open && !mindmapSession.value.panelCollapsed)
-      ) {
-        nextPending.projectedInFloating = true;
-      }
-    }
-    updatePendingArtifactByScope(scopeKey, () => nextPending);
+    useAiRuntimeStore().upsertPendingArtifactForScope(scopeKey, nextPending);
     syncSessionCacheFromPendingArtifact(scopeKey, nextPending);
   }
 
   function clearPendingArtifactForScope(scopeKey: string | null) {
-    if (!scopeKey) {
-      return;
-    }
-
-    updatePendingArtifactByScope(scopeKey, () => null);
+    useAiRuntimeStore().clearPendingArtifactForScope(scopeKey);
   }
 
   function clearActivePendingArtifact() {
-    clearPendingArtifactForScope(activeAiScopeKey.value);
+    useAiRuntimeStore().clearActivePendingArtifact();
   }
 
   function setPendingArtifactProjectedInFloating(scopeKey: string | null, projected: boolean) {
-    if (!scopeKey) {
-      return;
-    }
-
-    updatePendingArtifactByScope(scopeKey, (pending) =>
-      pending
-        ? {
-            ...pending,
-            projectedInFloating: projected
-          }
-        : null
-    );
+    useAiRuntimeStore().setPendingArtifactProjectedInFloating(scopeKey, projected);
   }
 
   function setActivePendingProjectedInFloating(projected: boolean) {
-    setPendingArtifactProjectedInFloating(activeAiScopeKey.value, projected);
+    useAiRuntimeStore().setActivePendingProjectedInFloating(projected);
   }
 
   function markPendingArtifactSuperseded(scopeKey: string | null, runId: string) {
-    if (!scopeKey || !runId.trim()) {
-      return;
-    }
-
-    updatePendingArtifactByScope(scopeKey, (pending) =>
-      pending
-        ? {
-            ...pending,
-            supersededByRunId: runId
-          }
-        : null
-    );
+    useAiRuntimeStore().markPendingArtifactSuperseded(scopeKey, runId);
   }
 
   function restorePendingArtifactSupersede(scopeKey: string | null, runId: string) {
-    if (!scopeKey || !runId.trim()) {
-      return;
-    }
-
-    updatePendingArtifactByScope(scopeKey, (pending) => {
-      if (!pending || pending.supersededByRunId !== runId) {
-        return pending;
-      }
-
-      return {
-        ...pending,
-        supersededByRunId: ""
-      };
-    });
-  }
-
-  function syncSessionForCopilotRunStart(options: {
-    scopeKey: string;
-    tool: AiTool;
-    conversationId: string;
-    runId?: string;
-    stage: "generate" | "repair";
-    pendingArtifact: AiPendingArtifactState | null;
-  }) {
-    const preservePendingSuccess = options.pendingArtifact?.kind === "success";
-
-    if (options.tool === "drawio") {
-      const currentSession = getDrawioSessionByKey(options.scopeKey) ?? createDefaultDrawioSession();
-      replaceDrawioSessionForKey(options.scopeKey, {
-        ...currentSession,
-        conversationId: options.conversationId,
-        runId: options.runId ?? currentSession.runId,
-        requestToken: Math.max(currentSession.requestToken, 1),
-        generating: true,
-        valid: preservePendingSuccess ? currentSession.valid : false,
-        composerMode: "default",
-        adjustmentError: "",
-        proposal: preservePendingSuccess ? currentSession.proposal : "",
-        previewApplied: preservePendingSuccess ? currentSession.previewApplied : false,
-        previewShowingProposal: preservePendingSuccess ? currentSession.previewShowingProposal : false,
-        compareShowingOriginal: false,
-        repairAvailable: false,
-        thinkingText: "",
-        hasStreamedContent: preservePendingSuccess ? currentSession.hasStreamedContent : false,
-        error: "",
-        statusKey: options.stage === "repair"
-          ? "drawio.ai.status.repairing"
-          : "drawio.ai.status.generating",
-        statusMessageKey: options.stage === "repair"
-          ? "drawio.ai.status.repairingMessage"
-          : "drawio.ai.status.generatingMessage",
-        requiresResolution: false
-      });
-      return;
-    }
-
-    if (options.tool === "mindmap") {
-      const currentSession = getMindmapSessionByKey(options.scopeKey) ?? createDefaultMindmapSession();
-      replaceMindmapSessionForKey(options.scopeKey, {
-        ...currentSession,
-        conversationId: options.conversationId,
-        runId: options.runId ?? currentSession.runId,
-        requestToken: Math.max(currentSession.requestToken, 1),
-        generating: true,
-        valid: preservePendingSuccess ? currentSession.valid : false,
-        composerMode: "default",
-        adjustmentError: "",
-        proposal: preservePendingSuccess ? currentSession.proposal : "",
-        previewApplied: preservePendingSuccess ? currentSession.previewApplied : false,
-        previewShowingProposal: preservePendingSuccess ? currentSession.previewShowingProposal : false,
-        compareShowingOriginal: false,
-        repairAvailable: false,
-        thinkingText: "",
-        hasStreamedContent: preservePendingSuccess ? currentSession.hasStreamedContent : false,
-        error: "",
-        statusKey: options.stage === "repair"
-          ? "mindmap.ai.status.repairing"
-          : "mindmap.ai.status.generating",
-        statusMessageKey: options.stage === "repair"
-          ? "mindmap.ai.status.repairingMessage"
-          : "mindmap.ai.status.generatingMessage",
-        requiresResolution: false
-      });
-      return;
-    }
-
-    const currentSession = getMermaidSessionByKey(options.scopeKey) ?? createDefaultMermaidSession();
-    replaceMermaidSessionForKey(options.scopeKey, {
-      ...currentSession,
-      conversationId: options.conversationId,
-      runId: options.runId ?? currentSession.runId,
-      requestToken: Math.max(currentSession.requestToken, 1),
-      generating: true,
-      valid: preservePendingSuccess ? currentSession.valid : false,
-      composerMode: "default",
-      adjustmentError: "",
-      hasProposal: preservePendingSuccess ? currentSession.hasProposal : false,
-      compareShowingOriginal: false,
-      streamBuffer: "",
-      thinkingText: "",
-      hasStreamedContent: preservePendingSuccess ? currentSession.hasStreamedContent : false,
-      error: "",
-      statusKey: options.stage === "repair" ? "ai.status.repairing" : "ai.status.generating",
-      statusMessageKey: options.stage === "repair"
-        ? "ai.status.repairingMessage"
-        : "ai.status.generatingMessage",
-      requiresResolution: false
-    });
-  }
-
-  function syncSessionForCopilotRunFailure(options: {
-    scopeKey: string;
-    tool: AiTool;
-    error: string;
-    preservePendingSuccess: boolean;
-  }) {
-    if (options.tool === "drawio") {
-      updateDrawioSessionForKey(options.scopeKey, (session) => {
-        if (options.preservePendingSuccess) {
-          return {
-            ...session,
-            generating: false,
-            previewApplied: true,
-            previewShowingProposal: !session.panelCollapsed,
-            repairAvailable: false,
-            composerMode: "adjust-pending",
-            adjustmentError: options.error,
-            error: "",
-            statusKey: "drawio.ai.status.valid",
-            statusMessageKey: "drawio.ai.status.validMessage",
-            requiresResolution: !session.panelCollapsed
-          };
-        }
-
-        return {
-          ...session,
-          generating: false,
-          valid: false,
-          previewApplied: false,
-          previewShowingProposal: false,
-          compareShowingOriginal: false,
-          repairAvailable: false,
-          composerMode: "default",
-          adjustmentError: "",
-          error: options.error,
-          thinkingText: "",
-          statusKey: "drawio.ai.status.invalid",
-          statusMessageKey: "drawio.ai.status.invalidMessage"
-        };
-      });
-      return;
-    }
-
-    if (options.tool === "mindmap") {
-      updateMindmapSessionForKey(options.scopeKey, (session) => {
-        if (options.preservePendingSuccess) {
-          return {
-            ...session,
-            generating: false,
-            previewApplied: true,
-            previewShowingProposal: !session.panelCollapsed,
-            repairAvailable: false,
-            composerMode: "adjust-pending",
-            adjustmentError: options.error,
-            error: "",
-            statusKey: "mindmap.ai.status.valid",
-            statusMessageKey: "mindmap.ai.status.validMessage",
-            requiresResolution: !session.panelCollapsed
-          };
-        }
-
-        return {
-          ...session,
-          generating: false,
-          valid: false,
-          previewApplied: false,
-          previewShowingProposal: false,
-          compareShowingOriginal: false,
-          repairAvailable: false,
-          composerMode: "default",
-          adjustmentError: "",
-          error: options.error,
-          thinkingText: "",
-          statusKey: "mindmap.ai.status.invalid",
-          statusMessageKey: "mindmap.ai.status.invalidMessage"
-        };
-      });
-      return;
-    }
-
-    updateMermaidSessionForKey(options.scopeKey, (session) => {
-      if (options.preservePendingSuccess) {
-        return {
-          ...session,
-          generating: false,
-          compareShowingOriginal: false,
-          composerMode: "adjust-pending",
-          adjustmentError: options.error,
-          error: "",
-          statusKey: "ai.status.valid",
-          statusMessageKey: "ai.status.validMessage",
-          lastValidationError: "",
-          requiresResolution: !session.panelCollapsed
-        };
-      }
-
-      return {
-        ...session,
-        generating: false,
-        composerMode: "default",
-        adjustmentError: "",
-        compareShowingOriginal: false,
-        error: options.error,
-        statusKey: "ai.status.invalid",
-        statusMessageKey: "ai.status.invalidMessage"
-      };
-    });
+    useAiRuntimeStore().restorePendingArtifactSupersede(scopeKey, runId);
   }
 
   function getSessionByTarget(target: InputTarget | null): ActiveInputSession | null {
-    if (!target) {
-      return null;
-    }
-
-    if (target.kind === "drawio") {
-      return getDrawioSessionByKey(target.key);
-    }
-
-    if (target.kind === "mindmap") {
-      return getMindmapSessionByKey(target.key);
-    }
-
-    return getMermaidSessionByKey(target.key);
+    return sessionStore.getSessionByTarget(target);
   }
 
   function updateSessionByTarget(
     target: InputTarget,
     updater: (session: ActiveInputSession) => ActiveInputSession | null
   ) {
-    if (target.kind === "drawio") {
-      updateDrawioSessionForKey(target.key, (session) =>
-        updater(session as ActiveInputSession) as DrawioAiSession | null
-      );
-      return;
-    }
-
-    if (target.kind === "mindmap") {
-      updateMindmapSessionForKey(target.key, (session) =>
-        updater(session as ActiveInputSession) as MindmapAiSession | null
-      );
-      return;
-    }
-
-    updateMermaidSessionForKey(target.key, (session) =>
-      updater(session as ActiveInputSession) as MermaidInlineAiSession | null
-    );
-  }
-
-  function clearSessionInputState<T extends ActiveInputSession>(session: T): T {
-    return {
-      ...session,
-      inputSources: [],
-      inputBusy: false,
-      inputDragActive: false,
-      inputError: ""
-    };
+    sessionStore.updateSessionByTarget(target, updater);
   }
 
   async function releaseSourceIds(sourceIds: string[]) {
@@ -1448,61 +804,15 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function releaseInputSourcesForTarget(target: InputTarget | null) {
-    if (!target) {
-      return;
-    }
-
-    const session = getSessionByTarget(target);
-    if (!session) {
-      return;
-    }
-
-    const sourceIds = collectInputSourceIds(session);
-    if (!sourceIds.length && !session.inputBusy && !session.inputError.trim() && !session.inputDragActive) {
-      return;
-    }
-
-    updateSessionByTarget(target, (currentSession) => clearSessionInputState(currentSession));
-    await releaseSourceIds(sourceIds);
+    await sessionStore.releaseInputSourcesForTarget(target);
   }
 
   async function clearActiveInputSources() {
-    const target = getActiveInputTarget();
-    if (!target) {
-      return false;
-    }
-
-    await releaseInputSourcesForTarget(target);
-    return true;
+    return await sessionStore.clearActiveInputSources();
   }
 
   function getActiveInputTarget(): InputTarget | null {
-    if (activeAiKind.value === "drawio") {
-      return activeDrawioKey.value
-        ? {
-            kind: "drawio",
-            key: activeDrawioKey.value
-          }
-        : null;
-    }
-
-    if (activeAiKind.value === "mindmap") {
-      return activeMindmapKey.value
-        ? {
-            kind: "mindmap",
-            key: activeMindmapKey.value
-          }
-        : null;
-    }
-
-    if (activeAiKind.value === "mermaid") {
-      return {
-        kind: "mermaid",
-        key: activeMermaidKey.value ?? TEMP_MERMAID_SESSION_KEY
-      };
-    }
-
-    return null;
+    return sessionStore.getActiveInputTarget();
   }
 
   function setActiveInputState(
@@ -1725,74 +1035,6 @@ export const useAiStore = defineStore("ai", () => {
     };
   }
 
-  function loadSessionForActiveDocument() {
-    const previousMermaidTarget = mermaidBoundKey.value
-      ? {
-          kind: "mermaid" as const,
-          key: mermaidBoundKey.value
-        }
-      : null;
-    const previousDrawioTarget = drawioBoundKey.value
-      ? {
-          kind: "drawio" as const,
-          key: drawioBoundKey.value
-        }
-      : null;
-    const previousMindmapTarget = mindmapBoundKey.value
-      ? {
-          kind: "mindmap" as const,
-          key: mindmapBoundKey.value
-        }
-      : null;
-    const mermaidKey =
-      documentStore.snapshot.kind === "mermaid-file" || documentStore.snapshot.kind === "empty"
-        ? buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
-        : null;
-    const drawioKey =
-      documentStore.snapshot.kind === "drawio-file"
-        ? buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
-        : null;
-    const mindmapKey =
-      documentStore.snapshot.kind === "mindmap-file"
-        ? buildAiSessionKey(documentStore.snapshot.kind, documentStore.snapshot.path)
-        : null;
-
-    if (previousMermaidTarget?.key && previousMermaidTarget.key !== mermaidKey) {
-      void releaseInputSourcesForTarget(previousMermaidTarget);
-    }
-
-    if (previousDrawioTarget?.key && previousDrawioTarget.key !== drawioKey) {
-      void releaseInputSourcesForTarget(previousDrawioTarget);
-    }
-
-    if (previousMindmapTarget?.key && previousMindmapTarget.key !== mindmapKey) {
-      void releaseInputSourcesForTarget(previousMindmapTarget);
-    }
-
-    mermaidBoundKey.value = mermaidKey;
-    drawioBoundKey.value = drawioKey;
-    mindmapBoundKey.value = mindmapKey;
-
-    mermaidSession.value = mermaidKey
-      ? {
-          ...createMermaidSessionForDocument(),
-          ...(mermaidSessionCache.value[mermaidKey] ?? {})
-        }
-      : createDefaultMermaidSession();
-    drawioSession.value = drawioKey
-      ? {
-          ...createDefaultDrawioSession(),
-          ...(drawioSessionCache.value[drawioKey] ?? {})
-        }
-      : createDefaultDrawioSession();
-    mindmapSession.value = mindmapKey
-      ? {
-          ...createDefaultMindmapSession(),
-          ...(mindmapSessionCache.value[mindmapKey] ?? {})
-        }
-      : createDefaultMindmapSession();
-  }
-
   const activeAiTriggerState = computed<AiTriggerState>(() => resolveTriggerState(getActiveSessionStage()));
   const hasOpenAiSession = computed(() => {
     if (activeAiKind.value === "drawio") {
@@ -1836,49 +1078,6 @@ export const useAiStore = defineStore("ai", () => {
         mermaidSession.value.draft.trim()
     );
   });
-  const hasSavedTokenMask = computed(() => {
-    return settings.value.tokenConfigured && !draftSettings.value.token.trim();
-  });
-
-  watch(
-    mermaidSession,
-    (session) => {
-      if (mermaidBoundKey.value) {
-        setMermaidCacheEntry(mermaidBoundKey.value, session);
-      }
-    },
-    { deep: true }
-  );
-
-  watch(
-    drawioSession,
-    (session) => {
-      if (drawioBoundKey.value) {
-        setDrawioCacheEntry(drawioBoundKey.value, session);
-      }
-    },
-    { deep: true }
-  );
-
-  watch(
-    mindmapSession,
-    (session) => {
-      if (mindmapBoundKey.value) {
-        setMindmapCacheEntry(mindmapBoundKey.value, session);
-      }
-    },
-    { deep: true }
-  );
-
-  watch(
-    () => [documentStore.snapshot.kind, documentStore.snapshot.path],
-    () => {
-      loadSessionForActiveDocument();
-    },
-    {
-      immediate: true
-    }
-  );
 
   async function addActiveInputFiles(files: File[]) {
     const target = getActiveInputTarget();
@@ -2022,53 +1221,8 @@ export const useAiStore = defineStore("ai", () => {
     }
   }
 
-  function buildSettingsPayload(
-    overrides: Partial<SaveAiSettingsPayload> = {},
-    options: {
-      includeToken?: boolean;
-      clearToken?: boolean;
-    } = {}
-  ): SaveAiSettingsPayload {
-    const payload: SaveAiSettingsPayload = {
-      enabled: draftSettings.value.enabled,
-      baseUrl: draftSettings.value.baseUrl,
-      model: draftSettings.value.model,
-      runtimeProfile: draftSettings.value.runtimeProfile,
-      systemPromptTemplate: draftSettings.value.systemPromptTemplate,
-      userPromptTemplate: draftSettings.value.userPromptTemplate,
-      drawioSystemPromptTemplate: draftSettings.value.drawioSystemPromptTemplate,
-      drawioUserPromptTemplate: draftSettings.value.drawioUserPromptTemplate,
-      mindmapSystemPromptTemplate: draftSettings.value.mindmapSystemPromptTemplate,
-      mindmapUserPromptTemplate: draftSettings.value.mindmapUserPromptTemplate,
-      ...overrides
-    };
-
-    if (options.includeToken) {
-      payload.token = draftSettings.value.token;
-      payload.clearToken = options.clearToken ?? false;
-    }
-
-    return payload;
-  }
-
-  function applyLoadedSnapshot(
-    snapshot: ReturnType<typeof cloneAiSettings>,
-    options: {
-      preserveTokenInput?: boolean;
-    } = {}
-  ) {
-    const nextSettings = cloneAiSettings(snapshot);
-    const preservedToken = options.preserveTokenInput ? draftSettings.value.token : "";
-    settings.value = nextSettings;
-    draftSettings.value = {
-      ...nextSettings,
-      token: preservedToken,
-      clearToken: false
-    };
-  }
-
-  async function persistSettings(
-    overrides: Partial<SaveAiSettingsPayload> = {},
+  async function persistConfigSettings(
+    overrides: Record<string, unknown> = {},
     options: {
       includeToken?: boolean;
       clearToken?: boolean;
@@ -2076,49 +1230,10 @@ export const useAiStore = defineStore("ai", () => {
       successMessage?: string;
     } = {}
   ) {
-    savePending.value = true;
-    settingsError.value = "";
-
-    try {
-      const nextEnabled = overrides.enabled ?? draftSettings.value.enabled;
-      if (!nextEnabled) {
-        const discarded = await closeActiveContextualAi();
-        if (!discarded) {
-          return false;
-        }
-      }
-
-      const snapshot = await saveAiSettings(
-        buildSettingsPayload(overrides, {
-          includeToken: options.includeToken,
-          clearToken: options.clearToken
-        })
-      );
-
-      applyLoadedSnapshot(snapshot, {
-        preserveTokenInput: options.preserveTokenInput
-      });
-
-      if (options.successMessage) {
-        appStore.setStatus({
-          tone: "success",
-          label: t("status.settingsSavedBadge"),
-          message: options.successMessage
-        });
-      }
-
-      return true;
-    } catch (error) {
-      settingsError.value = error instanceof Error ? error.message : String(error);
-      appStore.setStatus({
-        tone: "error",
-        label: t("status.settingsErrorBadge"),
-        message: settingsError.value
-      });
-      throw error;
-    } finally {
-      savePending.value = false;
-    }
+    return await configStore.persistSettings(overrides, {
+      ...options,
+      beforeDisable: closeActiveContextualAi
+    });
   }
 
   async function ensureStreamListener() {
@@ -2150,7 +1265,7 @@ export const useAiStore = defineStore("ai", () => {
     }
   }
 
-  async function validateMermaidProposal(source: string) {
+  async function runMermaidProposalValidation(source: string) {
     try {
       await renderMermaidSvg(source, appStore.mermaidConfig);
       return {
@@ -2165,6 +1280,28 @@ export const useAiStore = defineStore("ai", () => {
     }
   }
 
+  async function renderMermaidPreviewSurface(source: string) {
+    const normalizedSource = String(source ?? "");
+    if (!normalizedSource.trim()) {
+      previewStore.clear();
+      return;
+    }
+
+    await previewStore.renderMermaid(normalizedSource, appStore.mermaidConfig);
+  }
+
+  function resolveMermaidPreviewSource(session: MermaidInlineAiSession) {
+    if (
+      session.compareShowingOriginal &&
+      session.mode === "modify" &&
+      session.sourceCode.trim()
+    ) {
+      return session.sourceCode;
+    }
+
+    return session.draft;
+  }
+
   async function refreshMermaidPreview() {
     if (!documentStore.isMermaidDocument) {
       previewStore.clear();
@@ -2172,25 +1309,12 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     if (mermaidSession.value.open && !mermaidSession.value.panelCollapsed) {
-      const nextPreviewSource =
-        mermaidSession.value.compareShowingOriginal &&
-        mermaidSession.value.mode === "modify" &&
-        mermaidSession.value.sourceCode.trim()
-          ? mermaidSession.value.sourceCode
-          : mermaidSession.value.draft;
-
-      if (!nextPreviewSource.trim()) {
-        previewStore.clear();
-        return;
-      }
-
       previewStore.clearCompare();
-      await previewStore.renderMermaid(nextPreviewSource, appStore.mermaidConfig);
+      await mermaidDriver.projectPreview(resolveMermaidPreviewSource(mermaidSession.value));
       return;
     }
 
-    previewStore.clearCompare();
-    await previewStore.renderMermaid(documentStore.snapshot.source, appStore.mermaidConfig);
+    await mermaidDriver.restoreOriginalIfNeeded(documentStore.snapshot.source);
   }
 
   function scheduleMermaidPreviewRefresh(delayMs = 120) {
@@ -2222,7 +1346,7 @@ export const useAiStore = defineStore("ai", () => {
         return;
       }
 
-      const validation = await validateMermaidProposal(nextDraft);
+      const validation = await mermaidDriver.validateProposal(nextDraft);
       if (!mermaidSession.value.open || mermaidSession.value.generating) {
         return;
       }
@@ -2443,58 +1567,19 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function loadSettings() {
-    loadPending.value = true;
-
-    try {
-      const snapshot = await loadAiSettings();
-      applyLoadedSnapshot(snapshot);
-      await refreshCapabilityCatalog();
-      settingsError.value = "";
-    } catch (error) {
-      settingsError.value = error instanceof Error ? error.message : String(error);
-      throw error;
-    } finally {
-      loadPending.value = false;
-    }
+    await configStore.loadSettingsAndCapabilities();
   }
 
   async function refreshCapabilityCatalog(tool?: "drawio" | "mermaid" | "mindmap") {
-    capabilitiesPending.value = true;
-
-    try {
-      const [libraries, skills] = await Promise.all([
-        loadAiShapeLibraryPacks(tool ?? null),
-        loadAiSkills(tool ?? null)
-      ]);
-
-      if (tool) {
-        const retainedLibraries = shapeLibraryPacks.value.filter((pack) => pack.tool !== tool);
-        const retainedSkills = aiSkills.value.filter((skill) => skill.tool !== tool);
-        shapeLibraryPacks.value = [...retainedLibraries, ...libraries];
-        aiSkills.value = [...retainedSkills, ...skills];
-      } else {
-        shapeLibraryPacks.value = libraries;
-        aiSkills.value = skills;
-      }
-
-      capabilitiesError.value = "";
-    } catch (error) {
-      capabilitiesError.value = error instanceof Error ? error.message : String(error);
-      throw error;
-    } finally {
-      capabilitiesPending.value = false;
-    }
+    await configStore.refreshCapabilityCatalog(tool);
   }
 
   async function importCapabilitySkill(packagePath: string) {
-    const skill = await importLocalAiSkill({ packagePath });
-    await refreshCapabilityCatalog(skill.tool);
-    return skill;
+    return await configStore.importCapabilitySkill(packagePath);
   }
 
   async function removeCapabilitySkill(tool: "drawio" | "mermaid" | "mindmap", skillId: string) {
-    await deleteLocalAiSkill({ tool, skillId });
-    await refreshCapabilityCatalog(tool);
+    await configStore.removeCapabilitySkill(tool, skillId);
   }
 
   async function setCapabilitySkillEnabled(
@@ -2502,9 +1587,7 @@ export const useAiStore = defineStore("ai", () => {
     skillId: string,
     enabled: boolean
   ) {
-    const descriptor = await updateAiSkillEnabled({ tool, skillId, enabled });
-    await refreshCapabilityCatalog(tool);
-    return descriptor;
+    return await configStore.setCapabilitySkillEnabled(tool, skillId, enabled);
   }
 
   function updateSessionExecutionPlan<T extends MermaidInlineAiSession | DrawioAiSession | MindmapAiSession>(
@@ -2517,16 +1600,50 @@ export const useAiStore = defineStore("ai", () => {
     } as T;
   }
 
-  async function resolveDrawioExecutionPlan(stage: "generate" | "repair" = "generate") {
+  async function resolveDrawioExecutionPlan(
+    stage: "generate" | "repair" = "generate",
+    debugTraceId?: string | null
+  ) {
     await refreshCapabilityCatalog("drawio");
     const session = drawioSession.value;
+    await appendAiDebugTraceEvent({
+      traceId: debugTraceId,
+      tool: "drawio",
+      stage,
+      event: "execution_plan_requested",
+      payload: {
+        prompt: session.prompt.trim(),
+        mode: session.mode,
+        inputSourceIds: collectInputSourceIds(session),
+        manualSkillIds: session.manualSkillIds
+      },
+      conversationId: session.conversationId || null,
+      runId: session.runId || null
+    });
     const result = await resolveCapabilityExecutionPlan({
       tool: "drawio",
       prompt: session.prompt.trim(),
       mode: session.mode,
       inputSourceIds: collectInputSourceIds(session),
       manualSkillIds: session.manualSkillIds,
-      executionStage: stage
+      executionStage: stage,
+      debugTraceId: debugTraceId ?? null
+    });
+    await appendAiDebugTraceEvent({
+      traceId: debugTraceId,
+      tool: "drawio",
+      stage,
+      event: "execution_plan_resolved",
+      payload: {
+        executionPlanId: result.executionPlanId,
+        snapshotHash: result.snapshotHash,
+        selectedSkillIds: result.selectedSkillIds,
+        selectedLibraryIds: result.selectedLibraryIds,
+        selectionMode: result.selectionMode,
+        reason: result.reason
+      },
+      conversationId: session.conversationId || null,
+      runId: session.runId || null
     });
     drawioSession.value = updateSessionExecutionPlan(drawioSession.value, result);
     return result;
@@ -2553,7 +1670,7 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function saveSettings() {
-    await persistSettings(
+    await persistConfigSettings(
       {},
       {
         includeToken: true,
@@ -2563,7 +1680,7 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function saveConnectionSettings(options: { includeToken?: boolean } = {}) {
-    return await persistSettings(
+    return await persistConfigSettings(
       {},
       {
         includeToken: options.includeToken,
@@ -2574,7 +1691,7 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function savePromptTemplates(_family: AiPromptFamily) {
-    return await persistSettings(
+    return await persistConfigSettings(
       {},
       {
         preserveTokenInput: true,
@@ -2588,7 +1705,7 @@ export const useAiStore = defineStore("ai", () => {
       return false;
     }
 
-    return await persistSettings(
+    return await persistConfigSettings(
       {},
       {
         includeToken: true,
@@ -2605,7 +1722,7 @@ export const useAiStore = defineStore("ai", () => {
     draftSettings.value.token = "";
     draftSettings.value.clearToken = true;
 
-    return await persistSettings(
+    return await persistConfigSettings(
       {},
       {
         includeToken: true,
@@ -2616,48 +1733,15 @@ export const useAiStore = defineStore("ai", () => {
   }
 
   async function runConnectionTest() {
-    testPending.value = true;
-    testMessage.value = "";
-    settingsError.value = "";
-
-    try {
-      const result = await testAiConnection({
-        baseUrl: draftSettings.value.baseUrl,
-        model: draftSettings.value.model,
-        token: draftSettings.value.token || undefined,
-        useSavedToken: !draftSettings.value.token
-      });
-
-      testMessage.value = result.message;
-    } catch (error) {
-      testMessage.value = "";
-      settingsError.value = error instanceof Error ? error.message : String(error);
-    } finally {
-      testPending.value = false;
-    }
+    await configStore.runConnectionTest();
   }
 
   function setPromptFamily(family: AiPromptFamily) {
-    promptFamily.value = family;
+    configStore.setPromptFamily(family);
   }
 
   function setPromptMode(family: AiPromptFamily, mode: AiPromptMode) {
-    if (mode === "default") {
-      if (family === "drawio") {
-        draftSettings.value.drawioSystemPromptTemplate = defaultAiDrawioSystemPromptTemplate;
-        draftSettings.value.drawioUserPromptTemplate = defaultAiDrawioUserPromptTemplate;
-        return;
-      }
-
-      if (family === "mindmap") {
-        draftSettings.value.mindmapSystemPromptTemplate = defaultAiMindmapSystemPromptTemplate;
-        draftSettings.value.mindmapUserPromptTemplate = defaultAiMindmapUserPromptTemplate;
-        return;
-      }
-
-      draftSettings.value.systemPromptTemplate = defaultAiSystemPromptTemplate;
-      draftSettings.value.userPromptTemplate = defaultAiUserPromptTemplate;
-    }
+    configStore.setPromptMode(family, mode);
   }
 
   async function openMermaidInline(mode?: AiMode) {
@@ -2718,6 +1802,11 @@ export const useAiStore = defineStore("ai", () => {
       requestSequence.value += 1;
       deleteRequestTarget(currentSession.requestToken);
       if (currentSession.runId) {
+        await appendCancelRequestedTrace({
+          traceId: currentSession.debugTraceId,
+          tool: "mermaid",
+          session: currentSession
+        });
         await cancelAiRun({ runId: currentSession.runId });
       }
     } else if (
@@ -2843,7 +1932,7 @@ export const useAiStore = defineStore("ai", () => {
 
     const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
     useAiRuntimeStore().clearRestoreUndo();
-    documentStore.applyProposal(proposal);
+    await mermaidDriver.applyProposal(proposal);
     await appendFloatingOutcomeTrace(mermaidSession.value.conversationId, "artifact_applied");
     await closeMermaidInline({ restorePreview: false, recordOutcome: false });
     appStore.setStatus({
@@ -2901,59 +1990,21 @@ export const useAiStore = defineStore("ai", () => {
     baseSource: AiPendingArtifactBaseSource;
     projectedInFloating?: boolean;
   }) {
-    return createPendingArtifactState({
-      conversationId: options.conversationId,
-      kind: resolvePendingArtifactKind(options.valid, options.validationError),
-      content: options.content,
-      validationError: options.validationError,
-      sourceRunId: options.runId,
-      sourceVersionId: options.versionId?.trim() ?? "",
-      baseSource: options.baseSource,
-      projectedInFloating: options.projectedInFloating ?? false,
-      supersededByRunId: ""
-    });
+    return useAiRuntimeStore().buildPendingArtifactForResult(options);
   }
 
   function getPendingArtifactBaseForStage(
     scopeKey: string | null,
     stage: "generate" | "repair"
   ) {
-    const pending = getPendingArtifactByScope(scopeKey);
-    if (!pending || pending.supersededByRunId.trim()) {
-      return {
-        pendingArtifact: null,
-        baseSource: "document" as AiPendingArtifactBaseSource,
-        effectiveStage: stage
-      };
-    }
-
-    if (pending.kind === "success") {
-      return {
-        pendingArtifact: pending,
-        baseSource: "pending-artifact" as AiPendingArtifactBaseSource,
-        effectiveStage: stage
-      };
-    }
-
-    if (pending.kind === "repairable-error") {
-      return {
-        pendingArtifact: pending,
-        baseSource: "pending-artifact" as AiPendingArtifactBaseSource,
-        effectiveStage: "repair" as const
-      };
-    }
-
-    return {
-      pendingArtifact: null,
-      baseSource: "document" as AiPendingArtifactBaseSource,
-      effectiveStage: stage
-    };
+    return useAiRuntimeStore().getPendingArtifactBaseForStage(scopeKey, stage);
   }
 
   async function runFloatingConversationRequest(options: {
     kind: AiSessionKind;
     key: string;
     stage: ConversationTargetStage;
+    debugTraceId?: string | null;
     prompt: string;
     inputSourceIds: string[];
     currentContent: string;
@@ -2997,7 +2048,8 @@ export const useAiStore = defineStore("ai", () => {
         runtimeProfileOverride: settings.value.runtimeProfile,
         executionPlanId: options.executionPlan?.executionPlanId ?? null,
         executionSnapshotHash: options.executionPlan?.snapshotHash ?? null,
-        executionStage: options.stage
+        executionStage: options.stage,
+        debugTraceId: options.debugTraceId ?? null
       });
 
       await conversationStore.refreshConversationDetail(conversationId);
@@ -3015,11 +2067,29 @@ export const useAiStore = defineStore("ai", () => {
   async function finalizeFloatingConversationArtifact(options: {
     conversationId: string;
     runId: string;
+    debugTraceId?: string | null;
+    tool: AiTool;
+    stage?: ConversationTargetStage | null;
     content: string;
     canonicalContent: string;
     valid: boolean;
     validationError: string;
   }) {
+    await appendAiDebugTraceEvent({
+      traceId: options.debugTraceId,
+      tool: options.tool,
+      stage: options.stage ?? null,
+      event: "artifact_finalized",
+      payload: {
+        phase: "requested",
+        valid: options.valid,
+        validationError: options.validationError,
+        contentChars: options.content.length,
+        canonicalContentChars: options.canonicalContent.length
+      },
+      conversationId: options.conversationId,
+      runId: options.runId
+    });
     const version = await finalizeAiArtifact({
       conversationId: options.conversationId,
       runId: options.runId,
@@ -3028,6 +2098,20 @@ export const useAiStore = defineStore("ai", () => {
       valid: options.valid,
       validationError: options.validationError,
       apply: false
+    });
+    await appendAiDebugTraceEvent({
+      traceId: options.debugTraceId,
+      tool: options.tool,
+      stage: options.stage ?? null,
+      event: "artifact_finalized",
+      payload: {
+        phase: "completed",
+        versionId: version.id,
+        valid: version.valid,
+        applied: version.applied
+      },
+      conversationId: options.conversationId,
+      runId: options.runId
     });
     await conversationStore.refreshConversationDetail(options.conversationId);
     return version;
@@ -3082,6 +2166,12 @@ export const useAiStore = defineStore("ai", () => {
       basePendingArtifact.kind === "success" &&
       baseSource === "pending-artifact"
     );
+    const traceId = await startAiDebugTrace({
+      tool: "mermaid",
+      stage: baseInfo.effectiveStage,
+      session: mermaidSession.value,
+      inputSourceIds
+    });
     const sourceCode = mermaidSession.value.sourceCode;
     const currentContent =
       mermaidSession.value.mode === "modify"
@@ -3110,7 +2200,8 @@ export const useAiStore = defineStore("ai", () => {
       statusMessageKey: "ai.status.generatingMessage",
       lastValidationError: "",
       requiresResolution: false,
-      requestToken
+      requestToken,
+      debugTraceId: traceId
     };
     await refreshMermaidPreview();
 
@@ -3119,6 +2210,7 @@ export const useAiStore = defineStore("ai", () => {
         kind: "mermaid",
         key: sessionKey,
         stage: baseInfo.effectiveStage,
+        debugTraceId: traceId,
         prompt,
         inputSourceIds,
         currentContent,
@@ -3136,17 +2228,8 @@ export const useAiStore = defineStore("ai", () => {
 
       let finalRun = firstRunResult.run;
       let proposal = sanitizeAiMermaidText(firstRunResult.run.artifactCandidate || getMermaidSessionByKey(sessionKey)?.draft || "");
-      let validation = await validateMermaidProposal(proposal);
+      let validation = await mermaidDriver.validateProposal(proposal);
       let repaired = false;
-      let finalizedVersion = await finalizeFloatingConversationArtifact({
-        conversationId: firstRunResult.conversationId,
-        runId: firstRunResult.run.id,
-        content: proposal,
-        canonicalContent: proposal,
-        valid: validation.valid,
-        validationError: validation.valid ? "" : validation.message
-      });
-
       if (!validation.valid && isRepairableProposalFailure(proposal, validation.message)) {
         updateMermaidSessionForKey(sessionKey, (session) => ({
           ...session,
@@ -3165,13 +2248,26 @@ export const useAiStore = defineStore("ai", () => {
           statusKey: "ai.status.repairing",
           statusMessageKey: "ai.status.repairingMessage",
           lastGeneratedDraft: proposal,
-          requiresResolution: false
+          requiresResolution: false,
+          debugTraceId: traceId
         }));
+
+        await appendRepairRequestedTrace({
+          traceId,
+          tool: "mermaid",
+          auto: true,
+          previousRunId: firstRunResult.run.id,
+          validationError: validation.message,
+          baseSource,
+          conversationId: firstRunResult.conversationId,
+          runId: firstRunResult.run.id
+        });
 
         const repairRunResult = await runFloatingConversationRequest({
           kind: "mermaid",
           key: sessionKey,
           stage: "repair",
+          debugTraceId: traceId,
           prompt,
           inputSourceIds,
           currentContent,
@@ -3181,18 +2277,22 @@ export const useAiStore = defineStore("ai", () => {
         });
         finalRun = repairRunResult.run;
         proposal = sanitizeAiMermaidText(repairRunResult.run.artifactCandidate || getMermaidSessionByKey(sessionKey)?.draft || "");
-        validation = await validateMermaidProposal(proposal);
+        validation = await mermaidDriver.validateProposal(proposal);
         repaired = true;
 
-        finalizedVersion = await finalizeFloatingConversationArtifact({
-          conversationId: repairRunResult.conversationId,
-          runId: repairRunResult.run.id,
-          content: proposal,
-          canonicalContent: proposal,
-          valid: validation.valid,
-          validationError: validation.valid ? "" : validation.message
-        });
       }
+
+      const finalizedVersion = await finalizeFloatingConversationArtifact({
+        conversationId: firstRunResult.conversationId,
+        runId: finalRun.id,
+        debugTraceId: traceId,
+        tool: "mermaid",
+        stage: repaired ? "repair" : baseInfo.effectiveStage,
+        content: proposal,
+        canonicalContent: proposal,
+        valid: validation.valid,
+        validationError: validation.valid ? "" : validation.message
+      });
 
       if (shouldPreservePendingSuccess(basePendingArtifact, baseSource, validation.valid)) {
         restorePendingArtifactSupersede(scopeKey, supersedingRunId);
@@ -3226,7 +2326,8 @@ export const useAiStore = defineStore("ai", () => {
             lastValidationError: "",
             lastGeneratedDraft: restoredDraft,
             requiresResolution: !session.panelCollapsed,
-            model: finalRun.model
+            model: finalRun.model,
+            debugTraceId: traceId
           };
         });
         if (activeMermaidKey.value === sessionKey) {
@@ -3267,7 +2368,8 @@ export const useAiStore = defineStore("ai", () => {
           lastValidationError: validation.valid ? "" : validation.message,
           lastGeneratedDraft: proposal || session.lastGeneratedDraft,
           requiresResolution: !session.panelCollapsed,
-          model: finalRun.model
+          model: finalRun.model,
+          debugTraceId: traceId
         };
       });
       upsertPendingArtifactForScope(
@@ -3310,7 +2412,8 @@ export const useAiStore = defineStore("ai", () => {
             statusMessageKey: "ai.status.validMessage",
             lastValidationError: "",
             lastGeneratedDraft: restoredDraft,
-            requiresResolution: !session.panelCollapsed
+            requiresResolution: !session.panelCollapsed,
+            debugTraceId: traceId
           };
         }
 
@@ -3324,7 +2427,8 @@ export const useAiStore = defineStore("ai", () => {
           compareShowingOriginal: false,
           error: error instanceof Error ? error.message : String(error),
           statusKey: "ai.status.invalid",
-          statusMessageKey: "ai.status.invalidMessage"
+          statusMessageKey: "ai.status.invalidMessage",
+          debugTraceId: traceId
         };
       });
       if (activeMermaidKey.value === sessionKey) {
@@ -3353,6 +2457,12 @@ export const useAiStore = defineStore("ai", () => {
     const scopeKey = activeAiScopeKey.value;
     const baseInfo = getPendingArtifactBaseForStage(scopeKey, "repair");
     const basePendingArtifact = baseInfo.pendingArtifact;
+    const traceId = await startAiDebugTrace({
+      tool: "mermaid",
+      stage: "repair",
+      session: mermaidSession.value,
+      inputSourceIds
+    });
     const sourceCode = mermaidSession.value.sourceCode;
     let supersedingRunId = "";
     mermaidSession.value = {
@@ -3369,15 +2479,28 @@ export const useAiStore = defineStore("ai", () => {
       statusKey: "ai.status.repairing",
       statusMessageKey: "ai.status.repairingMessage",
       requiresResolution: false,
-      requestToken
+      requestToken,
+      debugTraceId: traceId
     };
     await refreshMermaidPreview();
 
     try {
+      await appendRepairRequestedTrace({
+        traceId,
+        tool: "mermaid",
+        auto: false,
+        previousRunId: mermaidSession.value.runId || null,
+        validationError: basePendingArtifact?.validationError || validationError,
+        baseSource: baseInfo.baseSource,
+        conversationId: mermaidSession.value.conversationId || null,
+        runId: mermaidSession.value.runId || null
+      });
+
       const repairRunResult = await runFloatingConversationRequest({
         kind: "mermaid",
         key: sessionKey,
         stage: "repair",
+        debugTraceId: traceId,
         prompt,
         inputSourceIds,
         currentContent: mermaidSession.value.mode === "modify" ? sourceCode : "",
@@ -3390,11 +2513,14 @@ export const useAiStore = defineStore("ai", () => {
         markPendingArtifactSuperseded(scopeKey, repairRunResult.run.id);
       }
       const proposal = sanitizeAiMermaidText(repairRunResult.run.artifactCandidate || getMermaidSessionByKey(sessionKey)?.draft || "");
-      const validation = await validateMermaidProposal(proposal);
+      const validation = await mermaidDriver.validateProposal(proposal);
 
       const finalizedVersion = await finalizeFloatingConversationArtifact({
         conversationId: repairRunResult.conversationId,
         runId: repairRunResult.run.id,
+        debugTraceId: traceId,
+        tool: "mermaid",
+        stage: "repair",
         content: proposal,
         canonicalContent: proposal,
         valid: validation.valid,
@@ -3431,7 +2557,8 @@ export const useAiStore = defineStore("ai", () => {
           lastValidationError: validation.valid ? "" : validation.message,
           lastGeneratedDraft: proposal || session.lastGeneratedDraft,
           requiresResolution: !session.panelCollapsed,
-          model: repairRunResult.run.model
+          model: repairRunResult.run.model,
+          debugTraceId: traceId
         };
       });
       upsertPendingArtifactForScope(
@@ -3467,7 +2594,8 @@ export const useAiStore = defineStore("ai", () => {
           compareShowingOriginal: false,
           error: error instanceof Error ? error.message : String(error),
           statusKey: "ai.status.invalid",
-          statusMessageKey: "ai.status.invalidMessage"
+          statusMessageKey: "ai.status.invalidMessage",
+          debugTraceId: traceId
         };
       });
       if (activeMermaidKey.value === sessionKey) {
@@ -3520,13 +2648,13 @@ export const useAiStore = defineStore("ai", () => {
       };
       if (drawioSession.value.previewApplied) {
         if (drawioSession.value.compareShowingOriginal) {
-          await replaceDrawioPreview(drawioSession.value.originalXml);
+          await drawioDriver.projectPreview(drawioSession.value.originalXml);
           drawioSession.value = {
             ...drawioSession.value,
             previewShowingProposal: false
           };
         } else {
-          await replaceDrawioPreview(drawioSession.value.proposal);
+          await drawioDriver.projectPreview(drawioSession.value.proposal);
           drawioSession.value = {
             ...drawioSession.value,
             previewShowingProposal: true
@@ -3557,6 +2685,11 @@ export const useAiStore = defineStore("ai", () => {
       requestSequence.value += 1;
       deleteRequestTarget(session.requestToken);
       if (session.runId) {
+        await appendCancelRequestedTrace({
+          traceId: session.debugTraceId,
+          tool: "drawio",
+          session
+        });
         await cancelAiRun({ runId: session.runId });
       }
     } else if (session.conversationId && (session.proposal.trim() || session.error.trim())) {
@@ -3571,8 +2704,7 @@ export const useAiStore = defineStore("ai", () => {
       editorStore.drawioHost &&
       (shouldRestoreVisualSession(session) || session.previewApplied)
     ) {
-      await replaceDrawioPreview(session.originalXml);
-      await editorStore.drawioHost.stageXmlForSave(session.originalXml, "ai-cancel-revert");
+      await drawioDriver.restoreOriginalIfNeeded(session.originalXml);
     }
 
     drawioSession.value = createDefaultDrawioSession();
@@ -3597,8 +2729,7 @@ export const useAiStore = defineStore("ai", () => {
       drawioSession.value.originalXml &&
       editorStore.drawioHost
     ) {
-      await replaceDrawioPreview(drawioSession.value.originalXml);
-      await editorStore.drawioHost.stageXmlForSave(drawioSession.value.originalXml, "ai-cancel-revert");
+      await drawioDriver.restoreOriginalIfNeeded(drawioSession.value.originalXml);
     }
 
     drawioSession.value = {
@@ -3629,10 +2760,24 @@ export const useAiStore = defineStore("ai", () => {
 
   async function validateDrawioProposal(
     source: string,
-    executionPlan: AiExecutionPlanSnapshot | null = drawioSession.value.executionPlan
+    executionPlan: AiExecutionPlanSnapshot | null = drawioSession.value.executionPlan,
+    debugTraceId?: string | null
   ) {
     const nextXml = normalizeAiDrawioXmlProposal(source);
     if (!nextXml) {
+      await appendAiDebugTraceEvent({
+        traceId: debugTraceId,
+        tool: "drawio",
+        stage: executionPlan?.stage ?? null,
+        event: "semantic_validation_completed",
+        payload: {
+          valid: false,
+          message: t("drawio.ai.error.applyUnavailable"),
+          canonicalXmlChars: 0
+        },
+        conversationId: drawioSession.value.conversationId || null,
+        runId: drawioSession.value.runId || null
+      });
       return {
         valid: false,
         message: t("drawio.ai.error.applyUnavailable"),
@@ -3648,6 +2793,19 @@ export const useAiStore = defineStore("ai", () => {
       });
 
       if (!isMeaningfulDrawioDiagram(canonicalXml)) {
+        await appendAiDebugTraceEvent({
+          traceId: debugTraceId,
+          tool: "drawio",
+          stage: executionPlan?.stage ?? null,
+          event: "semantic_validation_completed",
+          payload: {
+            valid: false,
+            message: t("drawio.ai.error.emptyDiagram"),
+            canonicalXmlChars: canonicalXml.length
+          },
+          conversationId: drawioSession.value.conversationId || null,
+          runId: drawioSession.value.runId || null
+        });
         return {
           valid: false,
           message: t("drawio.ai.error.emptyDiagram"),
@@ -3655,7 +2813,26 @@ export const useAiStore = defineStore("ai", () => {
         };
       }
 
-      const semanticValidation = await validateDrawioSemantics(canonicalXml, executionPlan);
+      const semanticValidation = await validateDrawioSemantics(
+        canonicalXml,
+        executionPlan,
+        debugTraceId
+      );
+      await appendAiDebugTraceEvent({
+        traceId: debugTraceId,
+        tool: "drawio",
+        stage: executionPlan?.stage ?? null,
+        event: "semantic_validation_completed",
+        payload: {
+          valid: semanticValidation.valid,
+          message: semanticValidation.repairMessage,
+          selectedLibraries: semanticValidation.selectedLibraries,
+          issues: semanticValidation.issues,
+          canonicalXmlChars: canonicalXml.length
+        },
+        conversationId: drawioSession.value.conversationId || null,
+        runId: drawioSession.value.runId || null
+      });
       if (!semanticValidation.valid) {
         return {
           valid: false,
@@ -3670,6 +2847,19 @@ export const useAiStore = defineStore("ai", () => {
         canonicalXml
       };
     } catch (error) {
+      await appendAiDebugTraceEvent({
+        traceId: debugTraceId,
+        tool: "drawio",
+        stage: executionPlan?.stage ?? null,
+        event: "semantic_validation_completed",
+        payload: {
+          valid: false,
+          message: error instanceof Error ? error.message : String(error),
+          canonicalXmlChars: 0
+        },
+        conversationId: drawioSession.value.conversationId || null,
+        runId: drawioSession.value.runId || null
+      });
       return {
         valid: false,
         message: error instanceof Error ? error.message : String(error),
@@ -3685,7 +2875,8 @@ export const useAiStore = defineStore("ai", () => {
 
     await editorStore.drawioHost.replaceXml({
       xml,
-      title: documentStore.snapshot.name
+      title: documentStore.snapshot.name,
+      waitForChromeReady: false
     });
   }
 
@@ -3751,7 +2942,7 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     setActivePendingProjectedInFloating(true);
-    await replaceDrawioPreview(activeSession.proposal);
+    await drawioDriver.projectPreview(activeSession.proposal);
   }
 
   async function runDrawioRepairAttempt(options: {
@@ -3763,6 +2954,7 @@ export const useAiStore = defineStore("ai", () => {
     inputSourceIds: string[];
     requestToken: number;
     executionPlan: AiExecutionPlanSnapshot | null;
+    debugTraceId?: string | null;
   }) {
     updateDrawioSessionForKey(options.sessionKey, (session) => ({
       ...session,
@@ -3781,26 +2973,31 @@ export const useAiStore = defineStore("ai", () => {
       statusKey: "drawio.ai.status.repairing",
       statusMessageKey: "drawio.ai.status.repairingMessage",
       requiresResolution: false,
-      requestToken: options.requestToken
+      requestToken: options.requestToken,
+      debugTraceId: options.debugTraceId ?? session.debugTraceId
     }));
 
-    const repairPayload = buildAiDrawioRequestPayload({
+    const repairPayload = drawioDriver.buildGeneratePayload({
       prompt: options.prompt,
-      mode: (getDrawioSessionByKey(options.sessionKey)?.mode ?? "modify") === "modify" ? "merge" : "new",
-      currentXml: options.currentXml,
-      previousXml: options.previousXml,
+      mode: getDrawioSessionByKey(options.sessionKey)?.mode ?? "modify",
+      currentContent: options.currentXml,
+      previousContent: options.previousXml,
       validationError: options.validationError,
       inputSourceIds: options.inputSourceIds,
       requestToken: options.requestToken,
-      executionPlanId: options.executionPlan?.executionPlanId,
-      executionSnapshotHash: options.executionPlan?.snapshotHash,
-      executionStage: "repair"
+      executionPlan: options.executionPlan,
+      executionStage: "repair",
+      debugTraceId: options.debugTraceId ?? null
     });
     const result = await generateAiDrawioStream(repairPayload);
-    const proposal = normalizeAiDrawioXmlProposal(
+    const proposal = drawioDriver.sanitizeResult(
       result.drawioXml || getDrawioSessionByKey(options.sessionKey)?.proposal || ""
     );
-    const validation = await validateDrawioProposal(proposal, options.executionPlan);
+    const validation = await validateDrawioProposal(
+      proposal,
+      options.executionPlan,
+      options.debugTraceId
+    );
 
     return {
       result,
@@ -3885,6 +3082,12 @@ export const useAiStore = defineStore("ai", () => {
     if (!sessionKey) {
       return;
     }
+    const traceId = await startAiDebugTrace({
+      tool: "drawio",
+      stage: baseInfo.effectiveStage,
+      session: drawioSession.value,
+      inputSourceIds
+    });
     let supersedingRunId = "";
 
     drawioSession.value = {
@@ -3906,15 +3109,17 @@ export const useAiStore = defineStore("ai", () => {
       statusKey: "drawio.ai.status.generating",
       statusMessageKey: "drawio.ai.status.generatingMessage",
       requiresResolution: false,
-      requestToken
+      requestToken,
+      debugTraceId: traceId
     };
 
     try {
-      const executionPlan = await resolveDrawioExecutionPlan("generate");
+      const executionPlan = await resolveDrawioExecutionPlan(baseInfo.effectiveStage, traceId);
       const firstRunResult = await runFloatingConversationRequest({
         kind: "drawio",
         key: sessionKey,
         stage: baseInfo.effectiveStage,
+        debugTraceId: traceId,
         prompt,
         inputSourceIds,
         currentContent: currentXml,
@@ -3932,30 +3137,34 @@ export const useAiStore = defineStore("ai", () => {
       }
       let finalRun = firstRunResult.run;
       let proposal = normalizeAiDrawioXmlProposal(firstRunResult.run.artifactCandidate || drawioSession.value.proposal);
-      let validation = await validateDrawioProposal(proposal, executionPlan);
+      let validation = await validateDrawioProposal(proposal, executionPlan, traceId);
       let repaired = false;
-
-      let finalizedVersion = await finalizeFloatingConversationArtifact({
-        conversationId: firstRunResult.conversationId,
-        runId: firstRunResult.run.id,
-        content: proposal,
-        canonicalContent: validation.canonicalXml || proposal,
-        valid: validation.valid,
-        validationError: validation.valid ? "" : validation.message
-      });
 
       if (!validation.valid) {
         drawioSession.value = {
           ...drawioSession.value,
           conversationId: firstRunResult.conversationId,
           runId: "",
-          userMessageId: firstRunResult.userMessageId
+          userMessageId: firstRunResult.userMessageId,
+          debugTraceId: traceId
         };
+
+        await appendRepairRequestedTrace({
+          traceId,
+          tool: "drawio",
+          auto: true,
+          previousRunId: firstRunResult.run.id,
+          validationError: validation.message,
+          baseSource,
+          conversationId: firstRunResult.conversationId,
+          runId: firstRunResult.run.id
+        });
 
         const repairRunResult = await runFloatingConversationRequest({
           kind: "drawio",
           key: sessionKey,
           stage: "repair",
+          debugTraceId: traceId,
           prompt,
           inputSourceIds,
           currentContent: currentXml,
@@ -3966,18 +3175,22 @@ export const useAiStore = defineStore("ai", () => {
         });
         finalRun = repairRunResult.run;
         proposal = normalizeAiDrawioXmlProposal(repairRunResult.run.artifactCandidate || getDrawioSessionByKey(sessionKey)?.proposal || "");
-        validation = await validateDrawioProposal(proposal, executionPlan);
+        validation = await validateDrawioProposal(proposal, executionPlan, traceId);
         repaired = true;
 
-        finalizedVersion = await finalizeFloatingConversationArtifact({
-          conversationId: repairRunResult.conversationId,
-          runId: repairRunResult.run.id,
-          content: proposal,
-          canonicalContent: validation.canonicalXml || proposal,
-          valid: validation.valid,
-          validationError: validation.valid ? "" : validation.message
-        });
       }
+
+      const finalizedVersion = await finalizeFloatingConversationArtifact({
+        conversationId: firstRunResult.conversationId,
+        runId: finalRun.id,
+        debugTraceId: traceId,
+        tool: "drawio",
+        stage: repaired ? "repair" : baseInfo.effectiveStage,
+        content: proposal,
+        canonicalContent: validation.canonicalXml || proposal,
+        valid: validation.valid,
+        validationError: validation.valid ? "" : validation.message
+      });
 
       if (shouldPreservePendingSuccess(basePendingArtifact, baseSource, validation.valid)) {
         restorePendingArtifactSupersede(scopeKey, supersedingRunId);
@@ -4002,7 +3215,8 @@ export const useAiStore = defineStore("ai", () => {
             statusKey: "drawio.ai.status.valid",
             statusMessageKey: "drawio.ai.status.validMessage",
             requiresResolution: !session.panelCollapsed,
-            model: finalRun.model
+            model: finalRun.model,
+            debugTraceId: traceId
           };
         });
         setActivePendingProjectedInFloating(!drawioSession.value.panelCollapsed);
@@ -4013,7 +3227,8 @@ export const useAiStore = defineStore("ai", () => {
         ...drawioSession.value,
         conversationId: firstRunResult.conversationId,
         runId: finalRun.id,
-        userMessageId: firstRunResult.userMessageId
+        userMessageId: firstRunResult.userMessageId,
+        debugTraceId: traceId
       };
       await finalizeDrawioPreviewSession({
         sessionKey,
@@ -4056,7 +3271,8 @@ export const useAiStore = defineStore("ai", () => {
             error: "",
             statusKey: "drawio.ai.status.valid",
             statusMessageKey: "drawio.ai.status.validMessage",
-            requiresResolution: !session.panelCollapsed
+            requiresResolution: !session.panelCollapsed,
+            debugTraceId: traceId
           };
         }
 
@@ -4073,7 +3289,8 @@ export const useAiStore = defineStore("ai", () => {
           error: error instanceof Error ? error.message : String(error),
           thinkingText: "",
           statusKey: "drawio.ai.status.invalid",
-          statusMessageKey: "drawio.ai.status.invalidMessage"
+          statusMessageKey: "drawio.ai.status.invalidMessage",
+          debugTraceId: traceId
         };
       });
     }
@@ -4092,7 +3309,7 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     const nextShowingOriginal = !session.compareShowingOriginal;
-    await replaceDrawioPreview(nextShowingOriginal ? session.originalXml : session.proposal);
+    await drawioDriver.projectPreview(nextShowingOriginal ? session.originalXml : session.proposal);
     drawioSession.value = {
       ...drawioSession.value,
       compareShowingOriginal: nextShowingOriginal,
@@ -4115,10 +3332,17 @@ export const useAiStore = defineStore("ai", () => {
     const currentXml = session.mode === "modify" ? session.originalXml : "";
     const sessionKey = activeDrawioKey.value;
     const scopeKey = activeAiScopeKey.value;
+    const inputSourceIds = collectInputSourceIds(session);
     let supersedingRunId = "";
     if (!sessionKey) {
       return;
     }
+    const traceId = await startAiDebugTrace({
+      tool: "drawio",
+      stage: "repair",
+      session,
+      inputSourceIds
+    });
 
     drawioSession.value = {
       ...drawioSession.value,
@@ -4126,17 +3350,29 @@ export const useAiStore = defineStore("ai", () => {
       generating: true,
       composerMode: "default",
       adjustmentError: "",
-      requiresResolution: false
+      requiresResolution: false,
+      debugTraceId: traceId
     };
 
     try {
-      const executionPlan = session.executionPlan ?? await resolveDrawioExecutionPlan("repair");
+      const executionPlan = session.executionPlan ?? await resolveDrawioExecutionPlan("repair", traceId);
+      await appendRepairRequestedTrace({
+        traceId,
+        tool: "drawio",
+        auto: false,
+        previousRunId: session.runId || null,
+        validationError: session.error,
+        baseSource: "pending-artifact",
+        conversationId: session.conversationId || null,
+        runId: session.runId || null
+      });
       const repairRunResult = await runFloatingConversationRequest({
         kind: "drawio",
         key: sessionKey,
         stage: "repair",
+        debugTraceId: traceId,
         prompt: session.prompt.trim(),
-        inputSourceIds: collectInputSourceIds(session),
+        inputSourceIds,
         currentContent: currentXml,
         previousContent: session.proposal,
         validationError: session.error,
@@ -4146,11 +3382,14 @@ export const useAiStore = defineStore("ai", () => {
       supersedingRunId = repairRunResult.run.id;
       markPendingArtifactSuperseded(scopeKey, repairRunResult.run.id);
       const proposal = normalizeAiDrawioXmlProposal(repairRunResult.run.artifactCandidate || getDrawioSessionByKey(sessionKey)?.proposal || "");
-      const validation = await validateDrawioProposal(proposal, executionPlan);
+      const validation = await validateDrawioProposal(proposal, executionPlan, traceId);
 
       const finalizedVersion = await finalizeFloatingConversationArtifact({
         conversationId: repairRunResult.conversationId,
         runId: repairRunResult.run.id,
+        debugTraceId: traceId,
+        tool: "drawio",
+        stage: "repair",
         content: proposal,
         canonicalContent: validation.canonicalXml || proposal,
         valid: validation.valid,
@@ -4161,7 +3400,8 @@ export const useAiStore = defineStore("ai", () => {
         ...drawioSession.value,
         conversationId: repairRunResult.conversationId,
         runId: repairRunResult.run.id,
-        userMessageId: repairRunResult.userMessageId
+        userMessageId: repairRunResult.userMessageId,
+        debugTraceId: traceId
       };
 
       await finalizeDrawioPreviewSession({
@@ -4207,7 +3447,8 @@ export const useAiStore = defineStore("ai", () => {
           thinkingText: "",
           statusKey: "drawio.ai.status.invalid",
           statusMessageKey: "drawio.ai.status.invalidMessage",
-          requestToken
+          requestToken,
+          debugTraceId: traceId
         };
       });
     }
@@ -4223,12 +3464,12 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     if (drawioSession.value.compareShowingOriginal) {
-      await replaceDrawioPreview(drawioSession.value.proposal);
+      await drawioDriver.projectPreview(drawioSession.value.proposal);
     }
 
     const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
     useAiRuntimeStore().clearRestoreUndo();
-    await editorStore.drawioHost.stageXmlForSave(drawioSession.value.proposal, "ai-apply");
+    await drawioDriver.applyProposal(drawioSession.value.proposal);
     await appendFloatingOutcomeTrace(drawioSession.value.conversationId, "artifact_applied");
     await releaseSourceIds(collectInputSourceIds(drawioSession.value));
     clearActivePendingArtifact();
@@ -4329,27 +3570,18 @@ export const useAiStore = defineStore("ai", () => {
         })
       };
       if (mindmapSession.value.previewApplied) {
-        const { parseMindmapDocumentText } = await loadMindmapModule();
         if (mindmapSession.value.compareShowingOriginal) {
-          await replaceMindmapPreviewDocument(parseMindmapDocumentText(mindmapSession.value.originalSource));
+          await mindmapDriver.restoreOriginalIfNeeded(mindmapSession.value.originalSource);
           mindmapSession.value = {
             ...mindmapSession.value,
             previewShowingProposal: false
           };
         } else {
-          const previewValidation = await validateMindmapProposal(
-            mindmapSession.value.proposal,
-            mindmapSession.value.originalSource
-              ? parseMindmapDocumentText(mindmapSession.value.originalSource)
-              : null
-          );
-          if (previewValidation.valid && previewValidation.document) {
-            await replaceMindmapPreviewDocument(previewValidation.document);
-            mindmapSession.value = {
-              ...mindmapSession.value,
-              previewShowingProposal: true
-            };
-          }
+          await mindmapDriver.projectPreview(mindmapSession.value.proposal);
+          mindmapSession.value = {
+            ...mindmapSession.value,
+            previewShowingProposal: true
+          };
         }
         setActivePendingProjectedInFloating(true);
       } else {
@@ -4378,6 +3610,11 @@ export const useAiStore = defineStore("ai", () => {
       requestSequence.value += 1;
       deleteRequestTarget(session.requestToken);
       if (session.runId) {
+        await appendCancelRequestedTrace({
+          traceId: session.debugTraceId,
+          tool: "mindmap",
+          session
+        });
         await cancelAiRun({ runId: session.runId });
       }
     } else if (session.conversationId && (session.proposal.trim() || session.error.trim())) {
@@ -4392,7 +3629,7 @@ export const useAiStore = defineStore("ai", () => {
       session.originalSource &&
       editorStore.mindmapHost
     ) {
-      await replaceMindmapPreviewDocument(parseMindmapDocumentText(session.originalSource));
+      await mindmapDriver.restoreOriginalIfNeeded(session.originalSource);
     }
 
     mindmapSession.value = createDefaultMindmapSession();
@@ -4417,8 +3654,7 @@ export const useAiStore = defineStore("ai", () => {
       mindmapSession.value.originalSource &&
       editorStore.mindmapHost
     ) {
-      const { parseMindmapDocumentText } = await loadMindmapModule();
-      await replaceMindmapPreviewDocument(parseMindmapDocumentText(mindmapSession.value.originalSource));
+      await mindmapDriver.restoreOriginalIfNeeded(mindmapSession.value.originalSource);
     }
 
     mindmapSession.value = {
@@ -4564,7 +3800,7 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     setActivePendingProjectedInFloating(true);
-    await replaceMindmapPreviewDocument(validation.document);
+    await mindmapDriver.projectPreview(activeSession.proposal);
   }
 
   async function runMindmapRepairAttempt(options: {
@@ -4576,6 +3812,7 @@ export const useAiStore = defineStore("ai", () => {
     inputSourceIds: string[];
     requestToken: number;
     originalDocument: unknown | null;
+    debugTraceId?: string | null;
   }) {
     updateMindmapSessionForKey(options.sessionKey, (session) => ({
       ...session,
@@ -4594,20 +3831,24 @@ export const useAiStore = defineStore("ai", () => {
       statusKey: "mindmap.ai.status.repairing",
       statusMessageKey: "mindmap.ai.status.repairingMessage",
       requiresResolution: false,
-      requestToken: options.requestToken
+      requestToken: options.requestToken,
+      debugTraceId: options.debugTraceId ?? session.debugTraceId
     }));
 
-    const repairPayload = buildAiMindmapRequestPayload({
+    const repairPayload = mindmapDriver.buildGeneratePayload({
       prompt: options.prompt,
-      mode: (getMindmapSessionByKey(options.sessionKey)?.mode ?? "modify") === "modify" ? "merge" : "new",
-      currentMarkdown: options.currentMarkdown,
-      previousMarkdown: options.previousMarkdown,
+      mode: getMindmapSessionByKey(options.sessionKey)?.mode ?? "modify",
+      currentContent: options.currentMarkdown,
+      previousContent: options.previousMarkdown,
       validationError: options.validationError,
       inputSourceIds: options.inputSourceIds,
-      requestToken: options.requestToken
+      requestToken: options.requestToken,
+      debugTraceId: options.debugTraceId ?? null
     });
     const result = await generateAiMindmapStream(repairPayload);
-    const proposal = sanitizeAiMindmapMarkdown(result.mindmapMarkdown || getMindmapSessionByKey(options.sessionKey)?.proposal || "");
+    const proposal = mindmapDriver.sanitizeResult(
+      result.mindmapMarkdown || getMindmapSessionByKey(options.sessionKey)?.proposal || ""
+    );
     const validation = await validateMindmapProposal(proposal, options.originalDocument);
 
     return {
@@ -4697,6 +3938,12 @@ export const useAiStore = defineStore("ai", () => {
     if (!sessionKey) {
       return;
     }
+    const traceId = await startAiDebugTrace({
+      tool: "mindmap",
+      stage: baseInfo.effectiveStage,
+      session: mindmapSession.value,
+      inputSourceIds
+    });
     let supersedingRunId = "";
 
     mindmapSession.value = {
@@ -4718,7 +3965,8 @@ export const useAiStore = defineStore("ai", () => {
       statusKey: "mindmap.ai.status.generating",
       statusMessageKey: "mindmap.ai.status.generatingMessage",
       requiresResolution: false,
-      requestToken
+      requestToken,
+      debugTraceId: traceId
     };
 
     try {
@@ -4726,6 +3974,7 @@ export const useAiStore = defineStore("ai", () => {
         kind: "mindmap",
         key: sessionKey,
         stage: baseInfo.effectiveStage,
+        debugTraceId: traceId,
         prompt,
         inputSourceIds,
         currentContent: currentMarkdown,
@@ -4745,27 +3994,31 @@ export const useAiStore = defineStore("ai", () => {
       let validation = await validateMindmapProposal(proposal, originalDocument);
       let repaired = false;
 
-      let finalizedVersion = await finalizeFloatingConversationArtifact({
-        conversationId: firstRunResult.conversationId,
-        runId: firstRunResult.run.id,
-        content: proposal,
-        canonicalContent: validation.canonicalMarkdown || proposal,
-        valid: validation.valid,
-        validationError: validation.valid ? "" : validation.message
-      });
-
       if (!validation.valid) {
         mindmapSession.value = {
           ...mindmapSession.value,
           conversationId: firstRunResult.conversationId,
           runId: "",
-          userMessageId: firstRunResult.userMessageId
+          userMessageId: firstRunResult.userMessageId,
+          debugTraceId: traceId
         };
+
+        await appendRepairRequestedTrace({
+          traceId,
+          tool: "mindmap",
+          auto: true,
+          previousRunId: firstRunResult.run.id,
+          validationError: validation.message,
+          baseSource,
+          conversationId: firstRunResult.conversationId,
+          runId: firstRunResult.run.id
+        });
 
         const repairRunResult = await runFloatingConversationRequest({
           kind: "mindmap",
           key: sessionKey,
           stage: "repair",
+          debugTraceId: traceId,
           prompt,
           inputSourceIds,
           currentContent: currentMarkdown,
@@ -4778,15 +4031,19 @@ export const useAiStore = defineStore("ai", () => {
         validation = await validateMindmapProposal(proposal, originalDocument);
         repaired = true;
 
-        finalizedVersion = await finalizeFloatingConversationArtifact({
-          conversationId: repairRunResult.conversationId,
-          runId: repairRunResult.run.id,
-          content: proposal,
-          canonicalContent: validation.canonicalMarkdown || proposal,
-          valid: validation.valid,
-          validationError: validation.valid ? "" : validation.message
-        });
       }
+
+      const finalizedVersion = await finalizeFloatingConversationArtifact({
+        conversationId: firstRunResult.conversationId,
+        runId: finalRun.id,
+        debugTraceId: traceId,
+        tool: "mindmap",
+        stage: repaired ? "repair" : baseInfo.effectiveStage,
+        content: proposal,
+        canonicalContent: validation.canonicalMarkdown || proposal,
+        valid: validation.valid,
+        validationError: validation.valid ? "" : validation.message
+      });
 
       if (shouldPreservePendingSuccess(basePendingArtifact, baseSource, validation.valid)) {
         restorePendingArtifactSupersede(scopeKey, supersedingRunId);
@@ -4811,7 +4068,8 @@ export const useAiStore = defineStore("ai", () => {
             statusKey: "mindmap.ai.status.valid",
             statusMessageKey: "mindmap.ai.status.validMessage",
             requiresResolution: !session.panelCollapsed,
-            model: finalRun.model
+            model: finalRun.model,
+            debugTraceId: traceId
           };
         });
         setActivePendingProjectedInFloating(!mindmapSession.value.panelCollapsed);
@@ -4822,7 +4080,8 @@ export const useAiStore = defineStore("ai", () => {
         ...mindmapSession.value,
         conversationId: firstRunResult.conversationId,
         runId: finalRun.id,
-        userMessageId: firstRunResult.userMessageId
+        userMessageId: firstRunResult.userMessageId,
+        debugTraceId: traceId
       };
       await finalizeMindmapPreviewSession({
         sessionKey,
@@ -4865,7 +4124,8 @@ export const useAiStore = defineStore("ai", () => {
             error: "",
             statusKey: "mindmap.ai.status.valid",
             statusMessageKey: "mindmap.ai.status.validMessage",
-            requiresResolution: !session.panelCollapsed
+            requiresResolution: !session.panelCollapsed,
+            debugTraceId: traceId
           };
         }
 
@@ -4882,7 +4142,8 @@ export const useAiStore = defineStore("ai", () => {
           error: error instanceof Error ? error.message : String(error),
           thinkingText: "",
           statusKey: "mindmap.ai.status.invalid",
-          statusMessageKey: "mindmap.ai.status.invalidMessage"
+          statusMessageKey: "mindmap.ai.status.invalidMessage",
+          debugTraceId: traceId
         };
       });
     }
@@ -4900,20 +4161,12 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
-    const { parseMindmapDocumentText } = await loadMindmapModule();
     const nextShowingOriginal = !session.compareShowingOriginal;
 
     if (nextShowingOriginal) {
-      await replaceMindmapPreviewDocument(parseMindmapDocumentText(session.originalSource));
+      await mindmapDriver.restoreOriginalIfNeeded(session.originalSource);
     } else {
-      const originalDocument = session.originalSource
-        ? parseMindmapDocumentText(session.originalSource)
-        : null;
-      const validation = await validateMindmapProposal(session.proposal, originalDocument);
-      if (!validation.valid || !validation.document) {
-        throw new Error(validation.message || t("mindmap.ai.error.applyUnavailable"));
-      }
-      await replaceMindmapPreviewDocument(validation.document);
+      await mindmapDriver.projectPreview(session.proposal);
     }
 
     mindmapSession.value = {
@@ -4942,10 +4195,17 @@ export const useAiStore = defineStore("ai", () => {
       : null;
     const sessionKey = activeMindmapKey.value;
     const scopeKey = activeAiScopeKey.value;
+    const inputSourceIds = collectInputSourceIds(session);
     let supersedingRunId = "";
     if (!sessionKey) {
       return;
     }
+    const traceId = await startAiDebugTrace({
+      tool: "mindmap",
+      stage: "repair",
+      session,
+      inputSourceIds
+    });
 
     mindmapSession.value = {
       ...mindmapSession.value,
@@ -4953,16 +4213,29 @@ export const useAiStore = defineStore("ai", () => {
       generating: true,
       composerMode: "default",
       adjustmentError: "",
-      requiresResolution: false
+      requiresResolution: false,
+      debugTraceId: traceId
     };
 
     try {
+      await appendRepairRequestedTrace({
+        traceId,
+        tool: "mindmap",
+        auto: false,
+        previousRunId: session.runId || null,
+        validationError: session.error,
+        baseSource: "pending-artifact",
+        conversationId: session.conversationId || null,
+        runId: session.runId || null
+      });
+
       const repairRunResult = await runFloatingConversationRequest({
         kind: "mindmap",
         key: sessionKey,
         stage: "repair",
+        debugTraceId: traceId,
         prompt: session.prompt.trim(),
-        inputSourceIds: collectInputSourceIds(session),
+        inputSourceIds,
         currentContent: currentMarkdown,
         previousContent: session.proposal,
         validationError: session.error,
@@ -4976,6 +4249,9 @@ export const useAiStore = defineStore("ai", () => {
       const finalizedVersion = await finalizeFloatingConversationArtifact({
         conversationId: repairRunResult.conversationId,
         runId: repairRunResult.run.id,
+        debugTraceId: traceId,
+        tool: "mindmap",
+        stage: "repair",
         content: proposal,
         canonicalContent: validation.canonicalMarkdown || proposal,
         valid: validation.valid,
@@ -4986,7 +4262,8 @@ export const useAiStore = defineStore("ai", () => {
         ...mindmapSession.value,
         conversationId: repairRunResult.conversationId,
         runId: repairRunResult.run.id,
-        userMessageId: repairRunResult.userMessageId
+        userMessageId: repairRunResult.userMessageId,
+        debugTraceId: traceId
       };
 
       await finalizeMindmapPreviewSession({
@@ -5032,7 +4309,8 @@ export const useAiStore = defineStore("ai", () => {
           thinkingText: "",
           statusKey: "mindmap.ai.status.invalid",
           statusMessageKey: "mindmap.ai.status.invalidMessage",
-          requestToken
+          requestToken,
+          debugTraceId: traceId
         };
       });
     }
@@ -5048,20 +4326,12 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     if (mindmapSession.value.compareShowingOriginal) {
-      const { parseMindmapDocumentText } = await loadMindmapModule();
-      const originalDocument = mindmapSession.value.originalSource
-        ? parseMindmapDocumentText(mindmapSession.value.originalSource)
-        : null;
-      const validation = await validateMindmapProposal(mindmapSession.value.proposal, originalDocument);
-      if (!validation.valid || !validation.document) {
-        return;
-      }
-      await replaceMindmapPreviewDocument(validation.document);
+      await mindmapDriver.projectPreview(mindmapSession.value.proposal);
     }
 
     const { useAiRuntimeStore } = await import("@/stores/aiRuntime");
     useAiRuntimeStore().clearRestoreUndo();
-    await documentStore.persistExternalSource(editorStore.mindmapHost.serializeDocument());
+    await mindmapDriver.applyProposal(mindmapSession.value.proposal);
     await appendFloatingOutcomeTrace(mindmapSession.value.conversationId, "artifact_applied");
     await releaseSourceIds(collectInputSourceIds(mindmapSession.value));
     clearActivePendingArtifact();
@@ -5091,7 +4361,7 @@ export const useAiStore = defineStore("ai", () => {
   });
 
   function getCurrentAiShellScopeKey() {
-    return buildAiShellScopeKey(documentStore.snapshot.kind, documentStore.snapshot.path);
+    return buildSessionShellScopeKey(documentStore.snapshot.kind, documentStore.snapshot.path);
   }
 
   async function openActiveContextualAi() {
@@ -5403,8 +4673,9 @@ export const useAiStore = defineStore("ai", () => {
     markPendingArtifactSupersededForCurrentFile: (runId: string) =>
       markPendingArtifactSuperseded(activeAiScopeKey.value, runId),
     restorePendingArtifactSupersede,
-    syncCopilotRunStart: syncSessionForCopilotRunStart,
-    syncCopilotRunFailure: syncSessionForCopilotRunFailure,
+    syncCopilotRunStart: sessionStore.syncCopilotRunStart,
+    syncCopilotArtifactFinalized: sessionStore.syncCopilotArtifactFinalizedState,
+    syncCopilotRunFailure: sessionStore.syncCopilotRunFailure,
     collapseMermaidInline,
     handleMermaidDraftChange,
     acceptMermaidInline,

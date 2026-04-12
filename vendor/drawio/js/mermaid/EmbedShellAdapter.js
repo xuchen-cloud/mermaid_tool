@@ -510,6 +510,168 @@
         windowInstance.div.setAttribute('data-mermaid-role', 'panel-window');
     }
 
+    function inferPanelRoleFromChrome(windowInstance) {
+        if (windowInstance == null) {
+            return null;
+        }
+
+        var panelRole = null;
+
+        if (windowInstance.div != null) {
+            panelRole = windowInstance.div.getAttribute('data-mermaid-panel');
+
+            if (panelRole === 'shapes' || panelRole === 'format') {
+                return panelRole;
+            }
+
+            var railButton = windowInstance.div._mermaidToggleRail != null
+                ? windowInstance.div._mermaidToggleRail._mermaidToggleButton
+                : null;
+            panelRole = railButton != null && railButton.dataset != null
+                ? railButton.dataset.panelRole
+                : null;
+
+            if (panelRole === 'shapes' || panelRole === 'format') {
+                return panelRole;
+            }
+        }
+
+        var panelToggle = windowInstance.title != null
+            ? windowInstance.title.querySelector('[data-mermaid-role="panel-header-toggle"]')
+            : null;
+        panelRole = panelToggle != null && panelToggle.dataset != null
+            ? panelToggle.dataset.panelRole
+            : null;
+
+        if (panelRole === 'shapes' || panelRole === 'format') {
+            return panelRole;
+        }
+
+        var titleText = normalizeText(windowInstance.title != null ? windowInstance.title.textContent : '');
+        var shapesTitle = getLocalizedLabel('shapes', 'Shapes');
+        var formatTitle = getLocalizedLabel('format', 'Format');
+
+        if (titleText === shapesTitle || titleText.indexOf(shapesTitle + ' ') === 0) {
+            return 'shapes';
+        }
+
+        if (titleText === formatTitle || titleText.indexOf(formatTitle + ' ') === 0) {
+            return 'format';
+        }
+
+        return null;
+    }
+
+    function resolveMermaidChromePanelRole(windowInstance) {
+        if (windowInstance == null) {
+            return null;
+        }
+
+        if (windowInstance._mermaidPanelRole === 'shapes' || windowInstance._mermaidPanelRole === 'format') {
+            return windowInstance._mermaidPanelRole;
+        }
+
+        return inferPanelRoleFromChrome(windowInstance);
+    }
+
+    function resolveMermaidChromeDockTarget(windowInstance) {
+        if (windowInstance == null || windowInstance.div == null) {
+            return null;
+        }
+
+        if (windowInstance.div.classList.contains('mermaid-docked-left')) {
+            return 'left';
+        }
+
+        if (windowInstance.div.classList.contains('mermaid-docked-right')) {
+            return 'right';
+        }
+
+        var dockTarget = windowInstance.div.getAttribute('data-mermaid-panel-dock');
+        return dockTarget === 'left' || dockTarget === 'right' ? dockTarget : null;
+    }
+
+    function hasMermaidPanelHeaderToggle(windowInstance) {
+        return windowInstance != null &&
+            windowInstance.title != null &&
+            windowInstance.title.querySelector('[data-mermaid-role="panel-header-toggle"]') != null;
+    }
+
+    function hasMermaidToggleRailButton(windowInstance) {
+        return windowInstance != null &&
+            windowInstance.div != null &&
+            isElement(windowInstance.div._mermaidToggleRail) &&
+            isElement(windowInstance.div._mermaidToggleRail._mermaidToggleButton);
+    }
+
+    function syncGlobalMermaidChromeReady(editorUi) {
+        var htmlRoot = document != null ? document.documentElement : null;
+        var body = document != null ? document.body : null;
+        var chromeMode = 'pending';
+
+        if (editorUi == null) {
+            if (htmlRoot != null) {
+                htmlRoot.setAttribute('data-mermaid-chrome-ready', 'false');
+                htmlRoot.setAttribute('data-mermaid-chrome-mode', chromeMode);
+            }
+
+            if (body != null) {
+                body.setAttribute('data-mermaid-chrome-ready', 'false');
+                body.setAttribute('data-mermaid-chrome-mode', chromeMode);
+            }
+
+            return;
+        }
+
+        var shapesWindow = editorUi.sidebarWindow != null ? editorUi.sidebarWindow.window : null;
+        var formatWindow = editorUi.formatWindow != null ? editorUi.formatWindow.window : null;
+        var fullChromeReady = shapesWindow != null &&
+            formatWindow != null &&
+            resolveMermaidChromePanelRole(shapesWindow) === 'shapes' &&
+            resolveMermaidChromePanelRole(formatWindow) === 'format' &&
+            resolveMermaidChromeDockTarget(shapesWindow) === 'left' &&
+            resolveMermaidChromeDockTarget(formatWindow) === 'right' &&
+            hasMermaidPanelHeaderToggle(shapesWindow) &&
+            hasMermaidPanelHeaderToggle(formatWindow) &&
+            hasMermaidToggleRailButton(shapesWindow) &&
+            hasMermaidToggleRailButton(formatWindow);
+        var minimalShellReady = editorUi.diagramContainer != null &&
+            document != null &&
+            document.querySelector('[data-mermaid-role="toolbar-menu"]') != null &&
+            document.querySelector('[data-mermaid-role="toolbar-insert"]') != null;
+        var nextReady = minimalShellReady || fullChromeReady;
+
+        if (fullChromeReady) {
+            chromeMode = 'full';
+        } else if (minimalShellReady) {
+            chromeMode = 'minimal';
+        }
+
+        editorUi._mermaidChromeReady = nextReady;
+
+        if (htmlRoot != null) {
+            htmlRoot.setAttribute('data-mermaid-chrome-ready', nextReady ? 'true' : 'false');
+            htmlRoot.setAttribute('data-mermaid-chrome-mode', chromeMode);
+        }
+
+        if (body != null) {
+            body.setAttribute('data-mermaid-chrome-ready', nextReady ? 'true' : 'false');
+            body.setAttribute('data-mermaid-chrome-mode', chromeMode);
+        }
+
+        if (nextReady && editorUi._mermaidChromeReadyNotified !== true) {
+            editorUi._mermaidChromeReadyNotified = true;
+
+            if (global.parent != null && typeof global.parent.postMessage === 'function') {
+                global.parent.postMessage(JSON.stringify({
+                    event: 'mermaidChromeReady'
+                }), '*');
+            }
+        } else if (!nextReady) {
+            editorUi._mermaidChromeReadyNotified = false;
+        }
+    }
+
     function initLayoutOverrides() {
         if (typeof mxWindow === 'undefined' || !mxWindow.prototype || typeof mxWindow.prototype.setLocation !== 'function') {
             global.setTimeout(initLayoutOverrides, 50);
@@ -534,6 +696,9 @@
         var railButtonInset = 6;
         var railButtonTop = 10;
         var railButtonSize = 28;
+        var managedPanelMinWidth = 120;
+        var defaultShapesPanelWidth = 212;
+        var defaultFormatPanelWidth = 240;
         var defaultLayoutState = {
             safeInsetLeft: 0,
             safeInsetRight: 0,
@@ -575,13 +740,39 @@
             return normalizedState;
         }
 
+        function getDefaultManagedWindowWidth(windowInstance, fallbackWidth) {
+            if (isFinite(fallbackWidth) && fallbackWidth >= managedPanelMinWidth) {
+                return fallbackWidth;
+            }
+
+            return getManagedPanelRole(windowInstance) === 'format'
+                ? defaultFormatPanelWidth
+                : defaultShapesPanelWidth;
+        }
+
+        function getValidManagedWindowWidth(width) {
+            return isFinite(width) && width >= managedPanelMinWidth ? width : null;
+        }
+
+        function rememberManagedWindowWidth(windowInstance, width) {
+            var nextWidth = getValidManagedWindowWidth(width);
+
+            if (windowInstance == null || windowInstance.div == null || nextWidth == null) {
+                return;
+            }
+
+            windowInstance.div._mermaidExpandedWidth = nextWidth;
+        }
+
         function getManagedWindowWidth(windowInstance, fallbackWidth) {
-            return windowInstance != null && windowInstance.div != null
-                ? (windowInstance.div._mermaidExpandedWidth ||
-                    parseInt(windowInstance.div.style.width, 10) ||
-                    windowInstance.div.offsetWidth ||
-                    fallbackWidth)
-                : fallbackWidth;
+            if (windowInstance == null || windowInstance.div == null) {
+                return getDefaultManagedWindowWidth(windowInstance, fallbackWidth);
+            }
+
+            return getValidManagedWindowWidth(windowInstance.div._mermaidExpandedWidth) ||
+                getValidManagedWindowWidth(parseInt(windowInstance.div.style.width, 10)) ||
+                getValidManagedWindowWidth(windowInstance.div.offsetWidth) ||
+                getDefaultManagedWindowWidth(windowInstance, fallbackWidth);
         }
 
         function getMermaidViewportWidth() {
@@ -638,15 +829,7 @@
                 return windowInstance._mermaidPanelRole;
             }
 
-            var titleText = normalizeText(windowInstance.title != null ? windowInstance.title.textContent : '');
-            var shapesTitle = getLocalizedLabel('shapes', 'Shapes');
-            var formatTitle = getLocalizedLabel('format', 'Format');
-
-            if (titleText === shapesTitle) {
-                windowInstance._mermaidPanelRole = 'shapes';
-            } else if (titleText === formatTitle) {
-                windowInstance._mermaidPanelRole = 'format';
-            }
+            windowInstance._mermaidPanelRole = inferPanelRoleFromChrome(windowInstance);
 
             markPanelWindow(windowInstance, windowInstance._mermaidPanelRole || null);
             return windowInstance._mermaidPanelRole || null;
@@ -693,8 +876,8 @@
                 return;
             }
 
-            if (windowInstance.isVisible() && windowInstance.div.offsetWidth > 50) {
-                windowInstance.div._mermaidExpandedWidth = windowInstance.div.offsetWidth;
+            if (windowInstance.isVisible()) {
+                rememberManagedWindowWidth(windowInstance, windowInstance.div.offsetWidth);
             }
 
             var actionName = getManagedPanelRole(windowInstance) === 'shapes' ? 'toggleShapes' : 'format';
@@ -708,62 +891,24 @@
             }
         }
 
-        function getToggleRailPointerPosition(e) {
-            if (e == null) {
-                return null;
-            }
-
-            if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
-                return {
-                    x: e.clientX,
-                    y: e.clientY
-                };
-            }
-
-            var touch = e.touches != null && e.touches.length > 0
-                ? e.touches[0]
-                : (e.changedTouches != null && e.changedTouches.length > 0 ? e.changedTouches[0] : null);
-
-            if (touch != null && typeof touch.clientX === 'number' && typeof touch.clientY === 'number') {
-                return {
-                    x: touch.clientX,
-                    y: touch.clientY
-                };
-            }
-
-            return null;
-        }
-
-        function isToggleRailButtonHit(rail, e) {
-            if (!isElement(rail)) {
-                return false;
-            }
-
-            var pointerPosition = getToggleRailPointerPosition(e);
-
-            if (pointerPosition == null) {
-                return false;
-            }
-
-            var rect = rail.getBoundingClientRect();
-            var buttonLeft = rail.dataset.side === 'right'
-                ? rect.right - railButtonInset - railButtonSize
-                : rect.left + railButtonInset;
-            var buttonTop = rect.top + railButtonTop;
-
-            return (
-                pointerPosition.x >= buttonLeft &&
-                pointerPosition.x <= buttonLeft + railButtonSize &&
-                pointerPosition.y >= buttonTop &&
-                pointerPosition.y <= buttonTop + railButtonSize
-            );
-        }
-
         function isKeyboardToggleEvent(e) {
             return e != null && e.type === 'keydown' && (e.key === 'Enter' || e.key === ' ');
         }
 
-        function toggleManagedPanelVisibilityFromRail(windowInstance, e) {
+        function isManagedPanelRailButtonEvent(rail, e) {
+            if (!isElement(rail) || e == null) {
+                return false;
+            }
+
+            var toggleButton = rail._mermaidToggleButton || null;
+            var eventTarget = e.target;
+
+            return isElement(toggleButton) &&
+                isElement(eventTarget) &&
+                (eventTarget === toggleButton || toggleButton.contains(eventTarget));
+        }
+
+        function activateManagedPanelRail(windowInstance, e) {
             var rail = windowInstance != null && windowInstance.div != null
                 ? windowInstance.div._mermaidToggleRail
                 : null;
@@ -773,7 +918,11 @@
                 return;
             }
 
-            if (windowInstance.isVisible() || isKeyboardToggleEvent(e) || isToggleRailButtonHit(rail, e)) {
+            if (isManagedPanelRailButtonEvent(rail, e)) {
+                return;
+            }
+
+            if (rail.dataset.state === 'expanded') {
                 toggleManagedPanelVisibility(windowInstance, e);
                 return;
             }
@@ -887,6 +1036,23 @@
             }
         }
 
+        function hasPanelHeaderToggle(windowInstance) {
+            return windowInstance != null &&
+                windowInstance.title != null &&
+                windowInstance.title.querySelector('[data-mermaid-role="panel-header-toggle"]') != null;
+        }
+
+        function hasToggleRailButton(windowInstance) {
+            return windowInstance != null &&
+                windowInstance.div != null &&
+                isElement(windowInstance.div._mermaidToggleRail) &&
+                isElement(windowInstance.div._mermaidToggleRail._mermaidToggleButton);
+        }
+
+        function syncMermaidChromeReady(editorUi) {
+            syncGlobalMermaidChromeReady(editorUi);
+        }
+
         function updateEditorUiLayout(editorUi) {
             if (editorUi == null || editorUi.diagramContainer == null) {
                 return;
@@ -964,10 +1130,13 @@
             }
 
             var rail = windowInstance.div._mermaidToggleRail;
+            var railButton = rail._mermaidToggleButton || null;
             var isVisible = visibleState != null ? visibleState : windowInstance.isVisible();
             var layoutState = getMermaidLayoutState();
             var railWidth = layoutState.railWidth;
+            var collapsedRailHitWidth = Math.max(railWidth, railButtonInset * 2 + railButtonSize);
             var panelWidth = getManagedWindowWidth(windowInstance, dockTarget === 'right' ? 240 : 212);
+            var panelRole = getManagedPanelRole(windowInstance);
 
             if (dockTarget == null) {
                 rail.style.display = 'none';
@@ -975,18 +1144,29 @@
             }
 
             rail.style.display = 'block';
-            rail.dataset.role = getManagedPanelRole(windowInstance);
+            rail.dataset.role = panelRole;
             rail.dataset.side = dockTarget;
             rail.dataset.state = isVisible ? 'expanded' : 'collapsed';
             rail.dataset.nested = (
                 (dockTarget === 'left' && layoutState.safeInsetLeft > 0) ||
                 (dockTarget === 'right' && layoutState.safeInsetRight > 0)
             ) ? 'true' : 'false';
-            rail.title = getPanelToggleLabel(getManagedPanelRole(windowInstance), isVisible);
+            rail.title = isVisible ? getPanelToggleLabel(panelRole, true) : '';
             rail.setAttribute('aria-label', rail.title);
+            rail.tabIndex = isVisible ? 0 : -1;
             rail.style.top = dockedToolbarTop + 'px';
             rail.style.height = Math.max(0, global.innerHeight - dockedToolbarTop) + 'px';
-            rail.style.width = railWidth + 'px';
+            rail.style.width = (isVisible ? railWidth : collapsedRailHitWidth) + 'px';
+
+            if (isElement(railButton)) {
+                railButton.hidden = isVisible;
+                railButton.disabled = isVisible;
+                railButton.dataset.panelRole = panelRole;
+                railButton.dataset.side = dockTarget;
+                railButton.title = getPanelToggleLabel(panelRole, false);
+                railButton.setAttribute('aria-label', railButton.title);
+                railButton.tabIndex = isVisible ? -1 : 0;
+            }
 
             if (isVisible) {
                 rail.style.left = (
@@ -998,7 +1178,11 @@
             }
 
             rail.style.display = 'block';
-            rail.style.left = getCollapsedDockX(dockTarget, layoutState) + 'px';
+            rail.style.left = (
+                dockTarget === 'right'
+                    ? getCollapsedDockX(dockTarget, layoutState) - Math.max(0, collapsedRailHitWidth - railWidth)
+                    : getCollapsedDockX(dockTarget, layoutState)
+            ) + 'px';
         }
 
         function ensureToggleRail(windowInstance) {
@@ -1010,31 +1194,56 @@
                 return;
             }
 
-            var toggleBtn = document.createElement('div');
-            toggleBtn.className = 'mermaid-sidebar-toggle';
-            toggleBtn.title = '收缩或展开面板';
-            toggleBtn.tabIndex = 0;
-            toggleBtn.setAttribute('role', 'button');
-            toggleBtn.setAttribute('aria-label', '收缩或展开面板');
-            toggleBtn.setAttribute('data-mermaid-role', 'panel-toggle-rail');
+            var toggleRail = document.createElement('div');
+            toggleRail.className = 'mermaid-sidebar-toggle';
+            toggleRail.title = '收缩面板';
+            toggleRail.tabIndex = 0;
+            toggleRail.setAttribute('role', 'button');
+            toggleRail.setAttribute('aria-label', '收缩面板');
+            toggleRail.setAttribute('data-mermaid-role', 'panel-toggle-rail');
 
-            toggleBtn.addEventListener('mousedown', function(e) {
+            toggleRail.addEventListener('mousedown', function(e) {
+                if (isManagedPanelRailButtonEvent(toggleRail, e)) {
+                    return;
+                }
+
                 consumePanelToggleEvent(e);
             }, true);
-            toggleBtn.addEventListener('click', function(e) {
-                toggleManagedPanelVisibilityFromRail(windowInstance, e);
+            toggleRail.addEventListener('click', function(e) {
+                activateManagedPanelRail(windowInstance, e);
             }, true);
-            toggleBtn.addEventListener('touchstart', function(e) {
-                toggleManagedPanelVisibilityFromRail(windowInstance, e);
+            toggleRail.addEventListener('touchstart', function(e) {
+                if (isManagedPanelRailButtonEvent(toggleRail, e)) {
+                    return;
+                }
+
+                activateManagedPanelRail(windowInstance, e);
             }, { passive: false, capture: true });
-            toggleBtn.addEventListener('keydown', function(e) {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    toggleManagedPanelVisibilityFromRail(windowInstance, e);
+            toggleRail.addEventListener('keydown', function(e) {
+                if (isKeyboardToggleEvent(e)) {
+                    activateManagedPanelRail(windowInstance, e);
                 }
             });
 
-            document.body.appendChild(toggleBtn);
-            windowInstance.div._mermaidToggleRail = toggleBtn;
+            var toggleButton = document.createElement('button');
+            toggleButton.className = 'mermaid-sidebar-toggle__button';
+            toggleButton.setAttribute('type', 'button');
+            toggleButton.setAttribute('data-mermaid-role', 'panel-toggle-button');
+            toggleButton.addEventListener('mousedown', function(e) {
+                consumePanelToggleEvent(e);
+            }, true);
+            toggleButton.addEventListener('click', function(e) {
+                toggleManagedPanelVisibility(windowInstance, e);
+            }, true);
+            toggleButton.addEventListener('touchstart', function(e) {
+                toggleManagedPanelVisibility(windowInstance, e);
+            }, { passive: false, capture: true });
+
+            toggleRail.appendChild(toggleButton);
+            toggleRail._mermaidToggleButton = toggleButton;
+
+            document.body.appendChild(toggleRail);
+            windowInstance.div._mermaidToggleRail = toggleRail;
         }
 
         function getPanelToggleLabel(panelRole, visibleState) {
@@ -1078,6 +1287,9 @@
                 }
 
                 setWindowWidth(windowInstance, targetWidth);
+                if (visibleState) {
+                    rememberManagedWindowWidth(windowInstance, expandedWidth);
+                }
                 oldSetLoc.apply(windowInstance, [targetX, dockedToolbarTop]);
                 windowInstance.div.classList.toggle('mermaid-docked-collapsed', !visibleState);
                 windowInstance.div.setAttribute('data-mermaid-panel-dock', dockTarget);
@@ -1090,7 +1302,7 @@
                 ensurePanelHeaderToggle(windowInstance, dockTarget, visibleState);
                 updateToggleRail(windowInstance, dockTarget, visibleState);
             } else {
-                setWindowWidth(windowInstance, windowInstance.div._mermaidExpandedWidth);
+                setWindowWidth(windowInstance, getManagedWindowWidth(windowInstance));
                 windowInstance.div.classList.remove('mermaid-docked', 'mermaid-docked-left', 'mermaid-docked-right', 'mermaid-docked-collapsed');
                 windowInstance.div.removeAttribute('data-mermaid-panel-dock');
                 windowInstance.div.removeAttribute('data-mermaid-panel-state');
@@ -1104,6 +1316,7 @@
             }
 
             updateEditorUiLayout(windowInstance._mermaidEditorUi || null);
+            syncMermaidChromeReady(windowInstance._mermaidEditorUi || null);
         }
 
         function refreshMermaidDockLayout(editorUi) {
@@ -1114,15 +1327,16 @@
             var shapesWindow = editorUi.sidebarWindow != null ? editorUi.sidebarWindow.window : null;
             var formatWindow = editorUi.formatWindow != null ? editorUi.formatWindow.window : null;
 
-            if (shapesWindow != null && getDockTarget(shapesWindow) != null) {
-                applyDockedWindowState(shapesWindow, getDockTarget(shapesWindow));
+            if (shapesWindow != null && getManagedPanelRole(shapesWindow) === 'shapes') {
+                applyDockedWindowState(shapesWindow, 'left');
             }
 
-            if (formatWindow != null && getDockTarget(formatWindow) != null) {
-                applyDockedWindowState(formatWindow, getDockTarget(formatWindow));
+            if (formatWindow != null && getManagedPanelRole(formatWindow) === 'format') {
+                applyDockedWindowState(formatWindow, 'right');
             }
 
             updateEditorUiLayout(editorUi);
+            syncMermaidChromeReady(editorUi);
         }
 
         var mermaidDockLayoutRefreshFrame = null;
@@ -1285,6 +1499,7 @@
 
             try {
                 command();
+                scheduleMermaidDockLayoutRefresh();
             } catch (e) {
                 if (typeof editorUi.handleError === 'function') {
                     editorUi.handleError(e);
@@ -1345,6 +1560,7 @@
 
             if (action != null && typeof action.funct === 'function') {
                 action.funct();
+                scheduleMermaidDockLayoutRefresh();
             }
         }
 
@@ -1422,15 +1638,18 @@
 
                 if (!this.div._mermaidToggleInit) {
                     this.div._mermaidToggleInit = true;
-                    this.div._mermaidExpandedWidth = parseInt(this.div.style.width, 10) || 280;
+                    rememberManagedWindowWidth(this, parseInt(this.div.style.width, 10));
+                    if (!getValidManagedWindowWidth(this.div._mermaidExpandedWidth)) {
+                        this.div._mermaidExpandedWidth = getDefaultManagedWindowWidth(this);
+                    }
                     this.div._mermaidInitialDockPending = true;
                     ensureToggleRail(this);
                 }
 
                 var currentInlineWidth = parseInt(this.div.style.width, 10);
 
-                if (this.isVisible() && currentInlineWidth > 50) {
-                    this.div._mermaidExpandedWidth = currentInlineWidth;
+                if (this.isVisible()) {
+                    rememberManagedWindowWidth(this, currentInlineWidth);
                 }
 
                 var snapThreshold = 30;
@@ -1521,9 +1740,7 @@
             oldSetSize.apply(this, arguments);
 
             if (this.div != null && getManagedPanelRole(this) != null) {
-                if (width > 50) {
-                    this.div._mermaidExpandedWidth = width;
-                }
+                rememberManagedWindowWidth(this, width);
 
                 applyDockedWindowState(this, getDockTarget(this));
             }
@@ -1607,6 +1824,7 @@
             global.__MERMAID_ACTIVE_EDITOR_UI__ = editorUi;
             applyActiveLanguageAttributes(document, getCurrentDrawioLanguage());
             applyToolbarSemantics(editorUi);
+            syncGlobalMermaidChromeReady(editorUi);
         }
 
         function scheduleShellSync(editorUi) {
@@ -1647,6 +1865,10 @@
         EditorUi.prototype.init = function() {
             applyEmbedAttributes(document);
             oldInit.apply(this, arguments);
+            this._mermaidChromeReady = false;
+            this._mermaidChromeReadyNotified = false;
+            applyActiveLanguageAttributes(document, getCurrentDrawioLanguage());
+            syncGlobalMermaidChromeReady(this);
 
             if (!this._mermaidLanguageSyncBound) {
                 this._mermaidLanguageSyncBound = true;
@@ -1670,6 +1892,8 @@
                 global.cancelAnimationFrame(this._mermaidShellSyncFrame);
                 this._mermaidShellSyncFrame = null;
             }
+
+            syncGlobalMermaidChromeReady(null);
 
             oldDestroy.apply(this, arguments);
         };
